@@ -1,0 +1,191 @@
+//! `kairos` command-line entry point.
+
+mod doctor;
+
+use std::{path::PathBuf, process::ExitCode};
+
+use anyhow::Context;
+use clap::{Parser, Subcommand};
+use kairos_core::{
+    LoadedConfig,
+    config::{self, ConfigSource},
+    logging::{self, LogOptions},
+};
+
+/// Environment variable holding the Claude API key.
+const API_KEY_ENV: &str = "ANTHROPIC_API_KEY";
+
+#[derive(Debug, Parser)]
+#[command(name = "kairos", version, about = "Kairos personal assistant core")]
+struct Cli {
+    /// Config file to use instead of the default location.
+    #[arg(long, global = true, value_name = "FILE")]
+    config: Option<PathBuf>,
+
+    /// Log at debug level.
+    #[arg(long, short, global = true)]
+    verbose: bool,
+
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Debug, Subcommand)]
+enum Command {
+    /// Inspect the configuration.
+    Config {
+        #[command(subcommand)]
+        command: ConfigCommand,
+    },
+    /// Check that this machine is ready to run Kairos.
+    Doctor,
+    /// Run the API server.
+    Serve,
+}
+
+#[derive(Debug, Subcommand)]
+enum ConfigCommand {
+    /// Print the active configuration and where it came from.
+    Show,
+}
+
+fn main() -> ExitCode {
+    let cli = Cli::parse();
+    match run(cli) {
+        Ok(code) => code,
+        Err(error) => {
+            eprintln!("error: {error:#}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run(cli: Cli) -> anyhow::Result<ExitCode> {
+    let config_path = cli.config.or_else(config::path_from_env);
+    let log_options = LogOptions {
+        filter: std::env::var(logging::LOG_ENV).ok(),
+        verbose: cli.verbose,
+        log_dir: None,
+    };
+
+    match cli.command {
+        Command::Config {
+            command: ConfigCommand::Show,
+        } => {
+            let _guard = logging::init(log_options)?;
+            let loaded = config::load(config_path.as_deref())?;
+            print!("{}", render_config(&loaded)?);
+            Ok(ExitCode::SUCCESS)
+        }
+        Command::Doctor => {
+            let _guard = logging::init(log_options)?;
+            let report = doctor::run(&doctor::Inputs {
+                config_path: config_path.as_deref(),
+                api_key_present: api_key_present(),
+                desktop: kairos_desktop::current().as_ref(),
+            });
+            print!("{report}");
+            Ok(if report.has_failures() {
+                ExitCode::FAILURE
+            } else {
+                ExitCode::SUCCESS
+            })
+        }
+        Command::Serve => {
+            let loaded = config::load(config_path.as_deref())?;
+            let dirs = loaded.config.data_dirs();
+            dirs.ensure()?;
+            let _guard = logging::init(LogOptions {
+                log_dir: Some(dirs.logs),
+                ..log_options
+            })?;
+            tracing::info!(
+                version = kairos_core::VERSION,
+                config = %describe_source(&loaded.source),
+                "starting kairos"
+            );
+
+            let runtime = tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .build()
+                .context("cannot start async runtime")?;
+            let bind = loaded.config.server.bind;
+            runtime
+                .block_on(kairos_server::serve(bind, shutdown_signal()))
+                .with_context(|| format!("server failed on {bind}"))?;
+            tracing::info!("server stopped");
+            Ok(ExitCode::SUCCESS)
+        }
+    }
+}
+
+fn api_key_present() -> bool {
+    std::env::var_os(API_KEY_ENV).is_some_and(|value| !value.is_empty())
+}
+
+async fn shutdown_signal() {
+    if let Err(error) = tokio::signal::ctrl_c().await {
+        tracing::error!(%error, "cannot listen for Ctrl+C; stopping");
+    }
+}
+
+fn describe_source(source: &ConfigSource) -> String {
+    match source {
+        ConfigSource::Defaults => "built-in defaults".to_owned(),
+        ConfigSource::File(path) => path.display().to_string(),
+    }
+}
+
+fn render_config(loaded: &LoadedConfig) -> anyhow::Result<String> {
+    let body = toml::to_string_pretty(&loaded.config).context("cannot render config")?;
+    let mut out = format!("# source: {}\n", describe_source(&loaded.source));
+    if matches!(loaded.source, ConfigSource::Defaults)
+        && let Some(path) = config::default_config_path()
+    {
+        out.push_str(&format!("# create {} to override\n", path.display()));
+    }
+    out.push_str(&format!(
+        "# data directory: {}\n\n",
+        loaded.config.data_dirs().root.display()
+    ));
+    out.push_str(&body);
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use clap::CommandFactory;
+    use kairos_core::Config;
+
+    use super::*;
+
+    #[test]
+    fn cli_definition_is_consistent() {
+        Cli::command().debug_assert();
+    }
+
+    #[test]
+    fn global_flags_work_after_the_subcommand() {
+        let cli = Cli::try_parse_from(["kairos", "config", "show", "--config", "x.toml", "-v"])
+            .expect("parses");
+        assert_eq!(cli.config, Some(PathBuf::from("x.toml")));
+        assert!(cli.verbose);
+        assert!(matches!(
+            cli.command,
+            Command::Config {
+                command: ConfigCommand::Show
+            }
+        ));
+    }
+
+    #[test]
+    fn rendered_config_is_valid_toml_for_the_same_config() {
+        let loaded = LoadedConfig {
+            config: Config::default(),
+            source: ConfigSource::Defaults,
+        };
+        let text = render_config(&loaded).expect("renders");
+        assert!(text.starts_with("# source: built-in defaults\n"), "{text}");
+        assert_eq!(Config::from_toml_str(&text).ok(), Some(Config::default()));
+    }
+}

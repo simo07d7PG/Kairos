@@ -1,0 +1,19 @@
+# Rust
+/target/
+
+# Web
+node_modules/
+dist/
+
+# Secrets and local state
+.env
+.env.*
+!.env.example
+/.kairos/
+*.log
+
+# Editors and OS
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
