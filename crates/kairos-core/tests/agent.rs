@@ -1,0 +1,449 @@
+//! End-to-end tests of the agent loop against a scripted Messages API.
+
+use std::{
+    fs,
+    path::Path,
+    sync::{Mutex, PoisonError},
+    time::Duration,
+};
+
+use kairos_core::{
+    DataDirs,
+    agent::{self, AgentEvent, ApprovalRequest, BudgetScope, Host, Outcome, Settings, Task},
+    config::{ApprovalCategory, Effort, ShellApproval},
+    usage::Ledger,
+};
+use kairos_llm::{
+    Client, ClientOptions,
+    testing::{MockReply, MockServer, message_stream, message_stream_with},
+};
+use serde_json::{Value, json};
+
+#[derive(Default)]
+struct TestHost {
+    allow: bool,
+    answer: Option<String>,
+    approvals: Mutex<Vec<ApprovalRequest>>,
+    questions: Mutex<Vec<String>>,
+    events: Mutex<Vec<String>>,
+}
+
+impl TestHost {
+    fn allowing() -> Self {
+        Self { allow: true, ..Self::default() }
+    }
+
+    fn approvals(&self) -> Vec<ApprovalRequest> {
+        self.approvals.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
+    fn events(&self) -> Vec<String> {
+        self.events.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+}
+
+impl Host for TestHost {
+    fn event(&self, event: AgentEvent<'_>) {
+        self.events.lock().unwrap_or_else(PoisonError::into_inner).push(format!("{event:?}"));
+    }
+
+    async fn approve(&self, request: &ApprovalRequest) -> bool {
+        self.approvals.lock().unwrap_or_else(PoisonError::into_inner).push(request.clone());
+        self.allow
+    }
+
+    async fn ask(&self, question: &str) -> Option<String> {
+        self.questions.lock().unwrap_or_else(PoisonError::into_inner).push(question.to_owned());
+        self.answer.clone()
+    }
+}
+
+struct Fixture {
+    _temp: tempfile::TempDir,
+    workdir: std::path::PathBuf,
+    dirs: DataDirs,
+    settings: Settings,
+}
+
+fn fixture() -> Fixture {
+    let temp = tempfile::tempdir().expect("temp dir");
+    let workdir = temp.path().join("work");
+    fs::create_dir_all(&workdir).expect("workdir");
+    let dirs = DataDirs::new(temp.path().join("data"));
+    dirs.ensure().expect("data dirs");
+    let settings = Settings {
+        model: "claude-opus-5-5".to_owned(),
+        effort: Effort::High,
+        max_tokens: 64_000,
+        max_turns: 10,
+        refusal_fallback: true,
+        shell_timeout: Duration::from_secs(60),
+        shell_approval: ShellApproval::Auto,
+        require_approval: vec![
+            ApprovalCategory::Delete,
+            ApprovalCategory::Send,
+            ApprovalCategory::Publish,
+            ApprovalCategory::SystemSettings,
+        ],
+        per_task_usd: 5.0,
+        daily_usd: 20.0,
+    };
+    Fixture { _temp: temp, workdir, dirs, settings }
+}
+
+fn client(server: &MockServer) -> Client {
+    let options = ClientOptions {
+        base_url: server.base_url.clone(),
+        max_retries: 0,
+        initial_backoff: Duration::ZERO,
+    };
+    Client::new("test-key", options).expect("client")
+}
+
+fn tool_use(id: &str, name: &str, input: Value) -> Value {
+    json!({"type": "tool_use", "id": id, "name": name, "input": input})
+}
+
+fn text(text: &str) -> Value {
+    json!({"type": "text", "text": text})
+}
+
+fn editor(input: Value) -> Value {
+    tool_use("toolu_edit", "str_replace_based_edit_tool", input)
+}
+
+fn shell(id: &str, command: &str) -> Value {
+    tool_use(id, "shell", json!({"command": command}))
+}
+
+fn read_command(file: &str) -> String {
+    if cfg!(windows) { format!("Get-Content {file}") } else { format!("cat {file}") }
+}
+
+async fn run(
+    fixture: &Fixture,
+    server: &MockServer,
+    host: &TestHost,
+    prompt: &str,
+) -> agent::Report {
+    agent::run(
+        &client(server),
+        &fixture.settings,
+        host,
+        &fixture.dirs,
+        Task { prompt, workdir: &fixture.workdir },
+    )
+    .await
+    .expect("agent run")
+}
+
+/// Tool results in the user message that follows the first assistant turn.
+fn tool_results(request: &Value) -> Vec<Value> {
+    request["messages"][2]["content"].as_array().cloned().unwrap_or_default()
+}
+
+#[tokio::test]
+async fn completes_a_task_with_the_editor_and_shell() {
+    let fixture = fixture();
+    let server = MockServer::start(vec![
+        MockReply::Stream(message_stream(
+            vec![
+                json!({"type": "thinking", "thinking": "Plan the file.", "signature": "sig-1"}),
+                text("Creating the file."),
+                editor(json!({"command": "create", "path": "hello.txt", "file_text": "hello kairos\n"})),
+                shell("toolu_shell", &read_command("hello.txt")),
+            ],
+            "tool_use",
+        )),
+        MockReply::Stream(message_stream(vec![text("Done: hello.txt created.")], "end_turn")),
+    ])
+    .await;
+    let host = TestHost::allowing();
+
+    let report = run(&fixture, &server, &host, "Create hello.txt").await;
+
+    assert_eq!(
+        report.outcome,
+        Outcome::Completed { answer: "Done: hello.txt created.".to_owned() }
+    );
+    assert_eq!(report.turns, 2);
+    assert!(report.cost_usd > 0.0);
+    assert_eq!(
+        fs::read_to_string(fixture.workdir.join("hello.txt")).expect("file"),
+        "hello kairos\n"
+    );
+    assert!(host.approvals().is_empty(), "nothing here needs approval");
+
+    let requests = server.requests();
+    assert_eq!(requests.len(), 2);
+    let first = &requests[0].body;
+    assert_eq!(first["model"], "claude-opus-5-5");
+    assert_eq!(first["system"][0]["cache_control"]["type"], "ephemeral");
+    assert_eq!(first["cache_control"]["type"], "ephemeral");
+    assert_eq!(first["thinking"]["type"], "adaptive");
+    assert_eq!(first["output_config"]["effort"], "high");
+    assert_eq!(first["fallbacks"], "default");
+    assert_eq!(requests[0].header("anthropic-beta"), Some("server-side-fallback-2026-07-01"));
+    let tool_names: Vec<_> =
+        first["tools"].as_array().expect("tools").iter().map(|t| t["name"].clone()).collect();
+    assert_eq!(
+        tool_names,
+        [json!("shell"), json!("str_replace_based_edit_tool"), json!("ask_user")]
+    );
+    assert!(first.get("temperature").is_none());
+
+    // The second request replays the first turn unchanged, then the results.
+    let second = &requests[1].body;
+    assert_eq!(second["system"], first["system"]);
+    assert_eq!(second["tools"], first["tools"]);
+    let assistant = &second["messages"][1];
+    assert_eq!(assistant["role"], "assistant");
+    assert_eq!(assistant["content"][0]["signature"], "sig-1");
+    assert_eq!(assistant["content"][0]["thinking"], "Plan the file.");
+    let results = tool_results(second);
+    assert_eq!(results.len(), 2);
+    assert_eq!(results[0]["tool_use_id"], "toolu_edit");
+    assert!(results[0]["content"].as_str().expect("content").starts_with("Created"));
+    assert_eq!(results[1]["tool_use_id"], "toolu_shell");
+    assert!(
+        results[1]["content"].as_str().expect("content").contains("hello kairos"),
+        "{}",
+        results[1]
+    );
+    assert!(results.iter().all(|r| r.get("is_error").is_none()));
+
+    let transcript: Value = serde_json::from_str(
+        &fs::read_to_string(report.task_dir.join("transcript.json")).expect("transcript"),
+    )
+    .expect("json");
+    assert_eq!(transcript["messages"].as_array().expect("messages").len(), 4);
+    assert!(transcript["outcome"].as_str().expect("outcome").starts_with("Completed"));
+
+    let events = host.events();
+    let started = events
+        .iter()
+        .position(|e| e.starts_with("ToolStarted { name: \"shell\""))
+        .expect("started");
+    let finished = events.iter().rposition(|e| e.starts_with("ToolFinished")).expect("finished");
+    assert!(started < finished);
+    assert!(Ledger::new(fixture.dirs.usage.clone()).today() > 0.0);
+}
+
+#[tokio::test]
+async fn declined_deletion_does_not_run() {
+    let fixture = fixture();
+    fs::write(fixture.workdir.join("keep.txt"), "important").expect("write");
+    let server = MockServer::start(vec![
+        MockReply::Stream(message_stream(vec![shell("toolu_rm", "rm keep.txt")], "tool_use")),
+        MockReply::Stream(message_stream(vec![text("I could not delete it.")], "end_turn")),
+    ])
+    .await;
+    let host = TestHost::default();
+
+    let report = run(&fixture, &server, &host, "Delete keep.txt").await;
+
+    assert!(matches!(report.outcome, Outcome::Completed { .. }));
+    assert!(fixture.workdir.join("keep.txt").exists(), "declined command must not run");
+    let approvals = host.approvals();
+    assert_eq!(approvals.len(), 1);
+    assert!(approvals[0].action.ends_with("rm keep.txt"), "{:?}", approvals[0]);
+    assert_eq!(approvals[0].reasons, ["delete"]);
+    let results = tool_results(&server.requests()[1].body);
+    assert_eq!(results[0]["is_error"], true);
+    assert!(results[0]["content"].as_str().expect("content").contains("declined"));
+}
+
+#[tokio::test]
+async fn ask_mode_reviews_every_command() {
+    let mut fixture = fixture();
+    fixture.settings.shell_approval = ShellApproval::Ask;
+    let server = MockServer::start(vec![
+        MockReply::Stream(message_stream(vec![shell("toolu_1", "echo hi")], "tool_use")),
+        MockReply::Stream(message_stream(vec![text("ok")], "end_turn")),
+    ])
+    .await;
+    let host = TestHost::allowing();
+    run(&fixture, &server, &host, "Say hi").await;
+    let approvals = host.approvals();
+    assert_eq!(approvals.len(), 1);
+    assert_eq!(approvals[0].reasons, ["every shell command needs approval"]);
+    let results = tool_results(&server.requests()[1].body);
+    assert!(results[0]["content"].as_str().expect("content").contains("hi"));
+}
+
+#[tokio::test]
+async fn writing_outside_the_workdir_needs_approval() {
+    let fixture = fixture();
+    let server = MockServer::start(vec![
+        MockReply::Stream(message_stream(
+            vec![editor(json!({"command": "create", "path": "../outside.txt", "file_text": "x"}))],
+            "tool_use",
+        )),
+        MockReply::Stream(message_stream(vec![text("written")], "end_turn")),
+    ])
+    .await;
+    let host = TestHost::allowing();
+    run(&fixture, &server, &host, "Write outside").await;
+
+    let approvals = host.approvals();
+    assert_eq!(approvals.len(), 1);
+    assert_eq!(approvals[0].reasons, ["writes outside the working directory"]);
+    assert!(fixture.workdir.parent().expect("parent").join("outside.txt").exists());
+}
+
+#[tokio::test]
+async fn ask_user_passes_the_answer_back() {
+    let fixture = fixture();
+    let server = MockServer::start(vec![
+        MockReply::Stream(message_stream(
+            vec![tool_use("toolu_q", "ask_user", json!({"question": "Which color?"}))],
+            "tool_use",
+        )),
+        MockReply::Stream(message_stream(vec![text("Using blue.")], "end_turn")),
+    ])
+    .await;
+    let host = TestHost { answer: Some("blue".to_owned()), ..TestHost::default() };
+    run(&fixture, &server, &host, "Pick a color").await;
+
+    assert_eq!(*host.questions.lock().unwrap_or_else(PoisonError::into_inner), ["Which color?"]);
+    let results = tool_results(&server.requests()[1].body);
+    assert_eq!(results[0]["content"], "blue");
+}
+
+#[tokio::test]
+async fn unknown_tools_and_cut_off_replies_are_handled() {
+    let fixture = fixture();
+    let server = MockServer::start(vec![
+        MockReply::Stream(message_stream(
+            vec![tool_use("toolu_x", "teleport", json!({}))],
+            "tool_use",
+        )),
+        MockReply::Stream(message_stream(vec![text("A long answer that gets cut")], "max_tokens")),
+        MockReply::Stream(message_stream(vec![text(" off. Finished.")], "end_turn")),
+    ])
+    .await;
+    let host = TestHost::allowing();
+    let report = run(&fixture, &server, &host, "Do it").await;
+
+    assert_eq!(report.outcome, Outcome::Completed { answer: " off. Finished.".to_owned() });
+    let requests = server.requests();
+    let results = tool_results(&requests[1].body);
+    assert_eq!(results[0]["is_error"], true);
+    assert!(results[0]["content"].as_str().expect("content").contains("Unknown tool"));
+
+    let messages = requests[2].body["messages"].as_array().expect("messages").clone();
+    let last = messages.last().expect("last message");
+    assert_eq!(last["role"], "user");
+    assert!(last["content"][0]["text"].as_str().expect("text").contains("cut off"));
+}
+
+#[tokio::test]
+async fn refusal_ends_the_task() {
+    let fixture = fixture();
+    let server = MockServer::start(vec![MockReply::Stream(message_stream_with(
+        vec![],
+        json!({"stop_reason": "refusal", "stop_details": {"type": "refusal", "category": "cyber"}}),
+        json!({"input_tokens": 10, "output_tokens": 0}),
+    ))])
+    .await;
+    let host = TestHost::allowing();
+    let report = run(&fixture, &server, &host, "Something declined").await;
+    assert_eq!(
+        report.outcome,
+        Outcome::Refused { category: Some("cyber".to_owned()), answer: String::new() }
+    );
+    assert_eq!(server.requests().len(), 1);
+}
+
+#[tokio::test]
+async fn task_budget_stops_before_running_tools() {
+    let mut fixture = fixture();
+    fixture.settings.per_task_usd = 0.01;
+    fs::write(fixture.workdir.join("keep.txt"), "x").expect("write");
+    let server = MockServer::start(vec![MockReply::Stream(message_stream_with(
+        vec![editor(json!({"command": "create", "path": "new.txt", "file_text": "x"}))],
+        json!({"stop_reason": "tool_use"}),
+        json!({"input_tokens": 100_000, "output_tokens": 10_000}),
+    ))])
+    .await;
+    let host = TestHost::allowing();
+    let report = run(&fixture, &server, &host, "Expensive").await;
+
+    match report.outcome {
+        Outcome::BudgetExceeded { scope: BudgetScope::Task, spent_usd, limit_usd } => {
+            assert!((spent_usd - 0.6).abs() < 1e-9, "{spent_usd}");
+            assert_eq!(limit_usd, 0.01);
+        }
+        other => panic!("unexpected outcome {other:?}"),
+    }
+    assert!(
+        !fixture.workdir.join("new.txt").exists(),
+        "tools must not run after the budget is spent"
+    );
+}
+
+#[tokio::test]
+async fn daily_budget_already_spent_makes_no_request() {
+    let fixture = fixture();
+    Ledger::new(fixture.dirs.usage.clone()).add(25.0).expect("ledger");
+    let server = MockServer::start(vec![]).await;
+    let host = TestHost::allowing();
+    let report = run(&fixture, &server, &host, "Anything").await;
+    assert!(matches!(report.outcome, Outcome::BudgetExceeded { scope: BudgetScope::Day, .. }));
+    assert!(server.requests().is_empty());
+}
+
+#[tokio::test]
+async fn turn_limit_is_enforced() {
+    let mut fixture = fixture();
+    fixture.settings.max_turns = 1;
+    let server = MockServer::start(vec![MockReply::Stream(message_stream(
+        vec![shell("toolu_1", "echo again")],
+        "tool_use",
+    ))])
+    .await;
+    let host = TestHost::allowing();
+    let report = run(&fixture, &server, &host, "Loop").await;
+    assert_eq!(report.outcome, Outcome::TurnLimit { turns: 1 });
+}
+
+#[tokio::test]
+async fn api_errors_are_returned_and_the_transcript_is_kept() {
+    let fixture = fixture();
+    let server = MockServer::start(vec![MockReply::status(
+        401,
+        "authentication_error",
+        "invalid x-api-key",
+    )])
+    .await;
+    let host = TestHost::allowing();
+    let error = agent::run(
+        &client(&server),
+        &fixture.settings,
+        &host,
+        &fixture.dirs,
+        Task { prompt: "Hi", workdir: &fixture.workdir },
+    )
+    .await
+    .expect_err("auth error");
+    assert!(error.to_string().contains("authentication_error"), "{error}");
+
+    let task_dirs: Vec<_> = fs::read_dir(&fixture.dirs.workspaces).expect("workspaces").collect();
+    assert_eq!(task_dirs.len(), 1);
+    let dir = task_dirs.into_iter().next().expect("dir").expect("entry").path();
+    assert!(Path::new(&dir).join("transcript.json").exists());
+}
+
+#[tokio::test]
+async fn no_fallback_for_models_without_support() {
+    let mut fixture = fixture();
+    fixture.settings.model = "claude-haiku-5-5".to_owned();
+    let server =
+        MockServer::start(vec![MockReply::Stream(message_stream(vec![text("hi")], "end_turn"))])
+            .await;
+    let host = TestHost::allowing();
+    run(&fixture, &server, &host, "Hi").await;
+    let request = &server.requests()[0];
+    assert!(request.body.get("fallbacks").is_none());
+    assert_eq!(request.header("anthropic-beta"), None);
+}

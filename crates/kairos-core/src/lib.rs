@@ -1,8 +1,14 @@
-//! Shared foundation for Kairos: configuration, logging, and error types.
+//! Shared foundation for Kairos: configuration, logging, error types, and
+//! the agent loop.
 
+pub mod agent;
 pub mod config;
 pub mod error;
 pub mod logging;
+pub mod policy;
+pub mod prompt;
+pub mod secrets;
+pub mod usage;
 
 pub use config::{Config, DataDirs, LoadedConfig};
 pub use error::{Error, Result};

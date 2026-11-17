@@ -5,6 +5,7 @@ use std::{fmt, fs, path::Path};
 use kairos_core::{
     DataDirs,
     config::{self, ConfigSource},
+    secrets::{self, KeySource},
 };
 use kairos_desktop::{Desktop, Support};
 
@@ -43,12 +44,7 @@ impl fmt::Display for Report {
             };
             writeln!(f, "[{label}] {:<14} {}", check.name, check.detail)?;
         }
-        let count = |status| {
-            self.checks
-                .iter()
-                .filter(|check| check.status == status)
-                .count()
-        };
+        let count = |status| self.checks.iter().filter(|check| check.status == status).count();
         writeln!(
             f,
             "\n{} passed, {} warnings, {} failed",
@@ -63,7 +59,7 @@ impl fmt::Display for Report {
 /// free of global state.
 pub struct Inputs<'a> {
     pub config_path: Option<&'a Path>,
-    pub api_key_present: bool,
+    pub api_key: Option<KeySource>,
     pub desktop: &'a dyn Desktop,
 }
 
@@ -90,27 +86,21 @@ pub fn run(inputs: &Inputs<'_>) -> Report {
     if let Some(loaded) = &loaded {
         let dirs = loaded.config.data_dirs();
         checks.push(match probe_writable(&dirs) {
-            Ok(()) => check(
-                "data directory",
-                Status::Pass,
-                dirs.root.display().to_string(),
-            ),
+            Ok(()) => check("data directory", Status::Pass, dirs.root.display().to_string()),
             Err(error) => check("data directory", Status::Fail, error),
         });
     }
 
-    checks.push(if inputs.api_key_present {
-        check(
-            "api key",
-            Status::Pass,
-            "ANTHROPIC_API_KEY is set".to_owned(),
-        )
-    } else {
-        check(
-            "api key",
-            Status::Warn,
-            "ANTHROPIC_API_KEY is not set; needed before Kairos can call Claude".to_owned(),
-        )
+    checks.push(match inputs.api_key {
+        Some(source) => check("api key", Status::Pass, format!("found in {source}")),
+        None => {
+            let hint = if secrets::store_supported() {
+                "run `kairos auth set` or set ANTHROPIC_API_KEY"
+            } else {
+                "set ANTHROPIC_API_KEY"
+            };
+            check("api key", Status::Warn, format!("not found; {hint} before running tasks"))
+        }
     });
 
     let platform = inputs.desktop.platform();
@@ -137,19 +127,13 @@ fn chain(error: kairos_core::Error) -> String {
 }
 
 fn check(name: &'static str, status: Status, detail: String) -> Check {
-    Check {
-        name,
-        status,
-        detail,
-    }
+    Check { name, status, detail }
 }
 
 /// Creates the data directories and proves a file can be written there.
 fn probe_writable(dirs: &DataDirs) -> Result<(), String> {
     dirs.ensure().map_err(chain)?;
-    let probe = dirs
-        .root
-        .join(format!(".write-test-{}", std::process::id()));
+    let probe = dirs.root.join(format!(".write-test-{}", std::process::id()));
     fs::write(&probe, b"kairos")
         .and_then(|()| fs::remove_file(&probe))
         .map_err(|error| format!("{} is not writable: {error}", dirs.root.display()))
@@ -172,11 +156,7 @@ mod tests {
     }
 
     fn status_of(report: &Report, name: &str) -> Option<Status> {
-        report
-            .checks
-            .iter()
-            .find(|check| check.name == name)
-            .map(|check| check.status)
+        report.checks.iter().find(|check| check.name == name).map(|check| check.status)
     }
 
     /// Writes a config whose data directory lives inside `dir`.
@@ -193,36 +173,20 @@ mod tests {
         let config = write_config(dir.path(), "");
         let report = run(&Inputs {
             config_path: Some(&config),
-            api_key_present: true,
+            api_key: Some(KeySource::Environment),
             desktop: &FakeDesktop(Support::Ready),
         });
 
         assert!(!report.has_failures(), "{report}");
-        assert!(
-            report
-                .checks
-                .iter()
-                .all(|check| check.status == Status::Pass),
-            "{report}"
-        );
+        assert!(report.checks.iter().all(|check| check.status == Status::Pass), "{report}");
         assert!(dir.path().join("data/logs").is_dir());
         let leftovers: Vec<_> = fs::read_dir(dir.path().join("data"))
             .expect("data dir")
             .filter_map(|entry| entry.ok())
-            .filter(|entry| {
-                entry
-                    .file_name()
-                    .to_string_lossy()
-                    .starts_with(".write-test")
-            })
+            .filter(|entry| entry.file_name().to_string_lossy().starts_with(".write-test"))
             .collect();
         assert!(leftovers.is_empty(), "probe file was left behind");
-        assert!(
-            report
-                .to_string()
-                .ends_with("4 passed, 0 warnings, 0 failed\n"),
-            "{report}"
-        );
+        assert!(report.to_string().ends_with("4 passed, 0 warnings, 0 failed\n"), "{report}");
     }
 
     #[test]
@@ -231,7 +195,7 @@ mod tests {
         let config = write_config(dir.path(), "");
         let report = run(&Inputs {
             config_path: Some(&config),
-            api_key_present: false,
+            api_key: None,
             desktop: &FakeDesktop(Support::Unsupported),
         });
 
@@ -246,7 +210,7 @@ mod tests {
         let config = write_config(dir.path(), "[budget]\ndaily_usd = -1\n");
         let report = run(&Inputs {
             config_path: Some(&config),
-            api_key_present: true,
+            api_key: Some(KeySource::Environment),
             desktop: &FakeDesktop(Support::Ready),
         });
 
@@ -254,10 +218,7 @@ mod tests {
         assert_eq!(status_of(&report, "config"), Some(Status::Fail));
         assert!(report.to_string().contains("daily_usd"), "{report}");
         assert_eq!(status_of(&report, "data directory"), None);
-        assert!(
-            !dir.path().join("data").exists(),
-            "nothing should be created"
-        );
+        assert!(!dir.path().join("data").exists(), "nothing should be created");
     }
 
     #[test]
@@ -268,7 +229,7 @@ mod tests {
         let config = write_config(dir.path(), "");
         let report = run(&Inputs {
             config_path: Some(&config),
-            api_key_present: true,
+            api_key: Some(KeySource::Environment),
             desktop: &FakeDesktop(Support::Ready),
         });
 

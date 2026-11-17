@@ -4,7 +4,7 @@
 //! below. Secrets such as the API key never live in this file.
 
 use std::{
-    fs, io,
+    fmt, fs, io,
     net::{Ipv4Addr, SocketAddr},
     path::{Path, PathBuf},
 };
@@ -26,6 +26,7 @@ pub struct Config {
     pub budget: BudgetConfig,
     pub server: ServerConfig,
     pub paths: PathsConfig,
+    pub tools: ToolsConfig,
     pub policy: PolicyConfig,
 }
 
@@ -35,6 +36,14 @@ pub struct LlmConfig {
     /// Model ID sent to the Claude API.
     pub model: String,
     pub effort: Effort,
+    /// API endpoint, without the `/v1/messages` path.
+    pub base_url: String,
+    /// Output limit per response, thinking included.
+    pub max_tokens: u32,
+    /// Most model turns one task may take.
+    pub max_turns: u32,
+    /// Retry a request on another model when safety classifiers decline it.
+    pub refusal_fallback: bool,
 }
 
 impl Default for LlmConfig {
@@ -42,6 +51,10 @@ impl Default for LlmConfig {
         Self {
             model: "claude-opus-5-5".to_owned(),
             effort: Effort::High,
+            base_url: "https://api.anthropic.com".to_owned(),
+            max_tokens: 64_000,
+            max_turns: 60,
+            refusal_fallback: true,
         }
     }
 }
@@ -56,6 +69,33 @@ pub enum Effort {
     Max,
 }
 
+impl Effort {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Low => "low",
+            Self::Medium => "medium",
+            Self::High => "high",
+            Self::Xhigh => "xhigh",
+            Self::Max => "max",
+        }
+    }
+}
+
+impl std::str::FromStr for Effort {
+    type Err = String;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value {
+            "low" => Ok(Self::Low),
+            "medium" => Ok(Self::Medium),
+            "high" => Ok(Self::High),
+            "xhigh" => Ok(Self::Xhigh),
+            "max" => Ok(Self::Max),
+            other => Err(format!("unknown effort {other:?}; use low, medium, high, xhigh or max")),
+        }
+    }
+}
+
 /// Spending limits in US dollars. Work pauses when a limit is reached.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -66,10 +106,7 @@ pub struct BudgetConfig {
 
 impl Default for BudgetConfig {
     fn default() -> Self {
-        Self {
-            daily_usd: 20.0,
-            per_task_usd: 5.0,
-        }
+        Self { daily_usd: 20.0, per_task_usd: 5.0 }
     }
 }
 
@@ -82,9 +119,7 @@ pub struct ServerConfig {
 
 impl Default for ServerConfig {
     fn default() -> Self {
-        Self {
-            bind: SocketAddr::from((Ipv4Addr::LOCALHOST, 7878)),
-        }
+        Self { bind: SocketAddr::from((Ipv4Addr::LOCALHOST, 7878)) }
     }
 }
 
@@ -99,9 +134,24 @@ pub struct PathsConfig {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
+pub struct ToolsConfig {
+    /// Default time limit for one shell command.
+    pub shell_timeout_secs: u64,
+}
+
+impl Default for ToolsConfig {
+    fn default() -> Self {
+        Self { shell_timeout_secs: 120 }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
 pub struct PolicyConfig {
     /// Kinds of action that always wait for the user's approval.
     pub require_approval: Vec<ApprovalCategory>,
+    /// When shell commands need approval.
+    pub shell: ShellApproval,
 }
 
 impl Default for PolicyConfig {
@@ -109,8 +159,18 @@ impl Default for PolicyConfig {
         use ApprovalCategory::*;
         Self {
             require_approval: vec![Delete, Send, Payment, Publish, SystemSettings],
+            shell: ShellApproval::Auto,
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ShellApproval {
+    /// Ask only for commands that look like an action in `require_approval`.
+    Auto,
+    /// Ask before every command.
+    Ask,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -121,6 +181,18 @@ pub enum ApprovalCategory {
     Payment,
     Publish,
     SystemSettings,
+}
+
+impl fmt::Display for ApprovalCategory {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Delete => "delete",
+            Self::Send => "send",
+            Self::Payment => "payment",
+            Self::Publish => "publish",
+            Self::SystemSettings => "system settings",
+        })
+    }
 }
 
 /// Where the active configuration came from.
@@ -148,6 +220,27 @@ impl Config {
     pub fn validate(&self) -> Result<(), String> {
         if self.llm.model.trim().is_empty() {
             return Err("llm.model must not be empty".to_owned());
+        }
+        let base_url = self.llm.base_url.trim();
+        if !(base_url.starts_with("https://") || base_url.starts_with("http://")) {
+            return Err(format!(
+                "llm.base_url must start with https:// or http://, got {base_url:?}"
+            ));
+        }
+        if !(1..=128_000).contains(&self.llm.max_tokens) {
+            return Err(format!(
+                "llm.max_tokens must be between 1 and 128000, got {}",
+                self.llm.max_tokens
+            ));
+        }
+        if self.llm.max_turns == 0 {
+            return Err("llm.max_turns must be at least 1".to_owned());
+        }
+        if !(1..=3600).contains(&self.tools.shell_timeout_secs) {
+            return Err(format!(
+                "tools.shell_timeout_secs must be between 1 and 3600, got {}",
+                self.tools.shell_timeout_secs
+            ));
         }
         for (name, value) in [
             ("budget.daily_usd", self.budget.daily_usd),
@@ -187,6 +280,7 @@ pub struct DataDirs {
     pub skills: PathBuf,
     pub workspaces: PathBuf,
     pub logs: PathBuf,
+    pub usage: PathBuf,
 }
 
 impl DataDirs {
@@ -196,23 +290,18 @@ impl DataDirs {
             skills: root.join("skills"),
             workspaces: root.join("workspaces"),
             logs: root.join("logs"),
+            usage: root.join("usage"),
             root,
         }
     }
 
     /// Creates every directory that does not exist yet.
     pub fn ensure(&self) -> Result<()> {
-        for path in [
-            &self.root,
-            &self.memories,
-            &self.skills,
-            &self.workspaces,
-            &self.logs,
-        ] {
-            fs::create_dir_all(path).map_err(|source| Error::Directory {
-                path: path.clone(),
-                source,
-            })?;
+        for path in
+            [&self.root, &self.memories, &self.skills, &self.workspaces, &self.logs, &self.usage]
+        {
+            fs::create_dir_all(path)
+                .map_err(|source| Error::Directory { path: path.clone(), source })?;
         }
         Ok(())
     }
@@ -220,9 +309,7 @@ impl DataDirs {
 
 /// Config file path from [`CONFIG_ENV`], if set and non-empty.
 pub fn path_from_env() -> Option<PathBuf> {
-    std::env::var_os(CONFIG_ENV)
-        .filter(|value| !value.is_empty())
-        .map(PathBuf::from)
+    std::env::var_os(CONFIG_ENV).filter(|value| !value.is_empty()).map(PathBuf::from)
 }
 
 /// OS-standard config file location.
@@ -245,10 +332,7 @@ fn app_dirs() -> Option<(PathBuf, PathBuf)> {
         let root = base.data_local_dir().join("Kairos");
         Some((root.clone(), root))
     } else {
-        Some((
-            base.config_dir().join("kairos"),
-            base.data_dir().join("kairos"),
-        ))
+        Some((base.config_dir().join("kairos"), base.data_dir().join("kairos")))
     }
 }
 
@@ -258,10 +342,8 @@ fn app_dirs() -> Option<(PathBuf, PathBuf)> {
 /// location is used and a missing file means built-in defaults.
 pub fn load(explicit: Option<&Path>) -> Result<LoadedConfig> {
     if let Some(path) = explicit {
-        let text = fs::read_to_string(path).map_err(|source| Error::ConfigRead {
-            path: path.to_owned(),
-            source,
-        })?;
+        let text = fs::read_to_string(path)
+            .map_err(|source| Error::ConfigRead { path: path.to_owned(), source })?;
         return parse_file(path, &text);
     }
 
@@ -276,26 +358,18 @@ pub fn load(explicit: Option<&Path>) -> Result<LoadedConfig> {
 }
 
 fn defaults() -> LoadedConfig {
-    LoadedConfig {
-        config: Config::default(),
-        source: ConfigSource::Defaults,
-    }
+    LoadedConfig { config: Config::default(), source: ConfigSource::Defaults }
 }
 
 fn parse_file(path: &Path, text: &str) -> Result<LoadedConfig> {
     match Config::from_toml_str(text) {
-        Ok(config) => Ok(LoadedConfig {
-            config,
-            source: ConfigSource::File(path.to_owned()),
-        }),
-        Err(ConfigTextError::Parse(source)) => Err(Error::ConfigParse {
-            path: path.to_owned(),
-            source: Box::new(source),
-        }),
-        Err(ConfigTextError::Invalid(message)) => Err(Error::ConfigInvalid(format!(
-            "{}: {message}",
-            path.display()
-        ))),
+        Ok(config) => Ok(LoadedConfig { config, source: ConfigSource::File(path.to_owned()) }),
+        Err(ConfigTextError::Parse(source)) => {
+            Err(Error::ConfigParse { path: path.to_owned(), source: Box::new(source) })
+        }
+        Err(ConfigTextError::Invalid(message)) => {
+            Err(Error::ConfigInvalid(format!("{}: {message}", path.display())))
+        }
     }
 }
 
@@ -318,6 +392,19 @@ mod tests {
         assert_eq!(config.server.bind.to_string(), "127.0.0.1:7878");
         assert!(config.server.bind.ip().is_loopback());
         assert_eq!(config.policy.require_approval.len(), 5);
+        assert_eq!(config.policy.shell, ShellApproval::Auto);
+        assert_eq!(config.llm.max_tokens, 64_000);
+        assert!(config.llm.refusal_fallback);
+        assert_eq!(config.tools.shell_timeout_secs, 120);
+    }
+
+    #[test]
+    fn effort_parses_from_text() {
+        assert_eq!("xhigh".parse::<Effort>(), Ok(Effort::Xhigh));
+        assert!("extreme".parse::<Effort>().is_err());
+        for effort in [Effort::Low, Effort::Medium, Effort::High, Effort::Xhigh, Effort::Max] {
+            assert_eq!(effort.as_str().parse::<Effort>(), Ok(effort));
+        }
     }
 
     #[test]
@@ -354,38 +441,28 @@ mod tests {
 
     #[test]
     fn unknown_keys_are_rejected() {
-        assert!(matches!(
-            parse("[llm]\nmodle = \"x\""),
-            Err(ConfigTextError::Parse(_))
-        ));
-        assert!(matches!(
-            parse("[typo]\nvalue = 1"),
-            Err(ConfigTextError::Parse(_))
-        ));
+        assert!(matches!(parse("[llm]\nmodle = \"x\""), Err(ConfigTextError::Parse(_))));
+        assert!(matches!(parse("[typo]\nvalue = 1"), Err(ConfigTextError::Parse(_))));
     }
 
     #[test]
     fn invalid_values_are_rejected() {
-        assert!(matches!(
-            parse("[budget]\ndaily_usd = -1"),
-            Err(ConfigTextError::Invalid(_))
-        ));
-        assert!(matches!(
-            parse("[budget]\nper_task_usd = 0"),
-            Err(ConfigTextError::Invalid(_))
-        ));
+        assert!(matches!(parse("[budget]\ndaily_usd = -1"), Err(ConfigTextError::Invalid(_))));
+        assert!(matches!(parse("[budget]\nper_task_usd = 0"), Err(ConfigTextError::Invalid(_))));
         assert!(matches!(
             parse("[budget]\ndaily_usd = 1\nper_task_usd = 2"),
             Err(ConfigTextError::Invalid(_))
         ));
+        assert!(matches!(parse("[llm]\nmodel = \" \""), Err(ConfigTextError::Invalid(_))));
+        assert!(matches!(parse("[llm]\nmax_tokens = 0"), Err(ConfigTextError::Invalid(_))));
+        assert!(matches!(parse("[llm]\nmax_turns = 0"), Err(ConfigTextError::Invalid(_))));
+        assert!(matches!(parse("[llm]\nbase_url = \"ftp://x\""), Err(ConfigTextError::Invalid(_))));
         assert!(matches!(
-            parse("[llm]\nmodel = \" \""),
+            parse("[tools]\nshell_timeout_secs = 0"),
             Err(ConfigTextError::Invalid(_))
         ));
-        assert!(matches!(
-            parse("[llm]\neffort = \"extreme\""),
-            Err(ConfigTextError::Parse(_))
-        ));
+        assert!(matches!(parse("[policy]\nshell = \"never\""), Err(ConfigTextError::Parse(_))));
+        assert!(matches!(parse("[llm]\neffort = \"extreme\""), Err(ConfigTextError::Parse(_))));
         assert!(matches!(
             parse("[server]\nbind = \"not-an-address\""),
             Err(ConfigTextError::Parse(_))
@@ -411,10 +488,7 @@ mod tests {
     fn explicit_path_must_exist() {
         let dir = tempfile::tempdir().expect("temp dir");
         let missing = dir.path().join("missing.toml");
-        assert!(matches!(
-            load(Some(&missing)),
-            Err(Error::ConfigRead { .. })
-        ));
+        assert!(matches!(load(Some(&missing)), Err(Error::ConfigRead { .. })));
     }
 
     #[test]
@@ -435,10 +509,7 @@ mod tests {
 
         fs::write(&path, "[budget]\ndaily_usd = -5\n").expect("write config");
         let message = load(Some(&path)).expect_err("invalid value").to_string();
-        assert!(
-            message.contains("config.toml") && message.contains("daily_usd"),
-            "{message}"
-        );
+        assert!(message.contains("config.toml") && message.contains("daily_usd"), "{message}");
 
         fs::write(&path, "nonsense = true\n").expect("write config");
         let error = load(Some(&path)).expect_err("unknown key");
@@ -457,7 +528,7 @@ mod tests {
         let dirs = config.data_dirs();
         assert_eq!(dirs.root, root);
         dirs.ensure().expect("create dirs");
-        for path in [&dirs.memories, &dirs.skills, &dirs.workspaces, &dirs.logs] {
+        for path in [&dirs.memories, &dirs.skills, &dirs.workspaces, &dirs.logs, &dirs.usage] {
             assert!(path.is_dir(), "{} should exist", path.display());
             assert!(path.starts_with(&root));
         }

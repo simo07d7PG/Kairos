@@ -15,11 +15,7 @@ struct Health {
 }
 
 async fn healthz() -> Json<Health> {
-    Json(Health {
-        status: "ok",
-        name: "kairos",
-        version: kairos_core::VERSION,
-    })
+    Json(Health { status: "ok", name: "kairos", version: kairos_core::VERSION })
 }
 
 /// Routes served by the API server.
@@ -38,9 +34,7 @@ pub async fn serve(
         tracing::warn!(%addr, "listening on a non-loopback address; the API has no authentication yet");
     }
     tracing::info!(%addr, "server listening");
-    axum::serve(listener, router())
-        .with_graceful_shutdown(shutdown)
-        .await
+    axum::serve(listener, router()).with_graceful_shutdown(shutdown).await
 }
 
 #[cfg(test)]
@@ -58,12 +52,7 @@ mod tests {
         let request = Request::get(path).body(Body::empty()).expect("request");
         let response = router().oneshot(request).await.expect("response");
         let status = response.status();
-        let body = response
-            .into_body()
-            .collect()
-            .await
-            .expect("body")
-            .to_bytes();
+        let body = response.into_body().collect().await.expect("body").to_bytes();
         (status, body.to_vec())
     }
 

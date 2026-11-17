@@ -5,15 +5,15 @@
 
 - 실행 대상: Windows 데스크톱 (코어는 Rust, 웹 UI는 TypeScript)
 - 기획서: [docs/PLAN.md](docs/PLAN.md)
-- 현재 단계: **M0 완료** — 프로젝트 골격, 설정, 로깅, 자동 검사. 비서 기능은 M1부터 구현한다.
+- 현재 단계: **M1 완료** — 글로 맡긴 업무를 셸과 파일 편집기로 처리하는 터미널 비서.
 
 ## 구성
 
 | 경로 | 역할 |
 | --- | --- |
-| `crates/kairos-core` | 설정, 로깅, 공통 오류 타입 |
-| `crates/kairos-llm` | Claude API 클라이언트 (M1) |
-| `crates/kairos-tools` | 도구 실행기, MCP 클라이언트 (M1·M3) |
+| `crates/kairos-core` | 설정, 로깅, 에이전트 루프, 승인 정책, 사용량 기록 |
+| `crates/kairos-llm` | Claude API 클라이언트 (스트리밍, 재시도, 비용 계산) |
+| `crates/kairos-tools` | 셸, 파일 편집기 (MCP는 M3) |
 | `crates/kairos-desktop` | Windows 화면 캡처·입력·UI 자동화 (M3) |
 | `crates/kairos-server` | HTTP API 서버 |
 | `crates/kairos-cli` | `kairos` 명령 |
@@ -23,13 +23,45 @@
 Rust stable(1.90 이상)이 필요하다.
 
 ```sh
-cargo build
-cargo run -p kairos-cli -- doctor        # 실행 환경 점검
-cargo run -p kairos-cli -- config show   # 적용된 설정 확인
-cargo run -p kairos-cli -- serve         # API 서버 실행 (기본 127.0.0.1:7878)
+cargo build --release                    # target/release/kairos(.exe)
+kairos auth set                          # API 키 저장 (Windows 자격 증명 관리자)
+kairos doctor                            # 실행 환경 점검
+kairos run "이 폴더의 CSV를 월별로 합쳐서 summary.xlsx로 만들어줘"
 ```
 
-서버 실행 중 `http://127.0.0.1:7878/healthz`에서 상태를 확인할 수 있다.
+`cargo run -p kairos-cli -- <명령>`으로 빌드 없이 실행해도 된다.
+
+### 업무 맡기기 (`kairos run`)
+
+현재 폴더(또는 `--dir`로 지정한 폴더)를 작업 폴더로 삼아 업무를 처리한다.
+진행 상황(생각 요약, 실행한 명령, 결과)이 실시간으로 표시되고, 끝나면 결과 보고와 비용이 나온다.
+
+| 옵션 | 동작 |
+| --- | --- |
+| `--dir <폴더>` | 작업 폴더 지정 |
+| `--model <ID>`, `--effort <수준>` | 이번 업무만 모델·사고 강도 변경 |
+| `--max-turns <N>` | 최대 반복 횟수 |
+| `--ask` | 모든 셸 명령을 실행 전에 확인 |
+| `--approve-all` | 모든 행동을 묻지 않고 승인 (주의) |
+
+승인 규칙
+
+- 파일 읽기와 작업 폴더 안의 파일 수정은 바로 실행한다. 수정 전 원본은 업무 폴더의 `backups/`에 보관한다.
+- 작업 폴더 밖에 쓰는 파일, 그리고 삭제·전송·게시·시스템 변경으로 보이는 셸 명령은 실행 전에 묻는다.
+- 셸 명령 판별은 알려진 명령어와 패턴을 찾는 방식이라 완벽하지 않다. 모든 명령을 확인하려면 `--ask` 또는 `policy.shell = "ask"`를 쓴다.
+- 터미널이 없는 환경(예: 파이프 입력)에서는 승인이 필요한 행동을 거절한다.
+- 업무별·일별 비용 상한에 닿으면 멈춘다. `Ctrl+C`로 언제든 중단할 수 있다.
+
+업무마다 `<데이터 디렉터리>/workspaces/<시각>/`에 대화 기록(`transcript.json`)과 백업이 남는다.
+
+### 그 밖의 명령
+
+| 명령 | 동작 |
+| --- | --- |
+| `kairos auth set` / `status` / `clear` | API 키 저장·확인·삭제 (저장은 Windows 전용) |
+| `kairos doctor` | 설정, 데이터 디렉터리, API 키, OS 지원 점검 |
+| `kairos config show` | 적용된 설정 확인 |
+| `kairos serve` | API 서버 실행 (기본 `127.0.0.1:7878`, 현재는 `/healthz`만 제공) |
 
 ## 설정
 
@@ -46,6 +78,9 @@ cargo run -p kairos-cli -- serve         # API 서버 실행 (기본 127.0.0.1:7
 [llm]
 model = "claude-opus-5-5"
 effort = "high"            # low | medium | high | xhigh | max
+max_tokens = 64000         # 응답 1회 출력 상한 (생각 포함)
+max_turns = 60             # 업무 1건의 최대 반복 횟수
+refusal_fallback = true    # 안전 분류기가 거절하면 다른 모델로 재시도
 
 [budget]
 daily_usd = 20.0           # 하루 비용 상한
@@ -57,12 +92,17 @@ bind = "127.0.0.1:7878"
 [paths]
 # data_dir = "D:\\Kairos"  # 기본값은 위 표의 데이터 디렉터리
 
+[tools]
+shell_timeout_secs = 120   # 셸 명령 1회 시간 제한
+
 [policy]
 # 항상 사용자 승인을 받는 행동
 require_approval = ["delete", "send", "payment", "publish", "system_settings"]
+shell = "auto"             # auto: 위 행동으로 보이는 명령만 확인 | ask: 모든 명령 확인
 ```
 
-API 키는 설정 파일에 넣지 않는다. 환경 변수 `ANTHROPIC_API_KEY`로 전달한다.
+API 키는 설정 파일에 넣지 않는다. `kairos auth set`으로 Windows 자격 증명 관리자에 저장하거나,
+환경 변수 `ANTHROPIC_API_KEY`로 전달한다(환경 변수가 우선).
 
 | 환경 변수 | 용도 |
 | --- | --- |

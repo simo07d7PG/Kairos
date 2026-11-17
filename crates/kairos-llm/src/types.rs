@@ -1,0 +1,269 @@
+use std::collections::HashMap;
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value, json};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Role {
+    User,
+    Assistant,
+}
+
+/// One content block, kept as the raw JSON object the API uses.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct Block(pub Value);
+
+impl Block {
+    pub fn text(text: impl Into<String>) -> Self {
+        Self(json!({ "type": "text", "text": text.into() }))
+    }
+
+    pub fn tool_result(tool_use_id: &str, content: impl Into<String>, is_error: bool) -> Self {
+        let mut block = json!({
+            "type": "tool_result",
+            "tool_use_id": tool_use_id,
+            "content": content.into(),
+        });
+        if is_error {
+            block["is_error"] = Value::Bool(true);
+        }
+        Self(block)
+    }
+
+    /// The block's `type`, or an empty string if it has none.
+    pub fn kind(&self) -> &str {
+        self.0.get("type").and_then(Value::as_str).unwrap_or("")
+    }
+
+    /// Text of a `text` block.
+    pub fn as_text(&self) -> Option<&str> {
+        (self.kind() == "text").then(|| self.0.get("text").and_then(Value::as_str)).flatten()
+    }
+
+    /// Text of a `thinking` block (empty when the display is omitted).
+    pub fn as_thinking(&self) -> Option<&str> {
+        (self.kind() == "thinking")
+            .then(|| self.0.get("thinking").and_then(Value::as_str))
+            .flatten()
+    }
+
+    /// `(id, name, input)` of a client `tool_use` block.
+    pub fn as_tool_use(&self) -> Option<(&str, &str, &Value)> {
+        if self.kind() != "tool_use" {
+            return None;
+        }
+        let id = self.0.get("id")?.as_str()?;
+        let name = self.0.get("name")?.as_str()?;
+        Some((id, name, self.0.get("input").unwrap_or(&Value::Null)))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Message {
+    pub role: Role,
+    pub content: Vec<Block>,
+}
+
+impl Message {
+    pub fn user(content: Vec<Block>) -> Self {
+        Self { role: Role::User, content }
+    }
+
+    pub fn user_text(text: impl Into<String>) -> Self {
+        Self::user(vec![Block::text(text)])
+    }
+
+    pub fn assistant(content: Vec<Block>) -> Self {
+        Self { role: Role::Assistant, content }
+    }
+}
+
+/// Body of `POST /v1/messages`. Always sent with `stream: true`.
+#[derive(Debug, Clone, Serialize)]
+pub struct MessageRequest {
+    pub model: String,
+    pub max_tokens: u32,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub system: Vec<Block>,
+    pub messages: Vec<Message>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub tools: Vec<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub thinking: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub output_config: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cache_control: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fallbacks: Option<Value>,
+    /// Beta feature IDs, sent in the `anthropic-beta` header.
+    #[serde(skip)]
+    pub betas: Vec<String>,
+}
+
+impl MessageRequest {
+    pub fn new(model: impl Into<String>, max_tokens: u32, messages: Vec<Message>) -> Self {
+        Self {
+            model: model.into(),
+            max_tokens,
+            system: Vec::new(),
+            messages,
+            tools: Vec::new(),
+            thinking: None,
+            output_config: None,
+            cache_control: None,
+            fallbacks: None,
+            betas: Vec::new(),
+        }
+    }
+}
+
+/// Token counts for one response.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Usage {
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub cache_creation_input_tokens: u64,
+    pub cache_read_input_tokens: u64,
+}
+
+impl Usage {
+    pub fn from_json(value: &Value) -> Self {
+        let field = |name: &str| value.get(name).and_then(Value::as_u64).unwrap_or(0);
+        Self {
+            input_tokens: field("input_tokens"),
+            output_tokens: field("output_tokens"),
+            cache_creation_input_tokens: field("cache_creation_input_tokens"),
+            cache_read_input_tokens: field("cache_read_input_tokens"),
+        }
+    }
+}
+
+/// A complete assistant response, accumulated from the stream.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Response {
+    pub id: String,
+    /// Model that produced the message (differs from the requested one
+    /// after a server-side fallback).
+    pub model: String,
+    pub content: Vec<Block>,
+    pub stop_reason: Option<String>,
+    pub stop_details: Option<Value>,
+    /// Raw `usage` object, merged across stream events.
+    pub usage: Map<String, Value>,
+    /// Tool inputs that were not valid JSON, keyed by `tool_use` id. The
+    /// matching block carries an empty input object.
+    pub invalid_tool_inputs: HashMap<String, String>,
+}
+
+impl Response {
+    pub fn usage(&self) -> Usage {
+        Usage::from_json(&Value::Object(self.usage.clone()))
+    }
+
+    /// Index of the last `fallback` block. Content before it came from a
+    /// model that declined and is not part of the answer.
+    fn answer_start(&self) -> usize {
+        self.content.iter().rposition(|block| block.kind() == "fallback").map_or(0, |i| i + 1)
+    }
+
+    /// Blocks that make up the answer, after any fallback boundary.
+    pub fn answer(&self) -> &[Block] {
+        &self.content[self.answer_start()..]
+    }
+
+    /// Concatenated text of the answer.
+    pub fn answer_text(&self) -> String {
+        self.answer().iter().filter_map(Block::as_text).collect::<Vec<_>>().join("")
+    }
+
+    /// Client tool calls in the answer.
+    pub fn tool_uses(&self) -> Vec<(&str, &str, &Value)> {
+        self.answer().iter().filter_map(Block::as_tool_use).collect()
+    }
+
+    /// Content to append to the conversation for the next request.
+    ///
+    /// Before a fallback boundary only `text` blocks are kept: thinking and
+    /// tool calls from the declined model must not be sent back, while the
+    /// `fallback` block itself has to stay where it appeared.
+    pub fn content_for_history(&self) -> Vec<Block> {
+        let start = self.answer_start();
+        self.content
+            .iter()
+            .enumerate()
+            .filter(|(index, block)| *index >= start || matches!(block.kind(), "text" | "fallback"))
+            .map(|(_, block)| block.clone())
+            .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn response(blocks: Vec<Value>) -> Response {
+        Response { content: blocks.into_iter().map(Block).collect(), ..Response::default() }
+    }
+
+    #[test]
+    fn block_accessors() {
+        let block = Block(
+            json!({"type": "tool_use", "id": "t1", "name": "shell", "input": {"command": "ls"}}),
+        );
+        let (id, name, input) = block.as_tool_use().expect("tool use");
+        assert_eq!((id, name), ("t1", "shell"));
+        assert_eq!(input["command"], "ls");
+        assert_eq!(Block::text("hi").as_text(), Some("hi"));
+        assert_eq!(Block::text("hi").as_tool_use(), None);
+
+        let result = Block::tool_result("t1", "boom", true);
+        assert_eq!(result.0["is_error"], true);
+        assert!(Block::tool_result("t1", "ok", false).0.get("is_error").is_none());
+    }
+
+    #[test]
+    fn no_fallback_keeps_everything() {
+        let r = response(vec![
+            json!({"type": "thinking", "thinking": "", "signature": "s"}),
+            json!({"type": "text", "text": "Hello"}),
+            json!({"type": "tool_use", "id": "a", "name": "shell", "input": {}}),
+        ]);
+        assert_eq!(r.content_for_history().len(), 3);
+        assert_eq!(r.tool_uses().len(), 1);
+        assert_eq!(r.answer_text(), "Hello");
+    }
+
+    #[test]
+    fn fallback_boundary_drops_declined_thinking_and_tools() {
+        let r = response(vec![
+            json!({"type": "thinking", "thinking": "", "signature": "s1"}),
+            json!({"type": "text", "text": "partial "}),
+            json!({"type": "tool_use", "id": "declined", "name": "shell", "input": {}}),
+            json!({"type": "fallback", "from": {"model": "a"}, "to": {"model": "b"}}),
+            json!({"type": "thinking", "thinking": "", "signature": "s2"}),
+            json!({"type": "text", "text": "answer"}),
+            json!({"type": "tool_use", "id": "kept", "name": "shell", "input": {}}),
+        ]);
+
+        let kinds: Vec<_> = r.content_for_history().iter().map(|b| b.kind().to_owned()).collect();
+        assert_eq!(kinds, ["text", "fallback", "thinking", "text", "tool_use"]);
+        let ids: Vec<_> = r.tool_uses().iter().map(|(id, _, _)| *id).collect();
+        assert_eq!(ids, ["kept"]);
+        assert_eq!(r.answer_text(), "answer");
+    }
+
+    #[test]
+    fn request_serializes_only_set_fields() {
+        let mut request = MessageRequest::new("m", 100, vec![Message::user_text("hi")]);
+        request.betas.push("beta-1".into());
+        let value = serde_json::to_value(&request).expect("serializable");
+        assert_eq!(value["model"], "m");
+        assert_eq!(value["messages"][0]["role"], "user");
+        for absent in ["system", "tools", "thinking", "output_config", "fallbacks", "betas"] {
+            assert!(value.get(absent).is_none(), "{absent} should be omitted");
+        }
+    }
+}

@@ -1,6 +1,9 @@
 //! `kairos` command-line entry point.
 
+mod auth;
 mod doctor;
+mod run;
+mod terminal;
 
 use std::{path::PathBuf, process::ExitCode};
 
@@ -10,10 +13,8 @@ use kairos_core::{
     LoadedConfig,
     config::{self, ConfigSource},
     logging::{self, LogOptions},
+    secrets,
 };
-
-/// Environment variable holding the Claude API key.
-const API_KEY_ENV: &str = "ANTHROPIC_API_KEY";
 
 #[derive(Debug, Parser)]
 #[command(name = "kairos", version, about = "Kairos personal assistant core")]
@@ -36,6 +37,13 @@ enum Command {
     Config {
         #[command(subcommand)]
         command: ConfigCommand,
+    },
+    /// Carry out a task, e.g. `kairos run "summarize the PDFs in this folder"`.
+    Run(run::RunArgs),
+    /// Manage the Claude API key.
+    Auth {
+        #[command(subcommand)]
+        command: auth::AuthCommand,
     },
     /// Check that this machine is ready to run Kairos.
     Doctor,
@@ -69,9 +77,7 @@ fn run(cli: Cli) -> anyhow::Result<ExitCode> {
     };
 
     match cli.command {
-        Command::Config {
-            command: ConfigCommand::Show,
-        } => {
+        Command::Config { command: ConfigCommand::Show } => {
             let _guard = logging::init(log_options)?;
             let loaded = config::load(config_path.as_deref())?;
             print!("{}", render_config(&loaded)?);
@@ -81,24 +87,32 @@ fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             let _guard = logging::init(log_options)?;
             let report = doctor::run(&doctor::Inputs {
                 config_path: config_path.as_deref(),
-                api_key_present: api_key_present(),
+                api_key: secrets::api_key().map(|(_, source)| source),
                 desktop: kairos_desktop::current().as_ref(),
             });
             print!("{report}");
-            Ok(if report.has_failures() {
-                ExitCode::FAILURE
-            } else {
-                ExitCode::SUCCESS
-            })
+            Ok(if report.has_failures() { ExitCode::FAILURE } else { ExitCode::SUCCESS })
+        }
+        Command::Run(args) => {
+            let loaded = config::load(config_path.as_deref())?;
+            let dirs = loaded.config.data_dirs();
+            dirs.ensure()?;
+            // Keep the console for the task itself; details go to the log file.
+            let filter =
+                log_options.filter.clone().or_else(|| (!cli.verbose).then(|| "warn".to_owned()));
+            let _guard =
+                logging::init(LogOptions { filter, log_dir: Some(dirs.logs), ..log_options })?;
+            run::run(args, loaded.config)
+        }
+        Command::Auth { command } => {
+            auth::run(command)?;
+            Ok(ExitCode::SUCCESS)
         }
         Command::Serve => {
             let loaded = config::load(config_path.as_deref())?;
             let dirs = loaded.config.data_dirs();
             dirs.ensure()?;
-            let _guard = logging::init(LogOptions {
-                log_dir: Some(dirs.logs),
-                ..log_options
-            })?;
+            let _guard = logging::init(LogOptions { log_dir: Some(dirs.logs), ..log_options })?;
             tracing::info!(
                 version = kairos_core::VERSION,
                 config = %describe_source(&loaded.source),
@@ -117,10 +131,6 @@ fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             Ok(ExitCode::SUCCESS)
         }
     }
-}
-
-fn api_key_present() -> bool {
-    std::env::var_os(API_KEY_ENV).is_some_and(|value| !value.is_empty())
 }
 
 async fn shutdown_signal() {
@@ -144,10 +154,7 @@ fn render_config(loaded: &LoadedConfig) -> anyhow::Result<String> {
     {
         out.push_str(&format!("# create {} to override\n", path.display()));
     }
-    out.push_str(&format!(
-        "# data directory: {}\n\n",
-        loaded.config.data_dirs().root.display()
-    ));
+    out.push_str(&format!("# data directory: {}\n\n", loaded.config.data_dirs().root.display()));
     out.push_str(&body);
     Ok(out)
 }
@@ -170,20 +177,12 @@ mod tests {
             .expect("parses");
         assert_eq!(cli.config, Some(PathBuf::from("x.toml")));
         assert!(cli.verbose);
-        assert!(matches!(
-            cli.command,
-            Command::Config {
-                command: ConfigCommand::Show
-            }
-        ));
+        assert!(matches!(cli.command, Command::Config { command: ConfigCommand::Show }));
     }
 
     #[test]
     fn rendered_config_is_valid_toml_for_the_same_config() {
-        let loaded = LoadedConfig {
-            config: Config::default(),
-            source: ConfigSource::Defaults,
-        };
+        let loaded = LoadedConfig { config: Config::default(), source: ConfigSource::Defaults };
         let text = render_config(&loaded).expect("renders");
         assert!(text.starts_with("# source: built-in defaults\n"), "{text}");
         assert_eq!(Config::from_toml_str(&text).ok(), Some(Config::default()));

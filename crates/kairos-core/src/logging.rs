@@ -53,21 +53,14 @@ pub fn init(options: LogOptions) -> Result<LogGuard> {
                 .build(&dir)
                 .map_err(|error| Error::Logging(format!("{}: {error}", dir.display())))?;
             let (writer, guard) = tracing_appender::non_blocking(appender);
-            (
-                Some(fmt::layer().json().with_ansi(false).with_writer(writer)),
-                Some(guard),
-            )
+            (Some(fmt::layer().json().with_ansi(false).with_writer(writer)), Some(guard))
         }
         None => (None, None),
     };
 
     tracing_subscriber::registry()
         .with(filter)
-        .with(
-            fmt::layer()
-                .with_ansi(io::stderr().is_terminal())
-                .with_writer(io::stderr),
-        )
+        .with(fmt::layer().with_ansi(io::stderr().is_terminal()).with_writer(io::stderr))
         .with(file_layer)
         .try_init()
         .map_err(|error| Error::Logging(error.to_string()))?;
