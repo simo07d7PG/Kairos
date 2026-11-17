@@ -21,15 +21,34 @@ impl Block {
     }
 
     pub fn tool_result(tool_use_id: &str, content: impl Into<String>, is_error: bool) -> Self {
+        Self::tool_result_content(tool_use_id, Value::String(content.into()), is_error)
+    }
+
+    /// A tool result whose `content` is a string or an array of content
+    /// blocks (e.g. text and images).
+    pub fn tool_result_content(tool_use_id: &str, content: Value, is_error: bool) -> Self {
         let mut block = json!({
             "type": "tool_result",
             "tool_use_id": tool_use_id,
-            "content": content.into(),
+            "content": content,
         });
         if is_error {
             block["is_error"] = Value::Bool(true);
         }
         Self(block)
+    }
+
+    /// A base64 PNG image content block.
+    pub fn png_image(base64: String) -> Value {
+        json!({"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": base64}})
+    }
+
+    /// Sets a top-level field, e.g. `toolset_name` on a tool result.
+    pub fn with(mut self, field: &str, value: impl Into<Value>) -> Self {
+        if let Some(object) = self.0.as_object_mut() {
+            object.insert(field.to_owned(), value.into());
+        }
+        self
     }
 
     /// The block's `type`, or an empty string if it has none.
@@ -49,15 +68,28 @@ impl Block {
             .flatten()
     }
 
-    /// `(id, name, input)` of a client `tool_use` block.
-    pub fn as_tool_use(&self) -> Option<(&str, &str, &Value)> {
+    /// A client `tool_use` block.
+    pub fn as_tool_use(&self) -> Option<ToolUse<'_>> {
         if self.kind() != "tool_use" {
             return None;
         }
-        let id = self.0.get("id")?.as_str()?;
-        let name = self.0.get("name")?.as_str()?;
-        Some((id, name, self.0.get("input").unwrap_or(&Value::Null)))
+        Some(ToolUse {
+            id: self.0.get("id")?.as_str()?,
+            name: self.0.get("name")?.as_str()?,
+            input: self.0.get("input").unwrap_or(&Value::Null),
+            toolset: self.0.get("toolset_name").and_then(Value::as_str),
+        })
     }
+}
+
+/// A tool call Claude asked the client to run.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ToolUse<'a> {
+    pub id: &'a str,
+    pub name: &'a str,
+    pub input: &'a Value,
+    /// Set for members of a toolset, e.g. `computer`.
+    pub toolset: Option<&'a str>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -180,7 +212,7 @@ impl Response {
     }
 
     /// Client tool calls in the answer.
-    pub fn tool_uses(&self) -> Vec<(&str, &str, &Value)> {
+    pub fn tool_uses(&self) -> Vec<ToolUse<'_>> {
         self.answer().iter().filter_map(Block::as_tool_use).collect()
     }
 
@@ -213,9 +245,18 @@ mod tests {
         let block = Block(
             json!({"type": "tool_use", "id": "t1", "name": "shell", "input": {"command": "ls"}}),
         );
-        let (id, name, input) = block.as_tool_use().expect("tool use");
-        assert_eq!((id, name), ("t1", "shell"));
-        assert_eq!(input["command"], "ls");
+        let tool = block.as_tool_use().expect("tool use");
+        assert_eq!((tool.id, tool.name, tool.toolset), ("t1", "shell", None));
+        assert_eq!(tool.input["command"], "ls");
+        let member = Block(
+            json!({"type": "tool_use", "id": "t2", "name": "screenshot", "toolset_name": "computer", "input": {}}),
+        );
+        assert_eq!(member.as_tool_use().expect("member").toolset, Some("computer"));
+        let image =
+            Block::tool_result_content("t2", json!([Block::png_image("AAAA".into())]), false)
+                .with("toolset_name", "computer");
+        assert_eq!(image.0["toolset_name"], "computer");
+        assert_eq!(image.0["content"][0]["source"]["media_type"], "image/png");
         assert_eq!(Block::text("hi").as_text(), Some("hi"));
         assert_eq!(Block::text("hi").as_tool_use(), None);
 
@@ -250,7 +291,7 @@ mod tests {
 
         let kinds: Vec<_> = r.content_for_history().iter().map(|b| b.kind().to_owned()).collect();
         assert_eq!(kinds, ["text", "fallback", "thinking", "text", "tool_use"]);
-        let ids: Vec<_> = r.tool_uses().iter().map(|(id, _, _)| *id).collect();
+        let ids: Vec<_> = r.tool_uses().iter().map(|tool| tool.id).collect();
         assert_eq!(ids, ["kept"]);
         assert_eq!(r.answer_text(), "answer");
     }

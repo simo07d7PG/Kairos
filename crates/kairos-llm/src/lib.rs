@@ -21,4 +21,4 @@ mod types;
 pub use client::{API_VERSION, Client, ClientOptions, DEFAULT_BASE_URL};
 pub use error::LlmError;
 pub use stream::StreamEvent;
-pub use types::{Block, Message, MessageRequest, Response, Role, Usage};
+pub use types::{Block, Message, MessageRequest, Response, Role, ToolUse, Usage};

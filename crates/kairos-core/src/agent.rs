@@ -313,14 +313,22 @@ pub async fn run<H: Host>(
         match stop_reason {
             "tool_use" if !tool_uses.is_empty() => {
                 let mut results = Vec::with_capacity(tool_uses.len());
-                for (id, name, input) in tool_uses {
-                    let (content, is_error) = match response.invalid_tool_inputs.get(id) {
+                for tool in tool_uses {
+                    let (content, is_error) = match response.invalid_tool_inputs.get(tool.id) {
                         Some(raw) => (json!({ "INVALID_JSON": raw }).to_string(), true),
                         None => {
-                            execute_tool(name, input, settings, host, &editor, task.workdir).await
+                            execute_tool(
+                                tool.name,
+                                tool.input,
+                                settings,
+                                host,
+                                &editor,
+                                task.workdir,
+                            )
+                            .await
                         }
                     };
-                    results.push(Block::tool_result(id, content, is_error));
+                    results.push(Block::tool_result(tool.id, content, is_error));
                 }
                 messages.push(Message::user(results));
             }
@@ -333,8 +341,8 @@ pub async fn run<H: Host>(
                 } else {
                     let results = tool_uses
                         .iter()
-                        .map(|(id, _, _)| {
-                            Block::tool_result(id, format!("{note} This call did not run; send it again, splitting large content into smaller steps."), true)
+                        .map(|tool| {
+                            Block::tool_result(tool.id, format!("{note} This call did not run; send it again, splitting large content into smaller steps."), true)
                         })
                         .collect();
                     messages.push(Message::user(results));

@@ -262,8 +262,8 @@ mod tests {
         assert_eq!(response.answer_text(), "Okay, checking.");
         let tools = response.tool_uses();
         assert_eq!(tools.len(), 1);
-        assert_eq!(tools[0].1, "get_weather");
-        assert_eq!(tools[0].2["location"], "San Francisco, CA");
+        assert_eq!(tools[0].name, "get_weather");
+        assert_eq!(tools[0].input["location"], "San Francisco, CA");
 
         let usage = response.usage();
         assert_eq!((usage.input_tokens, usage.output_tokens), (472, 89));

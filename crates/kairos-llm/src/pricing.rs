@@ -51,11 +51,27 @@ fn cost_of(price: Price, usage: &Usage) -> f64 {
         + per_token(usage.cache_read_input_tokens, price.cache_read)
 }
 
+/// Web search is billed per search on top of tokens.
+const WEB_SEARCH_USD: f64 = 0.01;
+
+fn server_tool_cost(usage: &Map<String, Value>) -> f64 {
+    let searches = usage
+        .get("server_tool_use")
+        .and_then(|tools| tools.get("web_search_requests"))
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    searches as f64 * WEB_SEARCH_USD
+}
+
 /// Estimated cost of one response.
 ///
 /// When the response carries `usage.iterations` (one entry per model that
 /// ran, e.g. after a server-side fallback), every attempt is counted.
 pub fn estimate_cost(model: &str, usage: &Map<String, Value>) -> f64 {
+    server_tool_cost(usage) + token_cost(model, usage)
+}
+
+fn token_cost(model: &str, usage: &Map<String, Value>) -> f64 {
     let price_or_fallback = |model: &str| price_for(model).unwrap_or(FALLBACK);
 
     if let Some(iterations) =
@@ -93,6 +109,12 @@ mod tests {
         let cost = estimate_cost("claude-opus-5-5", &usage);
         // 4.00 + 2.00 + 1.00 + 0.20
         assert!((cost - 7.2).abs() < 1e-9, "{cost}");
+    }
+
+    #[test]
+    fn web_searches_are_charged_per_request() {
+        let usage = map(json!({"server_tool_use": {"web_search_requests": 3}}));
+        assert!((estimate_cost("claude-opus-5-5", &usage) - 0.03).abs() < 1e-9);
     }
 
     #[test]
