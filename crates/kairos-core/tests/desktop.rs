@@ -85,9 +85,20 @@ impl Desktop for FakeDesktop {
     }
 
     fn user_active(&self) -> bool {
-        self.busy_checks
-            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
-            .is_ok()
+        // Counts down to zero; the loop retries if another thread raced us.
+        let mut current = self.busy_checks.load(Ordering::SeqCst);
+        while current > 0 {
+            match self.busy_checks.compare_exchange(
+                current,
+                current - 1,
+                Ordering::SeqCst,
+                Ordering::SeqCst,
+            ) {
+                Ok(_) => return true,
+                Err(actual) => current = actual,
+            }
+        }
+        false
     }
 
     fn stop_presses(&self) -> u64 {
