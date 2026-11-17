@@ -8,6 +8,7 @@ use kairos_core::{
     secrets::{self, KeySource},
 };
 use kairos_desktop::{Desktop, Support};
+use kairos_tools::mcp::{ServerSource, ServerStatus};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Status {
@@ -61,6 +62,8 @@ pub struct Inputs<'a> {
     pub config_path: Option<&'a Path>,
     pub api_key: Option<KeySource>,
     pub desktop: &'a dyn Desktop,
+    /// Connection results of the configured MCP servers.
+    pub mcp: &'a [ServerStatus],
 }
 
 pub fn run(inputs: &Inputs<'_>) -> Report {
@@ -105,7 +108,21 @@ pub fn run(inputs: &Inputs<'_>) -> Report {
 
     let platform = inputs.desktop.platform();
     checks.push(match inputs.desktop.support() {
-        Support::Ready => check("desktop", Status::Pass, format!("{platform}: ready")),
+        Support::Ready => match inputs.desktop.screenshot() {
+            Ok(shot) => check(
+                "desktop",
+                Status::Pass,
+                format!(
+                    "{platform}: screen capture works (sent as {}x{})",
+                    shot.width, shot.height
+                ),
+            ),
+            Err(error) => check(
+                "desktop",
+                Status::Fail,
+                format!("{platform}: cannot capture the screen: {error}"),
+            ),
+        },
         Support::Planned => check(
             "desktop",
             Status::Pass,
@@ -117,6 +134,23 @@ pub fn run(inputs: &Inputs<'_>) -> Report {
             format!("{platform}: desktop control is only available on Windows"),
         ),
     });
+
+    for server in inputs.mcp {
+        let source = match server.source {
+            ServerSource::Config => "config",
+            ServerSource::WindowsRegistry => "Windows registry",
+        };
+        checks.push(match &server.result {
+            Ok(tools) => check(
+                "mcp server",
+                Status::Pass,
+                format!("{} ({source}): {tools} tools", server.name),
+            ),
+            Err(error) => {
+                check("mcp server", Status::Warn, format!("{} ({source}): {error}", server.name))
+            }
+        });
+    }
 
     Report { checks }
 }
@@ -153,6 +187,10 @@ mod tests {
         fn support(&self) -> Support {
             self.0
         }
+
+        fn screenshot(&self) -> Result<kairos_desktop::Screenshot, kairos_desktop::DesktopError> {
+            Ok(kairos_desktop::Screenshot { png: Vec::new(), width: 1430, height: 804 })
+        }
     }
 
     fn status_of(report: &Report, name: &str) -> Option<Status> {
@@ -175,6 +213,7 @@ mod tests {
             config_path: Some(&config),
             api_key: Some(KeySource::Environment),
             desktop: &FakeDesktop(Support::Ready),
+            mcp: &[],
         });
 
         assert!(!report.has_failures(), "{report}");
@@ -197,6 +236,7 @@ mod tests {
             config_path: Some(&config),
             api_key: None,
             desktop: &FakeDesktop(Support::Unsupported),
+            mcp: &[],
         });
 
         assert!(!report.has_failures(), "{report}");
@@ -212,6 +252,7 @@ mod tests {
             config_path: Some(&config),
             api_key: Some(KeySource::Environment),
             desktop: &FakeDesktop(Support::Ready),
+            mcp: &[],
         });
 
         assert!(report.has_failures());
@@ -231,6 +272,7 @@ mod tests {
             config_path: Some(&config),
             api_key: Some(KeySource::Environment),
             desktop: &FakeDesktop(Support::Ready),
+            mcp: &[],
         });
 
         assert_eq!(status_of(&report, "config"), Some(Status::Pass));

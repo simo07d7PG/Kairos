@@ -1,0 +1,568 @@
+//! Tool definitions sent to Claude and the code that runs each tool call.
+
+use std::{path::Path, sync::Arc, time::Duration};
+
+use base64::Engine;
+use kairos_desktop::{Action, Desktop, DesktopError};
+use kairos_llm::{Block, ToolUse};
+use kairos_tools::{editor, mcp, shell};
+use serde_json::{Value, json};
+use tokio::sync::OwnedMutexGuard;
+
+use super::{AgentEvent, ApprovalRequest, Host, Settings};
+use crate::{
+    config::{DesktopApproval, McpApproval, ShellApproval},
+    policy,
+    toolbox::Toolbox,
+};
+
+pub(super) const SHELL_TOOL: &str = "shell";
+pub(super) const ASK_TOOL: &str = "ask_user";
+pub(super) const UI_TOOL: &str = "ui_elements";
+pub(super) const COMPUTER_TOOLSET: &str = "computer";
+
+const MAX_SHELL_TIMEOUT_SECS: u64 = 3600;
+const PREVIEW_CHARS: usize = 400;
+const UI_DEFAULT_LIMIT: usize = 150;
+const UI_MAX_LIMIT: usize = 400;
+/// How long to wait for the user to stop typing before giving up.
+const MAX_YIELD: Duration = Duration::from_secs(600);
+const POLL: Duration = Duration::from_millis(250);
+
+/// Text Claude expects for actions skipped after a failure in the same batch.
+pub(super) const NOT_EXECUTED: &str =
+    "Not executed: an earlier computer action in this turn failed.";
+
+/// Models that accept the `computer_toolset_20260801` toolset.
+const COMPUTER_MODELS: &[&str] = &[
+    "claude-fable-5-2",
+    "claude-mythos-5-2",
+    "claude-opus-5-5",
+    "claude-sonnet-5-5",
+    "claude-haiku-5-5",
+];
+
+/// Model families that take the dynamic-filtering web tool versions.
+const DYNAMIC_WEB_MODELS: &[&str] = &[
+    "claude-fable-5",
+    "claude-mythos-5",
+    "claude-opus-5",
+    "claude-opus-4-8",
+    "claude-opus-4-7",
+    "claude-opus-4-6",
+    "claude-sonnet-5",
+    "claude-sonnet-4-6",
+];
+
+/// Which optional tools a task actually gets, given the model.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Offered {
+    pub desktop: bool,
+    pub web: bool,
+}
+
+pub(super) fn offered(settings: &Settings, toolbox: &Toolbox) -> Offered {
+    Offered {
+        desktop: toolbox.desktop.is_some() && COMPUTER_MODELS.contains(&settings.model.as_str()),
+        web: toolbox.web,
+    }
+}
+
+pub(super) fn definitions(settings: &Settings, toolbox: &Toolbox, offered: Offered) -> Vec<Value> {
+    let shell_name = shell::shell_name();
+    let mut tools = vec![
+        json!({
+            "name": SHELL_TOOL,
+            "description": format!(
+                "Run a command in {shell_name} and return its output (stdout, stderr and exit code). \
+                 Each call starts a new process in the working directory with no standard input, so \
+                 interactive prompts fail; pass flags that avoid them. Use it to run programs, builds \
+                 and tests, install tools, and inspect the system. Long output is shortened in the middle."
+            ),
+            "input_schema": {
+                "type": "object",
+                "properties": {
+                    "command": {"type": "string", "description": "The command to run."},
+                    "timeout_secs": {
+                        "type": "integer",
+                        "description": format!(
+                            "Time limit in seconds. Default {}, maximum {MAX_SHELL_TIMEOUT_SECS}.",
+                            settings.shell_timeout.as_secs()
+                        ),
+                    },
+                },
+                "required": ["command"],
+            },
+        }),
+        json!({"type": editor::TOOL_TYPE, "name": editor::TOOL_NAME}),
+        json!({
+            "name": ASK_TOOL,
+            "description": "Ask the user a question and wait for the answer. Call this only when you \
+                cannot continue without a decision or information that only the user has. Do not use \
+                it to report progress or to ask permission for an action; the system asks for approval itself.",
+            "input_schema": {
+                "type": "object",
+                "properties": {
+                    "question": {"type": "string", "description": "The question, written so it makes sense on its own."},
+                },
+                "required": ["question"],
+            },
+        }),
+    ];
+    if offered.desktop {
+        tools.push(json!({
+            "name": UI_TOOL,
+            "description": "List the controls (buttons, fields, menus, links, list items) of the window in front, \
+                with their names and positions in screenshot pixels. Call it before clicking in a desktop app \
+                to get exact click points; fall back to screenshots for controls it does not list.",
+            "input_schema": {
+                "type": "object",
+                "properties": {
+                    "limit": {"type": "integer", "description": format!("Most controls to list. Default {UI_DEFAULT_LIMIT}, maximum {UI_MAX_LIMIT}.")},
+                },
+            },
+        }));
+        tools.push(json!({"type": "computer_toolset_20260801"}));
+    }
+    if offered.web {
+        let dynamic = DYNAMIC_WEB_MODELS.iter().any(|prefix| settings.model.starts_with(prefix));
+        let (search, fetch) = if dynamic {
+            ("web_search_20260209", "web_fetch_20260209")
+        } else {
+            ("web_search_20250305", "web_fetch_20250910")
+        };
+        tools.push(json!({"type": search, "name": "web_search"}));
+        tools.push(json!({"type": fetch, "name": "web_fetch"}));
+    }
+    if let Some(hub) = &toolbox.mcp {
+        tools.extend(hub.tools().iter().map(mcp::McpTool::definition));
+    }
+    tools
+}
+
+/// Per-task state for tools.
+#[derive(Default)]
+pub(super) struct TaskState {
+    /// Answer to the once-per-task screen approval.
+    desktop_approved: Option<bool>,
+    /// Held while this task uses the screen.
+    desktop_guard: Option<OwnedMutexGuard<()>>,
+}
+
+pub(super) struct Context<'a, H> {
+    pub settings: &'a Settings,
+    pub toolbox: &'a Toolbox,
+    pub host: &'a H,
+    pub editor: &'a editor::Editor,
+    pub workdir: &'a Path,
+    /// Emergency stop presses counted before the task started.
+    pub stop_baseline: u64,
+}
+
+impl<H> Context<'_, H> {
+    /// Why the task must stop, if the emergency shortcut was pressed.
+    pub(super) fn stop_requested(&self) -> Option<String> {
+        let desktop = self.toolbox.desktop.as_ref()?;
+        (desktop.stop_presses() != self.stop_baseline)
+            .then(|| "Stopped with the emergency shortcut (Ctrl+Alt+Esc).".to_owned())
+    }
+}
+
+/// Result of one tool call.
+pub(super) enum Step {
+    Done {
+        content: Value,
+        is_error: bool,
+    },
+    /// End the whole task.
+    Stop(String),
+}
+
+fn text(content: impl Into<String>, is_error: bool) -> Step {
+    Step::Done { content: Value::String(content.into()), is_error }
+}
+
+impl From<Result<String, String>> for Step {
+    fn from(result: Result<String, String>) -> Self {
+        match result {
+            Ok(content) => text(content, false),
+            Err(content) => text(content, true),
+        }
+    }
+}
+
+/// Name and summary shown to the user for a tool call.
+pub(super) fn describe(tool: &ToolUse<'_>) -> (String, String) {
+    let field = |key: &str| tool.input.get(key).and_then(Value::as_str).unwrap_or("").to_owned();
+    if tool.toolset == Some(COMPUTER_TOOLSET) {
+        let summary = Action::parse(tool.name, tool.input)
+            .map(|a| a.summary())
+            .unwrap_or_else(|_| tool.name.to_owned());
+        return (COMPUTER_TOOLSET.to_owned(), summary);
+    }
+    if let Some(rest) = tool.name.strip_prefix(mcp::TOOL_PREFIX) {
+        let label = rest.replacen("__", ": ", 1);
+        let args = preview(&tool.input.to_string(), 120);
+        return ("mcp".to_owned(), format!("{label} {args}"));
+    }
+    let summary = match tool.name {
+        SHELL_TOOL => field("command"),
+        editor::TOOL_NAME => {
+            editor::Command::parse(tool.input).map(|c| c.summary()).unwrap_or_default()
+        }
+        ASK_TOOL => field("question"),
+        UI_TOOL => "list controls of the window in front".to_owned(),
+        _ => String::new(),
+    };
+    (tool.name.to_owned(), summary)
+}
+
+fn preview(text: &str, max: usize) -> String {
+    let mut out: String = text.chars().take(max).collect();
+    if text.chars().count() > max {
+        out.push('…');
+    }
+    out
+}
+
+/// Runs one tool call.
+pub(super) async fn execute<H: Host>(
+    ctx: &Context<'_, H>,
+    state: &mut TaskState,
+    tool: &ToolUse<'_>,
+) -> Step {
+    let (name, summary) = describe(tool);
+    ctx.host.event(AgentEvent::ToolStarted { name: &name, summary: &summary });
+    let step = if tool.toolset == Some(COMPUTER_TOOLSET) {
+        run_computer(ctx, state, tool.name, tool.input).await
+    } else if tool.name.starts_with(mcp::TOOL_PREFIX) {
+        run_mcp(ctx, tool.name, tool.input).await
+    } else {
+        match tool.name {
+            SHELL_TOOL => run_shell(ctx, tool.input).await.into(),
+            editor::TOOL_NAME => run_editor(ctx, tool.input).await.into(),
+            ASK_TOOL => ask_user(ctx, tool.input).await.into(),
+            UI_TOOL => run_ui_elements(ctx, state, tool.input).await,
+            other => text(format!("Unknown tool `{other}`."), true),
+        }
+    };
+    if let Step::Done { content, is_error } = &step {
+        let output = match content {
+            Value::String(text) => preview(text, PREVIEW_CHARS),
+            Value::Array(blocks) => blocks
+                .iter()
+                .map(|block| match block.get("type").and_then(Value::as_str) {
+                    Some("text") => preview(block["text"].as_str().unwrap_or(""), PREVIEW_CHARS),
+                    Some("image") => "[image]".to_owned(),
+                    _ => String::new(),
+                })
+                .collect::<Vec<_>>()
+                .join(" "),
+            _ => String::new(),
+        };
+        ctx.host.event(AgentEvent::ToolFinished { ok: !is_error, output: &output });
+    }
+    step
+}
+
+fn declined() -> String {
+    "The user declined this action. Do not try it again; take another approach, or explain in your report what is blocked.".to_owned()
+}
+
+async fn run_shell<H: Host>(ctx: &Context<'_, H>, input: &Value) -> Result<String, String> {
+    let command = input
+        .get("command")
+        .and_then(Value::as_str)
+        .filter(|c| !c.trim().is_empty())
+        .ok_or("`command` must be a non-empty string.")?;
+    let timeout = input
+        .get("timeout_secs")
+        .and_then(Value::as_u64)
+        .map(|secs| Duration::from_secs(secs.clamp(1, MAX_SHELL_TIMEOUT_SECS)))
+        .unwrap_or(ctx.settings.shell_timeout);
+
+    let mut reasons: Vec<String> = policy::classify_command(command)
+        .into_iter()
+        .filter(|category| ctx.settings.require_approval.contains(category))
+        .map(|category| category.to_string())
+        .collect();
+    if reasons.is_empty() && ctx.settings.shell_approval == ShellApproval::Ask {
+        reasons.push("every shell command needs approval".to_owned());
+    }
+    if !reasons.is_empty() {
+        let request = ApprovalRequest {
+            action: format!("Run in {}: {command}", shell::shell_name()),
+            reasons,
+        };
+        if !ctx.host.approve(&request).await {
+            return Err(declined());
+        }
+    }
+
+    match shell::run(command, ctx.workdir, timeout).await {
+        Ok(output) if output.timed_out => Err(output.render(timeout)),
+        Ok(output) => Ok(output.render(timeout)),
+        Err(error) => Err(format!("Cannot start {}: {error}", shell::shell_name())),
+    }
+}
+
+async fn run_editor<H: Host>(ctx: &Context<'_, H>, input: &Value) -> Result<String, String> {
+    let command = editor::Command::parse(input)?;
+    if command.writes() && !ctx.editor.is_inside_root(&ctx.editor.resolve(command.path())) {
+        let request = ApprovalRequest {
+            action: format!("File editor: {}", command.summary()),
+            reasons: vec!["writes outside the working directory".to_owned()],
+        };
+        if !ctx.host.approve(&request).await {
+            return Err(declined());
+        }
+    }
+    ctx.editor.execute(&command)
+}
+
+async fn ask_user<H: Host>(ctx: &Context<'_, H>, input: &Value) -> Result<String, String> {
+    let question = input
+        .get("question")
+        .and_then(Value::as_str)
+        .filter(|q| !q.trim().is_empty())
+        .ok_or("`question` must be a non-empty string.")?;
+    match ctx.host.ask(question).await {
+        Some(answer) if !answer.trim().is_empty() => Ok(answer),
+        _ => Err("The user is not available to answer. Continue with your best judgment and state the assumption in your final report.".to_owned()),
+    }
+}
+
+async fn run_mcp<H: Host>(ctx: &Context<'_, H>, name: &str, input: &Value) -> Step {
+    let Some(hub) = &ctx.toolbox.mcp else {
+        return text("No MCP servers are connected.", true);
+    };
+    let Some(tool) = hub.find(name) else {
+        return text(format!("No connected MCP tool named `{name}`."), true);
+    };
+    let approval = ctx
+        .settings
+        .mcp_approval
+        .get(&tool.server)
+        .copied()
+        .unwrap_or(ctx.settings.mcp_default_approval);
+    let reason = match approval {
+        McpApproval::Auto => None,
+        McpApproval::Ask => Some("every call to this connected tool needs approval"),
+        McpApproval::ReadOnly if tool.read_only => None,
+        McpApproval::ReadOnly => Some("connected tool that may change things"),
+    };
+    if let Some(reason) = reason {
+        let request = ApprovalRequest {
+            action: format!("{} › {} {}", tool.server, tool.name, preview(&input.to_string(), 300)),
+            reasons: vec![reason.to_owned()],
+        };
+        if !ctx.host.approve(&request).await {
+            return text(declined(), true);
+        }
+    }
+    match hub.call(name, input, ctx.settings.mcp_timeout).await {
+        Ok(output) => {
+            Step::Done { content: Value::Array(output.content), is_error: output.is_error }
+        }
+        Err(error) => text(error, true),
+    }
+}
+
+/// Runs a blocking desktop call off the async runtime.
+async fn blocking<T: Send + 'static>(
+    desktop: &Arc<dyn Desktop>,
+    f: impl FnOnce(&dyn Desktop) -> Result<T, DesktopError> + Send + 'static,
+) -> Result<T, String> {
+    let desktop = desktop.clone();
+    tokio::task::spawn_blocking(move || f(desktop.as_ref()))
+        .await
+        .map_err(|error| format!("Desktop action crashed: {error}"))?
+        .map_err(|error| error.to_string())
+}
+
+/// Checks screen approval and takes the screen for this task. Returns an
+/// error result when the user declines.
+async fn claim_screen<H: Host>(
+    ctx: &Context<'_, H>,
+    state: &mut TaskState,
+    desktop: &Arc<dyn Desktop>,
+    action: Option<&Action>,
+) -> Result<(), Step> {
+    let changes_screen = action.is_some_and(|a| !a.is_observation());
+    match ctx.settings.desktop_approval {
+        DesktopApproval::Auto => {}
+        DesktopApproval::AskOnce => {
+            let approved = match state.desktop_approved {
+                Some(answer) => answer,
+                None => {
+                    let request = ApprovalRequest {
+                        action: "Look at the screen and use the mouse and keyboard for this task"
+                            .to_owned(),
+                        reasons: vec!["screen control".to_owned()],
+                    };
+                    let answer = ctx.host.approve(&request).await;
+                    state.desktop_approved = Some(answer);
+                    answer
+                }
+            };
+            if !approved {
+                return Err(text(declined(), true));
+            }
+        }
+        DesktopApproval::Ask if changes_screen => {
+            let request = ApprovalRequest {
+                action: format!("Screen: {}", action.map(Action::summary).unwrap_or_default()),
+                reasons: vec!["screen control".to_owned()],
+            };
+            if !ctx.host.approve(&request).await {
+                return Err(text(declined(), true));
+            }
+        }
+        DesktopApproval::Ask => {}
+    }
+
+    if changes_screen {
+        let title = blocking(desktop, |d| Ok(d.foreground_window())).await.ok().flatten();
+        if let Some(title) = title {
+            let lower = title.to_lowercase();
+            let sensitive = ctx
+                .settings
+                .sensitive_windows
+                .iter()
+                .any(|w| !w.is_empty() && lower.contains(&w.to_lowercase()));
+            if sensitive {
+                let request = ApprovalRequest {
+                    action: format!(
+                        "Screen: {} in \"{title}\"",
+                        action.map(Action::summary).unwrap_or_default()
+                    ),
+                    reasons: vec!["sensitive window".to_owned()],
+                };
+                if !ctx.host.approve(&request).await {
+                    return Err(text(declined(), true));
+                }
+            }
+        }
+    }
+
+    if state.desktop_guard.is_none() {
+        let lock = ctx.toolbox.desktop_lock.clone();
+        let guard = match lock.clone().try_lock_owned() {
+            Ok(guard) => guard,
+            Err(_) => {
+                ctx.host.event(AgentEvent::Waiting { reason: "another task is using the screen" });
+                lock.lock_owned().await
+            }
+        };
+        state.desktop_guard = Some(guard);
+    }
+    Ok(())
+}
+
+/// Waits while the user is using the mouse or keyboard.
+async fn yield_to_user<H: Host>(
+    ctx: &Context<'_, H>,
+    desktop: &Arc<dyn Desktop>,
+) -> Result<(), Step> {
+    let started = tokio::time::Instant::now();
+    let mut announced = false;
+    while blocking(desktop, |d| Ok(d.user_active())).await.unwrap_or(false) {
+        if let Some(reason) = ctx.stop_requested() {
+            return Err(Step::Stop(reason));
+        }
+        if started.elapsed() > MAX_YIELD {
+            return Err(text(
+                "The user kept using the computer, so this action did not run. Try again later or ask the user.",
+                true,
+            ));
+        }
+        if !announced {
+            ctx.host.event(AgentEvent::Waiting { reason: "you are using the mouse or keyboard" });
+            announced = true;
+        }
+        tokio::time::sleep(POLL).await;
+    }
+    Ok(())
+}
+
+async fn run_computer<H: Host>(
+    ctx: &Context<'_, H>,
+    state: &mut TaskState,
+    name: &str,
+    input: &Value,
+) -> Step {
+    let Some(desktop) = ctx.toolbox.desktop.clone() else {
+        return text("Screen control is not available on this computer.", true);
+    };
+    if let Some(reason) = ctx.stop_requested() {
+        return Step::Stop(reason);
+    }
+    let action = match Action::parse(name, input) {
+        Ok(action) => action,
+        Err(error) => return text(format!("Error: {error}"), true),
+    };
+    if let Err(step) = claim_screen(ctx, state, &desktop, Some(&action)).await {
+        return step;
+    }
+
+    match action {
+        Action::Wait { duration } => {
+            let started = tokio::time::Instant::now();
+            while started.elapsed() < duration {
+                if let Some(reason) = ctx.stop_requested() {
+                    return Step::Stop(reason);
+                }
+                tokio::time::sleep(POLL.min(duration.saturating_sub(started.elapsed()))).await;
+            }
+            text("OK", false)
+        }
+        Action::Screenshot | Action::Zoom { .. } => {
+            let shot = match action {
+                Action::Zoom { region } => blocking(&desktop, move |d| d.zoom(region)).await,
+                _ => blocking(&desktop, |d| d.screenshot()).await,
+            };
+            match shot {
+                Ok(shot) => {
+                    let data = base64::engine::general_purpose::STANDARD.encode(&shot.png);
+                    Step::Done { content: json!([Block::png_image(data)]), is_error: false }
+                }
+                Err(error) => text(format!("Error: {error}"), true),
+            }
+        }
+        action => {
+            if !action.is_observation()
+                && let Err(step) = yield_to_user(ctx, &desktop).await
+            {
+                return step;
+            }
+            if let Some(reason) = ctx.stop_requested() {
+                return Step::Stop(reason);
+            }
+            match blocking(&desktop, move |d| d.perform(&action)).await {
+                Ok(output) => text(output, false),
+                Err(error) => text(format!("Error: {error}"), true),
+            }
+        }
+    }
+}
+
+async fn run_ui_elements<H: Host>(
+    ctx: &Context<'_, H>,
+    state: &mut TaskState,
+    input: &Value,
+) -> Step {
+    let Some(desktop) = ctx.toolbox.desktop.clone() else {
+        return text("Screen control is not available on this computer.", true);
+    };
+    if let Some(reason) = ctx.stop_requested() {
+        return Step::Stop(reason);
+    }
+    if let Err(step) = claim_screen(ctx, state, &desktop, None).await {
+        return step;
+    }
+    let limit = input
+        .get("limit")
+        .and_then(Value::as_u64)
+        .map_or(UI_DEFAULT_LIMIT, |n| (n as usize).clamp(1, UI_MAX_LIMIT));
+    blocking(&desktop, move |d| d.ui_elements(limit)).await.into()
+}

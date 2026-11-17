@@ -11,7 +11,8 @@ use http_body_util::BodyExt;
 use kairos_core::{
     DataDirs,
     agent::Settings,
-    config::{ApprovalCategory, Effort, ShellApproval},
+    config::{ApprovalCategory, DesktopApproval, Effort, McpApproval, ShellApproval},
+    toolbox::Toolbox,
 };
 use kairos_llm::{
     Client, ClientOptions,
@@ -42,6 +43,11 @@ fn settings() -> Settings {
         require_approval: vec![ApprovalCategory::Delete, ApprovalCategory::Send],
         per_task_usd: 5.0,
         daily_usd: 20.0,
+        desktop_approval: DesktopApproval::AskOnce,
+        sensitive_windows: Vec::new(),
+        mcp_approval: Default::default(),
+        mcp_default_approval: McpApproval::ReadOnly,
+        mcp_timeout: Duration::from_secs(60),
     }
 }
 
@@ -51,7 +57,13 @@ fn fixture_with(factory: ClientFactory) -> Fixture {
     fs::create_dir_all(&workdir).expect("workdir");
     let dirs = DataDirs::new(temp.path().join("data"));
     dirs.ensure().expect("dirs");
-    let manager = TaskManager::new(settings(), dirs, temp.path().join("default"), factory);
+    let manager = TaskManager::new(
+        settings(),
+        Toolbox::default(),
+        dirs,
+        temp.path().join("default"),
+        factory,
+    );
     let state = AppState::new(manager, TOKEN.to_owned());
     Fixture { _temp: temp, workdir, app: router(state.clone()), state }
 }
@@ -175,6 +187,8 @@ async fn info_reports_settings_and_missing_key() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(info["model"], "claude-opus-5-5");
     assert_eq!(info["api_key"], false);
+    assert_eq!(info["desktop"], false);
+    assert_eq!(info["mcp"], json!([]));
 
     let (status, body) =
         api(&fixture.app, "POST", "/api/tasks", Some(json!({"prompt": "hi"}))).await;

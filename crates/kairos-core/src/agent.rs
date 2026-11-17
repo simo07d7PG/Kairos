@@ -7,7 +7,10 @@
 //! cache warm and satisfies the API's check that earlier turns are
 //! unchanged.
 
+mod tools;
+
 use std::{
+    collections::BTreeMap,
     fs,
     future::Future,
     path::{Path, PathBuf},
@@ -20,16 +23,13 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::{
-    config::{ApprovalCategory, Config, DataDirs, Effort, ShellApproval},
-    policy,
+    config::{
+        ApprovalCategory, Config, DataDirs, DesktopApproval, Effort, McpApproval, ShellApproval,
+    },
     prompt::{self, Environment},
+    toolbox::Toolbox,
     usage::Ledger,
 };
-
-const SHELL_TOOL: &str = "shell";
-const ASK_TOOL: &str = "ask_user";
-const MAX_SHELL_TIMEOUT_SECS: u64 = 3600;
-const PREVIEW_CHARS: usize = 400;
 
 /// Models that accept server-side refusal fallbacks (`fallbacks: "default"`).
 const FALLBACK_MODELS: &[&str] = &[
@@ -54,6 +54,13 @@ pub struct Settings {
     pub require_approval: Vec<ApprovalCategory>,
     pub per_task_usd: f64,
     pub daily_usd: f64,
+    pub desktop_approval: DesktopApproval,
+    pub sensitive_windows: Vec<String>,
+    /// Approval mode per configured MCP server.
+    pub mcp_approval: BTreeMap<String, McpApproval>,
+    /// Approval mode for servers not in `mcp_approval` (the Windows registry).
+    pub mcp_default_approval: McpApproval,
+    pub mcp_timeout: Duration,
 }
 
 impl Settings {
@@ -69,6 +76,11 @@ impl Settings {
             require_approval: config.policy.require_approval.clone(),
             per_task_usd: config.budget.per_task_usd,
             daily_usd: config.budget.daily_usd,
+            desktop_approval: config.policy.desktop,
+            sensitive_windows: config.policy.sensitive_windows.clone(),
+            mcp_approval: config.mcp.servers.iter().map(|s| (s.name.clone(), s.approval)).collect(),
+            mcp_default_approval: config.mcp.windows_registry_approval,
+            mcp_timeout: Duration::from_secs(config.tools.mcp_timeout_secs),
         }
     }
 }
@@ -109,6 +121,14 @@ pub enum AgentEvent<'a> {
     TurnFinished {
         cost_usd: f64,
     },
+    /// A tool that runs on Anthropic's servers (e.g. `web_search`) started.
+    ServerTool {
+        name: &'a str,
+    },
+    /// The task is waiting, e.g. for the user to stop typing.
+    Waiting {
+        reason: &'a str,
+    },
 }
 
 /// The user's side of a task: shows progress, approves actions and answers
@@ -140,6 +160,8 @@ pub enum Outcome {
     BudgetExceeded { scope: BudgetScope, spent_usd: f64, limit_usd: f64 },
     /// The task used every turn it was allowed.
     TurnLimit { turns: u32 },
+    /// The user stopped the task, e.g. with the emergency shortcut.
+    Stopped { reason: String },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -184,6 +206,7 @@ struct Transcript<'a> {
 pub async fn run<H: Host>(
     client: &Client,
     settings: &Settings,
+    toolbox: &Toolbox,
     host: &H,
     dirs: &DataDirs,
     task: Task<'_>,
@@ -207,16 +230,38 @@ pub async fn run<H: Host>(
         return Ok(report(outcome, 0, 0.0));
     }
 
-    let shell_name = shell::shell_name();
+    let offered = tools::offered(settings, toolbox);
+    let mcp_servers: Vec<String> = toolbox
+        .mcp
+        .as_ref()
+        .map(|hub| {
+            let mut names: Vec<String> = hub.tools().into_iter().map(|tool| tool.server).collect();
+            names.dedup();
+            names
+        })
+        .unwrap_or_default();
     let date = started.format("%Y-%m-%d (%A)").to_string();
     let system = prompt::system_prompt(&Environment {
         os: os_name(),
-        shell: shell_name,
+        shell: shell::shell_name(),
         workdir: task.workdir,
         date: &date,
+        desktop: offered.desktop,
+        web: offered.web,
+        mcp_servers: &mcp_servers,
     });
-    let tools = tool_definitions(shell_name, settings.shell_timeout);
+    let tool_definitions = tools::definitions(settings, toolbox, offered);
     let editor = editor::Editor::new(task.workdir.to_path_buf(), Some(task_dir.join("backups")));
+    let ctx = tools::Context {
+        settings,
+        toolbox,
+        host,
+        editor: &editor,
+        workdir: task.workdir,
+        stop_baseline: toolbox.desktop.as_ref().map_or(0, |d| d.stop_presses()),
+    };
+    let mut state = tools::TaskState::default();
+
     let save = |messages: &[Message], turns, cost_usd, outcome: Option<&Outcome>| {
         let transcript = Transcript {
             task: task.prompt,
@@ -245,10 +290,16 @@ pub async fn run<H: Host>(
     };
 
     for turn in 1..=settings.max_turns {
+        if let Some(reason) = ctx.stop_requested() {
+            return finish(&messages, turn - 1, cost_usd, Outcome::Stopped { reason });
+        }
         host.event(AgentEvent::TurnStarted { turn });
-        let request = build_request(settings, &system, &tools, messages.clone());
+        let request = build_request(settings, &system, &tool_definitions, messages.clone());
         let response = client
             .stream(&request, &mut |event| match event {
+                StreamEvent::BlockStart { kind: "server_tool_use", name } => {
+                    host.event(AgentEvent::ServerTool { name: name.unwrap_or("server tool") })
+                }
                 StreamEvent::BlockStart { kind, .. } => {
                     host.event(AgentEvent::BlockStarted { kind })
                 }
@@ -310,25 +361,43 @@ pub async fn run<H: Host>(
         }
 
         let tool_uses = response.tool_uses();
+        let result_block = |tool: &kairos_llm::ToolUse<'_>, content: Value, is_error: bool| {
+            let block = Block::tool_result_content(tool.id, content, is_error);
+            match tool.toolset {
+                Some(toolset) => block.with("toolset_name", toolset),
+                None => block,
+            }
+        };
         match stop_reason {
             "tool_use" if !tool_uses.is_empty() => {
                 let mut results = Vec::with_capacity(tool_uses.len());
-                for tool in tool_uses {
-                    let (content, is_error) = match response.invalid_tool_inputs.get(tool.id) {
-                        Some(raw) => (json!({ "INVALID_JSON": raw }).to_string(), true),
-                        None => {
-                            execute_tool(
-                                tool.name,
-                                tool.input,
-                                settings,
-                                host,
-                                &editor,
-                                task.workdir,
-                            )
-                            .await
+                // Computer actions in one turn run in order; after a failure
+                // the rest are skipped.
+                let mut computer_failed = false;
+                for tool in &tool_uses {
+                    let is_computer = tool.toolset == Some(tools::COMPUTER_TOOLSET);
+                    let step = if let Some(raw) = response.invalid_tool_inputs.get(tool.id) {
+                        tools::Step::Done {
+                            content: Value::String(json!({ "INVALID_JSON": raw }).to_string()),
+                            is_error: true,
                         }
+                    } else if is_computer && computer_failed {
+                        tools::Step::Done {
+                            content: Value::String(tools::NOT_EXECUTED.to_owned()),
+                            is_error: true,
+                        }
+                    } else {
+                        tools::execute(&ctx, &mut state, tool).await
                     };
-                    results.push(Block::tool_result(tool.id, content, is_error));
+                    match step {
+                        tools::Step::Stop(reason) => {
+                            return finish(&messages, turn, cost_usd, Outcome::Stopped { reason });
+                        }
+                        tools::Step::Done { content, is_error } => {
+                            computer_failed |= is_computer && is_error;
+                            results.push(result_block(tool, content, is_error));
+                        }
+                    }
                 }
                 messages.push(Message::user(results));
             }
@@ -339,11 +408,12 @@ pub async fn run<H: Host>(
                         "{note} Continue from where you stopped."
                     )));
                 } else {
+                    let skipped = format!(
+                        "{note} This call did not run; send it again, splitting large content into smaller steps."
+                    );
                     let results = tool_uses
                         .iter()
-                        .map(|tool| {
-                            Block::tool_result(tool.id, format!("{note} This call did not run; send it again, splitting large content into smaller steps."), true)
-                        })
+                        .map(|tool| result_block(tool, Value::String(skipped.clone()), true))
                         .collect();
                     messages.push(Message::user(results));
                 }
@@ -376,48 +446,6 @@ fn os_name() -> &'static str {
     }
 }
 
-fn tool_definitions(shell_name: &str, default_timeout: Duration) -> Vec<Value> {
-    vec![
-        json!({
-            "name": SHELL_TOOL,
-            "description": format!(
-                "Run a command in {shell_name} and return its output (stdout, stderr and exit code). \
-                 Each call starts a new process in the working directory with no standard input, so \
-                 interactive prompts fail; pass flags that avoid them. Use it to run programs, builds \
-                 and tests, install tools, and inspect the system. Long output is shortened in the middle."
-            ),
-            "input_schema": {
-                "type": "object",
-                "properties": {
-                    "command": {"type": "string", "description": "The command to run."},
-                    "timeout_secs": {
-                        "type": "integer",
-                        "description": format!(
-                            "Time limit in seconds. Default {}, maximum {MAX_SHELL_TIMEOUT_SECS}.",
-                            default_timeout.as_secs()
-                        ),
-                    },
-                },
-                "required": ["command"],
-            },
-        }),
-        json!({"type": editor::TOOL_TYPE, "name": editor::TOOL_NAME}),
-        json!({
-            "name": ASK_TOOL,
-            "description": "Ask the user a question and wait for the answer. Call this only when you \
-                cannot continue without a decision or information that only the user has. Do not use \
-                it to report progress or to ask permission for an action; the system asks for approval itself.",
-            "input_schema": {
-                "type": "object",
-                "properties": {
-                    "question": {"type": "string", "description": "The question, written so it makes sense on its own."},
-                },
-                "required": ["question"],
-            },
-        }),
-    ]
-}
-
 fn build_request(
     settings: &Settings,
     system: &str,
@@ -439,116 +467,4 @@ fn build_request(
         request.betas.push(FALLBACK_BETA.to_owned());
     }
     request
-}
-
-/// Runs one tool call and returns `(content, is_error)`.
-async fn execute_tool<H: Host>(
-    name: &str,
-    input: &Value,
-    settings: &Settings,
-    host: &H,
-    editor: &editor::Editor,
-    workdir: &Path,
-) -> (String, bool) {
-    host.event(AgentEvent::ToolStarted { name, summary: &summarize(name, input) });
-    let result = match name {
-        SHELL_TOOL => run_shell(input, settings, host, workdir).await,
-        editor::TOOL_NAME => run_editor(input, host, editor).await,
-        ASK_TOOL => ask_user(input, host).await,
-        other => Err(format!("Unknown tool `{other}`.")),
-    };
-    let (content, is_error) = match result {
-        Ok(content) => (content, false),
-        Err(content) => (content, true),
-    };
-    let preview: String = content.chars().take(PREVIEW_CHARS).collect();
-    host.event(AgentEvent::ToolFinished { ok: !is_error, output: &preview });
-    (content, is_error)
-}
-
-/// One-line description of a tool call for progress output.
-fn summarize(name: &str, input: &Value) -> String {
-    let field = |key: &str| input.get(key).and_then(Value::as_str).unwrap_or("").to_owned();
-    match name {
-        SHELL_TOOL => field("command"),
-        editor::TOOL_NAME => editor::Command::parse(input).map(|c| c.summary()).unwrap_or_default(),
-        ASK_TOOL => field("question"),
-        _ => String::new(),
-    }
-}
-
-async fn run_shell<H: Host>(
-    input: &Value,
-    settings: &Settings,
-    host: &H,
-    workdir: &Path,
-) -> Result<String, String> {
-    let command = input
-        .get("command")
-        .and_then(Value::as_str)
-        .filter(|c| !c.trim().is_empty())
-        .ok_or("`command` must be a non-empty string.")?;
-    let timeout = input
-        .get("timeout_secs")
-        .and_then(Value::as_u64)
-        .map(|secs| Duration::from_secs(secs.clamp(1, MAX_SHELL_TIMEOUT_SECS)))
-        .unwrap_or(settings.shell_timeout);
-
-    let mut reasons: Vec<String> = policy::classify_command(command)
-        .into_iter()
-        .filter(|category| settings.require_approval.contains(category))
-        .map(|category| category.to_string())
-        .collect();
-    if reasons.is_empty() && settings.shell_approval == ShellApproval::Ask {
-        reasons.push("every shell command needs approval".to_owned());
-    }
-    if !reasons.is_empty() {
-        let request = ApprovalRequest {
-            action: format!("Run in {}: {command}", shell::shell_name()),
-            reasons,
-        };
-        if !host.approve(&request).await {
-            return Err(declined());
-        }
-    }
-
-    match shell::run(command, workdir, timeout).await {
-        Ok(output) if output.timed_out => Err(output.render(timeout)),
-        Ok(output) => Ok(output.render(timeout)),
-        Err(error) => Err(format!("Cannot start {}: {error}", shell::shell_name())),
-    }
-}
-
-async fn run_editor<H: Host>(
-    input: &Value,
-    host: &H,
-    editor: &editor::Editor,
-) -> Result<String, String> {
-    let command = editor::Command::parse(input)?;
-    if command.writes() && !editor.is_inside_root(&editor.resolve(command.path())) {
-        let request = ApprovalRequest {
-            action: format!("File editor: {}", command.summary()),
-            reasons: vec!["writes outside the working directory".to_owned()],
-        };
-        if !host.approve(&request).await {
-            return Err(declined());
-        }
-    }
-    editor.execute(&command)
-}
-
-async fn ask_user<H: Host>(input: &Value, host: &H) -> Result<String, String> {
-    let question = input
-        .get("question")
-        .and_then(Value::as_str)
-        .filter(|q| !q.trim().is_empty())
-        .ok_or("`question` must be a non-empty string.")?;
-    match host.ask(question).await {
-        Some(answer) if !answer.trim().is_empty() => Ok(answer),
-        _ => Err("The user is not available to answer. Continue with your best judgment and state the assumption in your final report.".to_owned()),
-    }
-}
-
-fn declined() -> String {
-    "The user declined this action. Do not try it again; take another approach, or explain in your report what is blocked.".to_owned()
 }

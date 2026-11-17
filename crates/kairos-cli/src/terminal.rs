@@ -111,6 +111,8 @@ impl Host for TerminalHost {
                 let label = match name {
                     "str_replace_based_edit_tool" => "file",
                     "ask_user" => "question",
+                    "computer" => "screen",
+                    "ui_elements" => "controls",
                     other => other,
                 };
                 print!("{TOOL}▶ {label}{TOOL:#} {}\n", first_line(summary, 160));
@@ -122,6 +124,14 @@ impl Host for TerminalHost {
                 } else {
                     print!("  {FAIL}✗{FAIL:#} {}\n", first_line(output, 200));
                 }
+            }
+            AgentEvent::ServerTool { name } => {
+                self.switch_to(Last::Tool);
+                print!("{TOOL}▶ {name}{TOOL:#} {DIM}(on Anthropic's servers){DIM:#}\n");
+            }
+            AgentEvent::Waiting { reason } => {
+                self.switch_to(Last::Tool);
+                print!("  {DIM}… waiting: {reason}{DIM:#}\n");
             }
             AgentEvent::BlockStarted { .. }
             | AgentEvent::TurnStarted { .. }

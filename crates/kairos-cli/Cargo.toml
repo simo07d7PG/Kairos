@@ -23,6 +23,7 @@ kairos-core.workspace = true
 kairos-desktop.workspace = true
 kairos-llm.workspace = true
 kairos-server.workspace = true
+kairos-tools.workspace = true
 rpassword.workspace = true
 tokio.workspace = true
 toml.workspace = true

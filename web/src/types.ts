@@ -33,6 +33,8 @@ export type TaskEvent =
   | { type: "tool_started"; name: string; summary: string }
   | { type: "tool_finished"; ok: boolean; output: string }
   | { type: "turn_finished"; cost_usd: number }
+  | { type: "server_tool"; name: string }
+  | { type: "waiting"; reason: string }
   | { type: "approval_requested"; id: number; action: string; reasons: string[] }
   | { type: "approval_resolved"; id: number; approved: boolean }
   | { type: "question_asked"; id: number; question: string }
@@ -58,4 +60,7 @@ export interface Info {
   api_key: boolean;
   per_task_usd: number;
   daily_usd: number;
+  desktop: boolean;
+  web: boolean;
+  mcp: { name: string; tools: number | null; error: string | null }[];
 }

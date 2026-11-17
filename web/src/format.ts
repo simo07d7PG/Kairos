@@ -50,7 +50,36 @@ export const TOOL_LABEL: Record<string, string> = {
   shell: "셸",
   str_replace_based_edit_tool: "파일",
   ask_user: "질문",
+  computer: "화면",
+  ui_elements: "화면 요소",
+  mcp: "연결 도구",
 };
+
+const SERVER_TOOL_LABEL: Record<string, string> = {
+  web_search: "웹 검색",
+  web_fetch: "웹 페이지 읽기",
+};
+
+export function serverToolLabel(name: string): string {
+  return SERVER_TOOL_LABEL[name] ?? name;
+}
+
+const WAITING_LABEL: Record<string, string> = {
+  "you are using the mouse or keyboard": "마우스·키보드를 쓰고 계셔서 잠시 기다립니다",
+  "another task is using the screen": "다른 업무가 화면을 쓰는 중이라 기다립니다",
+};
+
+export function waitingLabel(reason: string): string {
+  return WAITING_LABEL[reason] ?? "기다리는 중: " + reason;
+}
+
+/** Translates approval actions the server describes in English. */
+export function actionLabel(action: string): string {
+  if (action === "Look at the screen and use the mouse and keyboard for this task") {
+    return "이 업무에서 화면을 보고 마우스·키보드를 사용합니다";
+  }
+  return action;
+}
 
 const REASON_LABEL: Record<string, string> = {
   delete: "삭제",
@@ -60,6 +89,10 @@ const REASON_LABEL: Record<string, string> = {
   "system settings": "시스템 변경",
   "writes outside the working directory": "작업 폴더 밖에 쓰기",
   "every shell command needs approval": "모든 명령 확인",
+  "screen control": "화면 조작",
+  "sensitive window": "민감한 창",
+  "connected tool that may change things": "연결 도구 (변경 가능)",
+  "every call to this connected tool needs approval": "연결 도구 확인",
 };
 
 export function reasonLabel(reason: string): string {

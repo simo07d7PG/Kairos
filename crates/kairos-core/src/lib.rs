@@ -8,6 +8,7 @@ pub mod logging;
 pub mod policy;
 pub mod prompt;
 pub mod secrets;
+pub mod toolbox;
 pub mod usage;
 
 pub use config::{Config, DataDirs, LoadedConfig};

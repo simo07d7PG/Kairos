@@ -154,6 +154,16 @@ struct Info {
     api_key: bool,
     per_task_usd: f64,
     daily_usd: f64,
+    desktop: bool,
+    web: bool,
+    mcp: Vec<McpInfo>,
+}
+
+#[derive(Serialize)]
+struct McpInfo {
+    name: String,
+    tools: Option<usize>,
+    error: Option<String>,
 }
 
 async fn info(State(state): State<AppState>) -> Json<Info> {
@@ -167,6 +177,23 @@ async fn info(State(state): State<AppState>) -> Json<Info> {
         api_key: tasks.client_available(),
         per_task_usd: settings.per_task_usd,
         daily_usd: settings.daily_usd,
+        desktop: tasks.toolbox().desktop.is_some(),
+        web: tasks.toolbox().web,
+        mcp: tasks
+            .toolbox()
+            .mcp
+            .as_ref()
+            .map(|hub| {
+                hub.status()
+                    .into_iter()
+                    .map(|s| McpInfo {
+                        name: s.name,
+                        tools: s.result.as_ref().ok().copied(),
+                        error: s.result.err(),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default(),
     })
 }
 

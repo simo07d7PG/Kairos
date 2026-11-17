@@ -10,7 +10,8 @@ use std::{
 use kairos_core::{
     DataDirs,
     agent::{self, AgentEvent, ApprovalRequest, BudgetScope, Host, Outcome, Settings, Task},
-    config::{ApprovalCategory, Effort, ShellApproval},
+    config::{ApprovalCategory, DesktopApproval, Effort, McpApproval, ShellApproval},
+    toolbox::Toolbox,
     usage::Ledger,
 };
 use kairos_llm::{
@@ -63,6 +64,7 @@ struct Fixture {
     workdir: std::path::PathBuf,
     dirs: DataDirs,
     settings: Settings,
+    toolbox: Toolbox,
 }
 
 fn fixture() -> Fixture {
@@ -87,8 +89,13 @@ fn fixture() -> Fixture {
         ],
         per_task_usd: 5.0,
         daily_usd: 20.0,
+        desktop_approval: DesktopApproval::AskOnce,
+        sensitive_windows: vec!["Bitwarden".to_owned()],
+        mcp_approval: Default::default(),
+        mcp_default_approval: McpApproval::ReadOnly,
+        mcp_timeout: Duration::from_secs(60),
     };
-    Fixture { _temp: temp, workdir, dirs, settings }
+    Fixture { _temp: temp, workdir, dirs, settings, toolbox: Toolbox::default() }
 }
 
 fn client(server: &MockServer) -> Client {
@@ -129,6 +136,7 @@ async fn run(
     agent::run(
         &client(server),
         &fixture.settings,
+        &fixture.toolbox,
         host,
         &fixture.dirs,
         Task { prompt, workdir: &fixture.workdir },
@@ -420,6 +428,7 @@ async fn api_errors_are_returned_and_the_transcript_is_kept() {
     let error = agent::run(
         &client(&server),
         &fixture.settings,
+        &fixture.toolbox,
         &host,
         &fixture.dirs,
         Task { prompt: "Hi", workdir: &fixture.workdir },

@@ -28,6 +28,7 @@ pub struct Config {
     pub paths: PathsConfig,
     pub tools: ToolsConfig,
     pub policy: PolicyConfig,
+    pub mcp: McpConfig,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -141,11 +142,17 @@ pub struct PathsConfig {
 pub struct ToolsConfig {
     /// Default time limit for one shell command.
     pub shell_timeout_secs: u64,
+    /// Offer web search and web fetch (run on Anthropic's servers).
+    pub web: bool,
+    /// Let Kairos see and control the screen (Windows only).
+    pub desktop: bool,
+    /// Time limit for one MCP tool call.
+    pub mcp_timeout_secs: u64,
 }
 
 impl Default for ToolsConfig {
     fn default() -> Self {
-        Self { shell_timeout_secs: 120 }
+        Self { shell_timeout_secs: 120, web: true, desktop: true, mcp_timeout_secs: 300 }
     }
 }
 
@@ -156,6 +163,11 @@ pub struct PolicyConfig {
     pub require_approval: Vec<ApprovalCategory>,
     /// When shell commands need approval.
     pub shell: ShellApproval,
+    /// When screen control needs approval.
+    pub desktop: DesktopApproval,
+    /// Window titles (or parts of them) where every mouse or keyboard
+    /// action needs approval, e.g. password managers and banking.
+    pub sensitive_windows: Vec<String>,
 }
 
 impl Default for PolicyConfig {
@@ -164,7 +176,90 @@ impl Default for PolicyConfig {
         Self {
             require_approval: vec![Delete, Send, Payment, Publish, SystemSettings],
             shell: ShellApproval::Auto,
+            desktop: DesktopApproval::AskOnce,
+            sensitive_windows: [
+                "1Password",
+                "Bitwarden",
+                "KeePass",
+                "LastPass",
+                "Dashlane",
+                "Keeper",
+                "Credential Manager",
+                "자격 증명 관리자",
+                "Windows Security",
+                "Windows 보안",
+                "Banking",
+                "뱅킹",
+                "PayPal",
+                "결제",
+                "Checkout",
+            ]
+            .map(str::to_owned)
+            .to_vec(),
         }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DesktopApproval {
+    /// Ask once per task before the first screen action.
+    AskOnce,
+    /// Ask before every action that clicks or types.
+    Ask,
+    /// Never ask (sensitive windows still ask).
+    Auto,
+}
+
+/// MCP servers Kairos connects to.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct McpConfig {
+    /// Also use servers registered in the Windows on-device agent registry.
+    pub windows_registry: bool,
+    /// Approval for registry servers.
+    pub windows_registry_approval: McpApproval,
+    pub servers: Vec<McpServerConfig>,
+}
+
+impl Default for McpConfig {
+    fn default() -> Self {
+        Self {
+            windows_registry: true,
+            windows_registry_approval: McpApproval::ReadOnly,
+            servers: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct McpServerConfig {
+    /// Short name, shown in tool names (`mcp__<name>__<tool>`).
+    pub name: String,
+    pub command: String,
+    #[serde(default)]
+    pub args: Vec<String>,
+    #[serde(default)]
+    pub env: std::collections::BTreeMap<String, String>,
+    #[serde(default = "McpApproval::default_for_servers")]
+    pub approval: McpApproval,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum McpApproval {
+    /// Run tools the server marks read-only; ask for the rest.
+    ReadOnly,
+    /// Ask before every call.
+    Ask,
+    /// Never ask.
+    Auto,
+}
+
+impl McpApproval {
+    fn default_for_servers() -> Self {
+        Self::ReadOnly
     }
 }
 
@@ -239,6 +334,29 @@ impl Config {
         }
         if self.llm.max_turns == 0 {
             return Err("llm.max_turns must be at least 1".to_owned());
+        }
+        if !(1..=3600).contains(&self.tools.mcp_timeout_secs) {
+            return Err(format!(
+                "tools.mcp_timeout_secs must be between 1 and 3600, got {}",
+                self.tools.mcp_timeout_secs
+            ));
+        }
+        let mut names = std::collections::HashSet::new();
+        for server in &self.mcp.servers {
+            let valid = (1..=32).contains(&server.name.len())
+                && server.name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
+            if !valid {
+                return Err(format!(
+                    "mcp.servers name {:?} must be 1-32 letters, digits, '-' or '_'",
+                    server.name
+                ));
+            }
+            if !names.insert(server.name.to_ascii_lowercase()) {
+                return Err(format!("mcp.servers name {:?} is used twice", server.name));
+            }
+            if server.command.trim().is_empty() {
+                return Err(format!("mcp.servers {:?} needs a command", server.name));
+            }
         }
         if !(1..=3600).contains(&self.tools.shell_timeout_secs) {
             return Err(format!(
@@ -423,6 +541,37 @@ mod tests {
     }
 
     #[test]
+    fn mcp_servers_parse_with_defaults() {
+        let config = parse(
+            r#"
+            [mcp]
+            windows_registry = false
+
+            [[mcp.servers]]
+            name = "windows-mcp"
+            command = "uvx"
+            args = ["windows-mcp"]
+
+            [[mcp.servers]]
+            name = "notes"
+            command = "notes-server"
+            env = { NOTES_DIR = "D:/notes" }
+            approval = "auto"
+            "#,
+        )
+        .expect("valid");
+        assert!(!config.mcp.windows_registry);
+        assert_eq!(config.mcp.servers.len(), 2);
+        assert_eq!(config.mcp.servers[0].approval, McpApproval::ReadOnly);
+        assert_eq!(config.mcp.servers[0].args, ["windows-mcp"]);
+        assert_eq!(config.mcp.servers[1].approval, McpApproval::Auto);
+        assert_eq!(config.mcp.servers[1].env["NOTES_DIR"], "D:/notes");
+        assert_eq!(config.policy.desktop, DesktopApproval::AskOnce);
+        assert!(config.policy.sensitive_windows.iter().any(|w| w == "Bitwarden"));
+        assert!(config.tools.web && config.tools.desktop);
+    }
+
+    #[test]
     fn effort_parses_from_text() {
         assert_eq!("xhigh".parse::<Effort>(), Ok(Effort::Xhigh));
         assert!("extreme".parse::<Effort>().is_err());
@@ -486,6 +635,24 @@ mod tests {
             Err(ConfigTextError::Invalid(_))
         ));
         assert!(matches!(parse("[policy]\nshell = \"never\""), Err(ConfigTextError::Parse(_))));
+        assert!(matches!(
+            parse("[policy]\ndesktop = \"sometimes\""),
+            Err(ConfigTextError::Parse(_))
+        ));
+        assert!(matches!(
+            parse("[[mcp.servers]]\nname = \"bad name\"\ncommand = \"x\""),
+            Err(ConfigTextError::Invalid(_))
+        ));
+        assert!(matches!(
+            parse(
+                "[[mcp.servers]]\nname = \"a\"\ncommand = \"x\"\n[[mcp.servers]]\nname = \"A\"\ncommand = \"y\""
+            ),
+            Err(ConfigTextError::Invalid(_))
+        ));
+        assert!(matches!(
+            parse("[[mcp.servers]]\nname = \"a\"\ncommand = \" \""),
+            Err(ConfigTextError::Invalid(_))
+        ));
         assert!(matches!(parse("[llm]\neffort = \"extreme\""), Err(ConfigTextError::Parse(_))));
         assert!(matches!(
             parse("[server]\nbind = \"not-an-address\""),

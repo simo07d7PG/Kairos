@@ -5,7 +5,7 @@
 
 - 실행 대상: Windows 데스크톱 (코어는 Rust, 웹 UI는 TypeScript)
 - 기획서: [docs/PLAN.md](docs/PLAN.md)
-- 현재 단계: **M2 완료** — 브라우저에서 업무를 맡기고 진행 상황 확인·승인·중단까지 할 수 있다.
+- 현재 단계: **M3 완료** — 연결 도구(MCP)·웹 검색·Windows 화면 조작까지 써서 업무를 처리한다. 다음은 M3.5(격리 실행 검증).
 
 ## 구성
 
@@ -13,8 +13,8 @@
 | --- | --- |
 | `crates/kairos-core` | 설정, 로깅, 에이전트 루프, 승인 정책, 사용량 기록 |
 | `crates/kairos-llm` | Claude API 클라이언트 (스트리밍, 재시도, 비용 계산) |
-| `crates/kairos-tools` | 셸, 파일 편집기 (MCP는 M3) |
-| `crates/kairos-desktop` | Windows 화면 캡처·입력·UI 자동화 (M3) |
+| `crates/kairos-tools` | 셸, 파일 편집기, MCP 클라이언트 (공식 SDK `rmcp`) |
+| `crates/kairos-desktop` | Windows 화면 캡처·마우스·키보드·UI 자동화, 비상 정지 단축키 |
 | `crates/kairos-server` | 웹 UI와 HTTP API 서버 (업무 실행·승인·실시간 이벤트) |
 | `crates/kairos-cli` | `kairos` 명령 |
 | `web/` | 웹 UI (TypeScript, React, Vite). 빌드 결과가 서버 실행 파일에 내장된다 |
@@ -76,12 +76,40 @@ kairos serve --open
 
 업무마다 `<데이터 디렉터리>/workspaces/<시각>/`에 대화 기록(`transcript.json`)과 백업이 남는다.
 
+### 도구 (M3)
+
+비서는 다음 순서로 수단을 고른다: 연결 도구(MCP) → 명령·스크립트 → 화면 조작.
+
+**연결 도구 (MCP)**: 설정 파일에 MCP 서버를 등록하면 그 도구를 우선 사용한다. Windows 11에서 에이전트
+레지스트리(`odr.exe`, 빌드 26220.7262 이상)가 있으면 파일 탐색기 등 Windows 기본 연결 도구도 자동으로 찾는다.
+
+```toml
+[[mcp.servers]]
+name = "windows-mcp"          # 도구 이름 앞에 붙는 짧은 이름
+command = "uvx"
+args = ["windows-mcp"]
+approval = "read_only"        # read_only: 읽기 전용 도구만 바로 실행 | ask: 매번 확인 | auto: 묻지 않음
+```
+
+**웹 검색·웹 페이지 읽기**: Anthropic 서버에서 실행된다. 검색 1회당 약 $0.01이 추가된다. `tools.web = false`로 끈다.
+
+**화면 조작 (Windows)**: 스크린샷을 보고 마우스·키보드를 쓰며, 앱의 버튼·입력란 위치는 UI 자동화로 읽는다.
+
+- 업무마다 처음 화면을 쓰기 전에 한 번 허락을 묻는다(`policy.desktop`: `ask_once` | `ask` | `auto`).
+- 사용자가 마우스·키보드를 쓰는 동안에는 기다렸다가 이어서 한다.
+- **`Ctrl+Alt+Esc`를 누르면 즉시 멈춘다.**
+- 비밀번호 관리자·뱅킹·결제 창(`policy.sensitive_windows`)에서는 클릭·입력마다 다시 묻는다.
+- 화면은 한 번에 한 업무만 쓴다.
+- 관리자 권한 창과 UAC 확인 창, 잠금 화면은 Windows 보안상 조작할 수 없다.
+
+`kairos doctor`로 화면 캡처와 각 MCP 서버 연결을 점검할 수 있다.
+
 ### 그 밖의 명령
 
 | 명령 | 동작 |
 | --- | --- |
 | `kairos auth set` / `status` / `clear` | API 키 저장·확인·삭제 (저장은 Windows 전용) |
-| `kairos doctor` | 설정, 데이터 디렉터리, API 키, OS 지원 점검 |
+| `kairos doctor` | 설정, 데이터 디렉터리, API 키, 화면 캡처, MCP 서버 연결 점검 |
 | `kairos config show` | 적용된 설정 확인 |
 | `kairos serve [--open]` | 웹 화면과 API 서버 실행 (기본 `127.0.0.1:7878`) |
 
@@ -117,11 +145,20 @@ bind = "127.0.0.1:7878"
 
 [tools]
 shell_timeout_secs = 120   # 셸 명령 1회 시간 제한
+web = true                 # 웹 검색·웹 페이지 읽기
+desktop = true             # 화면 조작 (Windows)
+mcp_timeout_secs = 300     # MCP 도구 호출 1회 시간 제한
 
 [policy]
 # 항상 사용자 승인을 받는 행동
 require_approval = ["delete", "send", "payment", "publish", "system_settings"]
 shell = "auto"             # auto: 위 행동으로 보이는 명령만 확인 | ask: 모든 명령 확인
+desktop = "ask_once"       # ask_once: 업무당 한 번 | ask: 클릭·입력마다 | auto: 묻지 않음
+# sensitive_windows = ["Bitwarden", "뱅킹", ...]  # 클릭·입력마다 확인할 창 제목
+
+[mcp]
+windows_registry = true    # Windows 에이전트 레지스트리의 연결 도구도 사용
+windows_registry_approval = "read_only"
 ```
 
 API 키는 설정 파일에 넣지 않는다. `kairos auth set`으로 Windows 자격 증명 관리자에 저장하거나,

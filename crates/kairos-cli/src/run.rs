@@ -10,6 +10,7 @@ use kairos_core::{
     agent::{self, BudgetScope, Outcome, Settings, Task},
     config::{Effort, ShellApproval},
     secrets,
+    toolbox::Toolbox,
 };
 use kairos_llm::{Client, ClientOptions};
 
@@ -112,9 +113,11 @@ pub fn run(args: RunArgs, config: Config) -> anyhow::Result<ExitCode> {
         .enable_all()
         .build()
         .context("cannot start async runtime")?;
+    let toolbox = runtime.block_on(Toolbox::from_config(&config));
+    describe_toolbox(&toolbox);
     let result = runtime.block_on(async {
         tokio::select! {
-            result = agent::run(&client, &settings, &host, &dirs, Task { prompt: &prompt, workdir: &workdir }) => Some(result),
+            result = agent::run(&client, &settings, &toolbox, &host, &dirs, Task { prompt: &prompt, workdir: &workdir }) => Some(result),
             _ = tokio::signal::ctrl_c() => None,
         }
     });
@@ -162,9 +165,34 @@ pub fn run(args: RunArgs, config: Config) -> anyhow::Result<ExitCode> {
         Outcome::TurnLimit { turns } => {
             (format!("■ Stopped after {turns} turns (llm.max_turns)"), ExitCode::FAILURE)
         }
+        Outcome::Stopped { reason } => (format!("■ {reason}"), ExitCode::from(130)),
     };
     println!("{BOLD}{headline}{BOLD:#}  {DIM}{footer}{DIM:#}");
     Ok(code)
+}
+
+/// One line per optional tool, so the user knows what the task can use.
+fn describe_toolbox(toolbox: &Toolbox) {
+    let mut parts = Vec::new();
+    if toolbox.desktop.is_some() {
+        parts.push("screen control (stop with Ctrl+Alt+Esc)".to_owned());
+    }
+    if toolbox.web {
+        parts.push("web search".to_owned());
+    }
+    if let Some(hub) = &toolbox.mcp {
+        for server in hub.status() {
+            match server.result {
+                Ok(tools) => parts.push(format!("{} ({tools} tools)", server.name)),
+                Err(error) => {
+                    terminal::warn(&format!("MCP server {} is unavailable: {error}", server.name))
+                }
+            }
+        }
+    }
+    if !parts.is_empty() {
+        println!("{DIM}Tools: {}{DIM:#}", parts.join(", "));
+    }
 }
 
 fn describe_cost(usd: f64) -> String {

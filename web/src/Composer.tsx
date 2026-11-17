@@ -13,6 +13,15 @@ const EXAMPLES = [
   "이 저장소의 실패하는 테스트를 찾아서 고쳐줘",
 ];
 
+function describeTools(info: Info): string {
+  const parts = [info.model, "업무당 최대 $" + info.per_task_usd.toFixed(2)];
+  if (info.desktop) parts.push("화면 조작");
+  if (info.web) parts.push("웹 검색");
+  const connected = info.mcp.filter((server) => server.tools !== null).length;
+  if (connected > 0) parts.push("연결 도구 " + connected + "개");
+  return parts.join(" · ");
+}
+
 export function Composer({ info, onStarted }: Props) {
   const [prompt, setPrompt] = useState("");
   const [workdir, setWorkdir] = useState("");
@@ -46,6 +55,14 @@ export function Composer({ info, onStarted }: Props) {
   return (
     <form className="composer" onSubmit={submit}>
       <h1>무엇을 맡길까요?</h1>
+      {info?.mcp
+        .filter((server) => server.error)
+        .map((server) => (
+          <p key={server.name} className="banner warn">
+            연결 도구 <code>{server.name}</code>를 쓸 수 없습니다: {server.error}
+          </p>
+        ))}
+      {info?.desktop && <p className="hint">화면 조작이 켜져 있습니다. 언제든 Ctrl+Alt+Esc로 멈출 수 있습니다.</p>}
       {info && !info.api_key && (
         <p className="banner warn" role="alert">
           API 키가 없습니다. 터미널에서 <code>kairos auth set</code>을 실행한 뒤 다시 시도하세요.
@@ -96,7 +113,7 @@ export function Composer({ info, onStarted }: Props) {
         </p>
       )}
       <div className="actions">
-        <span className="hint">{info ? `${info.model} · 업무당 최대 $${info.per_task_usd.toFixed(2)}` : ""}</span>
+        <span className="hint">{info ? describeTools(info) : ""}</span>
         <button type="submit" className="primary" disabled={!prompt.trim() || busy}>
           {busy ? "시작하는 중…" : "맡기기"}
           <kbd>Ctrl+Enter</kbd>

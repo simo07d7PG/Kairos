@@ -1,5 +1,6 @@
 // Turns the task's event log into the items shown on screen.
 
+import { serverToolLabel, waitingLabel } from "./format";
 import type { Status, TaskEvent } from "./types";
 
 export type Item =
@@ -9,6 +10,7 @@ export type Item =
   | { kind: "approval"; id: number; action: string; reasons: string[]; approved: boolean | null }
   | { kind: "question"; id: number; question: string; answered: boolean; answer: string | null }
   | { kind: "notice"; text: string }
+  | { kind: "server"; name: string }
   | { kind: "result"; status: Status; message: string; transcript: string | null };
 
 export interface Timeline {
@@ -72,6 +74,12 @@ export function apply(timeline: Timeline, event: TaskEvent): Timeline {
       break;
     case "retrying":
       items.push({ kind: "notice", text: `연결 문제로 다시 시도하는 중 (${event.attempt}번째)` });
+      break;
+    case "server_tool":
+      items.push({ kind: "server", name: serverToolLabel(event.name) });
+      break;
+    case "waiting":
+      items.push({ kind: "notice", text: waitingLabel(event.reason) });
       break;
     case "turn_finished":
       costUsd = event.cost_usd;

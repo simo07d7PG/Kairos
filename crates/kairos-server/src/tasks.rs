@@ -17,6 +17,7 @@ use kairos_core::{
     DataDirs,
     agent::{self, AgentEvent, ApprovalRequest, Host, Outcome, Settings, Task},
     config::ShellApproval,
+    toolbox::Toolbox,
 };
 use kairos_llm::Client;
 use serde::{Deserialize, Serialize};
@@ -59,6 +60,8 @@ pub enum TaskEvent {
     ToolStarted { name: String, summary: String },
     ToolFinished { ok: bool, output: String },
     TurnFinished { cost_usd: f64 },
+    ServerTool { name: String },
+    Waiting { reason: String },
     ApprovalRequested { id: u64, action: String, reasons: Vec<String> },
     ApprovalResolved { id: u64, approved: bool },
     QuestionAsked { id: u64, question: String },
@@ -167,6 +170,8 @@ impl Host for WebHost {
                 TaskEvent::ToolFinished { ok, output: output.to_owned() }
             }
             AgentEvent::TurnFinished { cost_usd } => TaskEvent::TurnFinished { cost_usd },
+            AgentEvent::ServerTool { name } => TaskEvent::ServerTool { name: name.to_owned() },
+            AgentEvent::Waiting { reason } => TaskEvent::Waiting { reason: reason.to_owned() },
         };
         self.entry.push(event);
     }
@@ -213,6 +218,7 @@ pub struct NewTask {
 
 pub struct TaskManager {
     settings: Settings,
+    toolbox: Arc<Toolbox>,
     dirs: DataDirs,
     default_workdir: PathBuf,
     client: ClientFactory,
@@ -222,11 +228,23 @@ pub struct TaskManager {
 impl TaskManager {
     pub fn new(
         settings: Settings,
+        toolbox: Toolbox,
         dirs: DataDirs,
         default_workdir: PathBuf,
         client: ClientFactory,
     ) -> Self {
-        Self { settings, dirs, default_workdir, client, tasks: Mutex::default() }
+        Self {
+            settings,
+            toolbox: Arc::new(toolbox),
+            dirs,
+            default_workdir,
+            client,
+            tasks: Mutex::default(),
+        }
+    }
+
+    pub fn toolbox(&self) -> &Toolbox {
+        &self.toolbox
     }
 
     pub fn settings(&self) -> &Settings {
@@ -333,12 +351,14 @@ impl TaskManager {
         });
 
         let dirs = self.dirs.clone();
+        let toolbox = self.toolbox.clone();
         let task_entry = entry.clone();
         let handle = tokio::spawn(async move {
             let host = WebHost { entry: task_entry.clone() };
             let result = agent::run(
                 &client,
                 &settings,
+                &toolbox,
                 &host,
                 &dirs,
                 Task { prompt: &prompt, workdir: &workdir },
@@ -471,6 +491,14 @@ fn finished_event(result: Result<agent::Report, agent::AgentError>) -> TaskEvent
         }
         Outcome::TurnLimit { turns } => {
             (Status::TurnLimit, format!("최대 반복 횟수({turns}회)에 도달해 멈췄습니다."), None)
+        }
+        Outcome::Stopped { reason } => {
+            let message = if reason.contains("Ctrl+Alt+Esc") {
+                "비상 정지 단축키(Ctrl+Alt+Esc)로 중단했습니다.".to_owned()
+            } else {
+                reason
+            };
+            (Status::Stopped, message, None)
         }
     };
     TaskEvent::Finished { status, message, answer, transcript }

@@ -11,8 +11,10 @@ repository.workspace = true
 workspace = true
 
 [dependencies]
+base64.workspace = true
 chrono.workspace = true
 directories.workspace = true
+kairos-desktop.workspace = true
 kairos-llm.workspace = true
 kairos-tools.workspace = true
 serde.workspace = true

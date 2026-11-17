@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { AuthError, api, followTask } from "./api";
 import { Markdown } from "./Markdown";
-import { STATUS_LABEL, TOOL_LABEL, formatCost, reasonLabel, statusTone } from "./format";
+import { STATUS_LABEL, TOOL_LABEL, actionLabel, formatCost, reasonLabel, statusTone } from "./format";
 import { apply, build, emptyTimeline, type Item, type Timeline } from "./timeline";
 import { ACTIVE, type TaskSummary } from "./types";
 
@@ -180,6 +180,18 @@ function TimelineItem({ item, active, onApprove, onAnswer }: ItemProps) {
       return <QuestionCard item={item} active={active} onAnswer={onAnswer} />;
     case "notice":
       return <p className="notice">{item.text}</p>;
+    case "server":
+      return (
+        <div className="tool ok">
+          <div className="tool-line">
+            <span className="tool-icon" aria-hidden="true">
+              ↗
+            </span>
+            <span className="tool-name">{item.name}</span>
+            <span className="hint">Anthropic 서버에서 실행</span>
+          </div>
+        </div>
+      );
     case "result":
       return <ResultCard item={item} />;
   }
@@ -205,7 +217,7 @@ function ApprovalCard({
           </span>
         ))}
       </div>
-      <pre className="action">{item.action}</pre>
+      <pre className="action">{actionLabel(item.action)}</pre>
       {waiting ? (
         <div className="card-actions">
           <button type="button" className="secondary" onClick={() => onApprove(item.id, false)}>

@@ -63,6 +63,7 @@ enum ConfigCommand {
 }
 
 fn main() -> ExitCode {
+    kairos_desktop::init_process();
     let cli = Cli::parse();
     match run(cli) {
         Ok(code) => code,
@@ -90,10 +91,15 @@ fn run(cli: Cli) -> anyhow::Result<ExitCode> {
         }
         Command::Doctor => {
             let _guard = logging::init(log_options)?;
+            let mcp = match config::load(config_path.as_deref()) {
+                Ok(loaded) => mcp_status(&loaded.config)?,
+                Err(_) => Vec::new(),
+            };
             let report = doctor::run(&doctor::Inputs {
                 config_path: config_path.as_deref(),
                 api_key: secrets::api_key().map(|(_, source)| source),
                 desktop: kairos_desktop::current().as_ref(),
+                mcp: &mcp,
             });
             print!("{report}");
             Ok(if report.has_failures() { ExitCode::FAILURE } else { ExitCode::SUCCESS })
@@ -126,6 +132,28 @@ fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             serve::run(loaded.config, open, shutdown_signal())
         }
     }
+}
+
+/// Starts the configured MCP servers once to report whether they work.
+fn mcp_status(
+    config: &kairos_core::Config,
+) -> anyhow::Result<Vec<kairos_tools::mcp::ServerStatus>> {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .context("cannot start async runtime")?;
+    Ok(runtime.block_on(async {
+        let specs = kairos_core::toolbox::mcp_specs(config).await;
+        if specs.is_empty() {
+            return Vec::new();
+        }
+        let hub =
+            kairos_tools::mcp::McpHub::connect(specs, kairos_core::toolbox::MCP_CONNECT_TIMEOUT)
+                .await;
+        let status = hub.status();
+        hub.shutdown().await;
+        status
+    }))
 }
 
 async fn shutdown_signal() {
