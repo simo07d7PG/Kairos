@@ -13,6 +13,7 @@ repository = "https://github.com/simo07d7PG/Kairos"
 kairos-core = { path = "crates/kairos-core" }
 kairos-desktop = { path = "crates/kairos-desktop" }
 kairos-llm = { path = "crates/kairos-llm" }
+kairos-sandbox = { path = "crates/kairos-sandbox" }
 kairos-server = { path = "crates/kairos-server" }
 kairos-tools = { path = "crates/kairos-tools" }
 

@@ -15,6 +15,7 @@
 | `crates/kairos-llm` | Claude API 클라이언트 (스트리밍, 재시도, 비용 계산) |
 | `crates/kairos-tools` | 셸, 파일 편집기, MCP 클라이언트 (공식 SDK `rmcp`) |
 | `crates/kairos-desktop` | Windows 화면 캡처·마우스·키보드·UI 자동화, 비상 정지 단축키 |
+| `crates/kairos-sandbox` | Microsoft Execution Containers(MXC) 격리 실행 (M3.5 검증 중) |
 | `crates/kairos-server` | 웹 UI와 HTTP API 서버 (업무 실행·승인·실시간 이벤트) |
 | `crates/kairos-cli` | `kairos` 명령 |
 | `web/` | 웹 UI (TypeScript, React, Vite). 빌드 결과가 서버 실행 파일에 내장된다 |
@@ -103,6 +104,19 @@ approval = "read_only"        # read_only: 읽기 전용 도구만 바로 실행
 - 관리자 권한 창과 UAC 확인 창, 잠금 화면은 Windows 보안상 조작할 수 없다.
 
 `kairos doctor`로 화면 캡처와 각 MCP 서버 연결을 점검할 수 있다.
+
+### 격리 실행 점검 (`kairos lab sandbox`, M3.5)
+
+Windows 11의 Microsoft Execution Containers(MXC)가 이 PC에서 Kairos에 쓸 만한지 확인한다.
+
+```sh
+kairos lab sandbox            # 프로세스 격리: 작업 폴더 안/밖 쓰기, 네트워크 차단·허용
+kairos lab sandbox --session  # 세션 격리까지: 별도 세션에서 화면 캡처·마우스·창 열기
+```
+
+`--session`은 임시 Windows 계정을 만들었다가 지우고, 그 안에서 메모장을 잠깐 연다.
+결과는 화면과 `<데이터 디렉터리>/lab/mxc-<시각>.txt`에 남는다. 아직 업무 실행에는 쓰지 않으며,
+결과에 따라 셸 명령을 격리 실행하고 화면 작업을 별도 세션으로 옮길지 정한다.
 
 ### 그 밖의 명령
 

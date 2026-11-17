@@ -2,6 +2,7 @@
 
 mod auth;
 mod doctor;
+mod lab;
 mod run;
 mod serve;
 mod terminal;
@@ -48,6 +49,11 @@ enum Command {
     },
     /// Check that this machine is ready to run Kairos.
     Doctor,
+    /// Experiments that check what this PC supports.
+    Lab {
+        #[command(subcommand)]
+        command: lab::LabCommand,
+    },
     /// Run the web UI and API server.
     Serve {
         /// Open the web UI in the default browser.
@@ -114,6 +120,11 @@ fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             let _guard =
                 logging::init(LogOptions { filter, log_dir: Some(dirs.logs), ..log_options })?;
             run::run(args, loaded.config)
+        }
+        Command::Lab { command } => {
+            let _guard = logging::init(log_options)?;
+            let loaded = config::load(config_path.as_deref())?;
+            lab::run(command, &loaded.config)
         }
         Command::Auth { command } => {
             auth::run(command)?;
