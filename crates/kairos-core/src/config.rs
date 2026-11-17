@@ -130,6 +130,10 @@ pub struct PathsConfig {
     /// Defaults to the OS-standard location when unset.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub data_dir: Option<PathBuf>,
+    /// Working directory for tasks started without one (e.g. from the web
+    /// UI). Defaults to `Documents/Kairos`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub default_workdir: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -257,6 +261,16 @@ impl Config {
             ));
         }
         Ok(())
+    }
+
+    /// Working directory for tasks that do not name one.
+    pub fn default_workdir(&self) -> PathBuf {
+        if let Some(dir) = &self.paths.default_workdir {
+            return dir.clone();
+        }
+        directories::UserDirs::new()
+            .and_then(|dirs| dirs.document_dir().map(|docs| docs.join("Kairos")))
+            .unwrap_or_else(|| self.data_dirs().root.join("files"))
     }
 
     /// Resolved data directory layout.
@@ -396,6 +410,16 @@ mod tests {
         assert_eq!(config.llm.max_tokens, 64_000);
         assert!(config.llm.refusal_fallback);
         assert_eq!(config.tools.shell_timeout_secs, 120);
+    }
+
+    #[test]
+    fn default_workdir_can_be_configured() {
+        let config = parse("[paths]\ndefault_workdir = \"tasks\"").expect("valid");
+        assert_eq!(config.default_workdir(), PathBuf::from("tasks"));
+        assert!(
+            Config::default().default_workdir().ends_with("Kairos")
+                || Config::default().default_workdir().ends_with("files")
+        );
     }
 
     #[test]

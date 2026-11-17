@@ -5,7 +5,7 @@
 
 - 실행 대상: Windows 데스크톱 (코어는 Rust, 웹 UI는 TypeScript)
 - 기획서: [docs/PLAN.md](docs/PLAN.md)
-- 현재 단계: **M1 완료** — 글로 맡긴 업무를 셸과 파일 편집기로 처리하는 터미널 비서.
+- 현재 단계: **M2 완료** — 브라우저에서 업무를 맡기고 진행 상황 확인·승인·중단까지 할 수 있다.
 
 ## 구성
 
@@ -15,14 +15,17 @@
 | `crates/kairos-llm` | Claude API 클라이언트 (스트리밍, 재시도, 비용 계산) |
 | `crates/kairos-tools` | 셸, 파일 편집기 (MCP는 M3) |
 | `crates/kairos-desktop` | Windows 화면 캡처·입력·UI 자동화 (M3) |
-| `crates/kairos-server` | HTTP API 서버 |
+| `crates/kairos-server` | 웹 UI와 HTTP API 서버 (업무 실행·승인·실시간 이벤트) |
 | `crates/kairos-cli` | `kairos` 명령 |
+| `web/` | 웹 UI (TypeScript, React, Vite). 빌드 결과가 서버 실행 파일에 내장된다 |
 
 ## 빌드와 실행
 
-Rust stable(1.90 이상)이 필요하다.
+Rust stable(1.90 이상)과 Node.js 22 이상이 필요하다. 웹 UI를 먼저 빌드해야 서버에 내장된다
+(빌드하지 않으면 서버는 안내 페이지만 보여 준다).
 
 ```sh
+cd web && npm ci && npm run build && cd ..   # 웹 UI 빌드 (web/dist)
 cargo build --release                    # target/release/kairos(.exe)
 kairos auth set                          # API 키 저장 (Windows 자격 증명 관리자)
 kairos doctor                            # 실행 환경 점검
@@ -30,6 +33,25 @@ kairos run "이 폴더의 CSV를 월별로 합쳐서 summary.xlsx로 만들어�
 ```
 
 `cargo run -p kairos-cli -- <명령>`으로 빌드 없이 실행해도 된다.
+
+### 웹 화면 (`kairos serve`)
+
+```sh
+kairos serve --open
+```
+
+서버가 뜨면 접근 토큰이 들어 있는 링크(`http://127.0.0.1:7878/#token=...`)를 출력하고, `--open`이면 브라우저로 연다.
+웹 화면에서 할 수 있는 일:
+
+- 업무 입력과 작업 폴더 지정 (비우면 `문서\Kairos` 폴더)
+- 생각 요약, 실행한 명령과 결과, 답변을 실시간으로 보기
+- 승인 요청에 허용/거절, 비서의 질문에 답변
+- 진행 중인 업무 중단 (실행 중인 명령도 함께 종료)
+
+이 서버는 PC에서 명령을 실행할 수 있으므로 모든 API 요청에 토큰이 필요하다. 토큰은
+`<데이터 디렉터리>/server-token`에 저장되며, 파일을 지우고 서버를 다시 시작하면 새로 만들어진다.
+기본으로 이 PC(`127.0.0.1`)에서만 접속할 수 있다. 업무 목록은 서버를 다시 시작하면 비워지며(M4에서 보존 예정),
+대화 기록은 데이터 디렉터리에 남는다.
 
 ### 업무 맡기기 (`kairos run`)
 
@@ -61,7 +83,7 @@ kairos run "이 폴더의 CSV를 월별로 합쳐서 summary.xlsx로 만들어�
 | `kairos auth set` / `status` / `clear` | API 키 저장·확인·삭제 (저장은 Windows 전용) |
 | `kairos doctor` | 설정, 데이터 디렉터리, API 키, OS 지원 점검 |
 | `kairos config show` | 적용된 설정 확인 |
-| `kairos serve` | API 서버 실행 (기본 `127.0.0.1:7878`, 현재는 `/healthz`만 제공) |
+| `kairos serve [--open]` | 웹 화면과 API 서버 실행 (기본 `127.0.0.1:7878`) |
 
 ## 설정
 
@@ -91,6 +113,7 @@ bind = "127.0.0.1:7878"
 
 [paths]
 # data_dir = "D:\\Kairos"  # 기본값은 위 표의 데이터 디렉터리
+# default_workdir = "D:\\Work"  # 작업 폴더를 지정하지 않은 업무의 폴더 (기본: 문서\Kairos)
 
 [tools]
 shell_timeout_secs = 120   # 셸 명령 1회 시간 제한
@@ -118,6 +141,9 @@ API 키는 설정 파일에 넣지 않는다. `kairos auth set`으로 Windows �
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
+cd web && npm run build     # 타입 검사 포함
 ```
+
+웹 UI만 고칠 때는 `kairos serve`를 띄운 채 `cd web && npm run dev`로 개발 서버를 쓰면 된다(API는 7878로 전달).
 
 같은 검사가 CI에서 Ubuntu와 Windows 양쪽으로 실행된다.

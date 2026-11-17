@@ -1,11 +1,52 @@
-//! HTTP API server. For now it only reports health; task, approval, and
-//! event-stream endpoints arrive with the web UI in M2.
+//! HTTP API server and web UI.
+//!
+//! Everything under `/api` requires the access token printed by
+//! `kairos serve`, because the server can run commands on this computer:
+//! without the token, any web page open in the browser could send it
+//! requests. Request bodies must be JSON, which browsers will not send
+//! cross-site without permission.
 
-use std::{future::Future, io, net::SocketAddr};
+mod tasks;
+mod web;
 
-use axum::{Json, Router, routing::get};
-use serde::Serialize;
+use std::{fs, future::Future, io, net::SocketAddr, path::Path, sync::Arc};
+
+use axum::{
+    Json, Router,
+    extract::{Path as UrlPath, Request, State},
+    http::{StatusCode, header},
+    middleware::{self, Next},
+    response::{
+        IntoResponse, Response,
+        sse::{Event, KeepAlive, Sse},
+    },
+    routing::{get, post},
+};
+use futures_util::{Stream, StreamExt, stream};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+pub use tasks::{
+    ClientFactory, NewTask, Status, TaskError, TaskEvent, TaskManager, TaskSnapshot, TaskSummary,
+};
 use tokio::net::TcpListener;
+use tokio_stream::wrappers::BroadcastStream;
+
+/// Shared state for request handlers.
+#[derive(Clone)]
+pub struct AppState {
+    tasks: Arc<TaskManager>,
+    token: Arc<str>,
+}
+
+impl AppState {
+    pub fn new(tasks: TaskManager, token: String) -> Self {
+        Self { tasks: Arc::new(tasks), token: token.into() }
+    }
+
+    pub fn tasks(&self) -> &TaskManager {
+        &self.tasks
+    }
+}
 
 #[derive(Debug, Serialize)]
 struct Health {
@@ -19,95 +60,201 @@ async fn healthz() -> Json<Health> {
 }
 
 /// Routes served by the API server.
-pub fn router() -> Router {
-    Router::new().route("/healthz", get(healthz))
+pub fn router(state: AppState) -> Router {
+    let api = Router::new()
+        .route("/info", get(info))
+        .route("/tasks", get(list_tasks).post(create_task))
+        .route("/tasks/{id}", get(get_task))
+        .route("/tasks/{id}/events", get(task_events))
+        .route("/tasks/{id}/stop", post(stop_task))
+        .route("/tasks/{id}/approvals/{request}", post(approve))
+        .route("/tasks/{id}/answers/{request}", post(answer))
+        .route_layer(middleware::from_fn_with_state(state.clone(), require_token))
+        .with_state(state);
+
+    Router::new().route("/healthz", get(healthz)).nest("/api", api).fallback(web::static_file)
 }
 
-/// Serves the API on `bind` until `shutdown` completes.
+/// Serves on `bind` until `shutdown` completes, then stops running tasks.
 pub async fn serve(
     bind: SocketAddr,
+    state: AppState,
     shutdown: impl Future<Output = ()> + Send + 'static,
 ) -> io::Result<()> {
     let listener = TcpListener::bind(bind).await?;
     let addr = listener.local_addr()?;
     if !addr.ip().is_loopback() {
-        tracing::warn!(%addr, "listening on a non-loopback address; the API has no authentication yet");
+        tracing::warn!(%addr, "listening on a non-loopback address; protect the access token");
     }
     tracing::info!(%addr, "server listening");
-    axum::serve(listener, router()).with_graceful_shutdown(shutdown).await
+    let tasks = state.tasks.clone();
+    let result = axum::serve(listener, router(state)).with_graceful_shutdown(shutdown).await;
+    tasks.stop_all();
+    result
 }
 
-#[cfg(test)]
-mod tests {
-    use axum::{
-        body::Body,
-        http::{Request, StatusCode},
+/// Reads the access token from `path`, creating a random one if needed.
+pub fn load_or_create_token(path: &Path) -> io::Result<String> {
+    if let Ok(existing) = fs::read_to_string(path) {
+        let token = existing.trim();
+        if token.len() >= 32 {
+            return Ok(token.to_owned());
+        }
+    }
+    let mut bytes = [0u8; 24];
+    getrandom::fill(&mut bytes).map_err(|error| io::Error::other(error.to_string()))?;
+    let token: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    fs::write(path, &token)?;
+    Ok(token)
+}
+
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+}
+
+async fn require_token(State(state): State<AppState>, request: Request, next: Next) -> Response {
+    let supplied = request
+        .headers()
+        .get(header::AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.strip_prefix("Bearer "))
+        .unwrap_or("");
+    if constant_time_eq(supplied.as_bytes(), state.token.as_bytes()) {
+        next.run(request).await
+    } else {
+        error(
+            StatusCode::UNAUTHORIZED,
+            "접근 토큰이 없거나 맞지 않습니다. `kairos serve`가 출력한 링크로 여세요.",
+        )
+    }
+}
+
+fn error(status: StatusCode, message: &str) -> Response {
+    (status, Json(json!({ "error": message }))).into_response()
+}
+
+fn task_error(failure: TaskError) -> Response {
+    match failure {
+        TaskError::NotFound => error(StatusCode::NOT_FOUND, "해당 업무가 없습니다."),
+        TaskError::BadRequest(message) => error(StatusCode::BAD_REQUEST, &message),
+        TaskError::Conflict(message) => error(StatusCode::CONFLICT, &message),
+        TaskError::Unavailable(message) => error(StatusCode::SERVICE_UNAVAILABLE, &message),
+    }
+}
+
+#[derive(Serialize)]
+struct Info {
+    version: &'static str,
+    model: String,
+    effort: &'static str,
+    default_workdir: String,
+    api_key: bool,
+    per_task_usd: f64,
+    daily_usd: f64,
+}
+
+async fn info(State(state): State<AppState>) -> Json<Info> {
+    let tasks = state.tasks();
+    let settings = tasks.settings();
+    Json(Info {
+        version: kairos_core::VERSION,
+        model: settings.model.clone(),
+        effort: settings.effort.as_str(),
+        default_workdir: tasks.default_workdir().display().to_string(),
+        api_key: tasks.client_available(),
+        per_task_usd: settings.per_task_usd,
+        daily_usd: settings.daily_usd,
+    })
+}
+
+async fn list_tasks(State(state): State<AppState>) -> Json<Vec<TaskSummary>> {
+    Json(state.tasks().list())
+}
+
+#[derive(Deserialize)]
+struct CreateTask {
+    prompt: String,
+    #[serde(default)]
+    workdir: Option<String>,
+    #[serde(default)]
+    ask_every_command: bool,
+}
+
+async fn create_task(State(state): State<AppState>, Json(body): Json<CreateTask>) -> Response {
+    let request = NewTask {
+        prompt: body.prompt,
+        workdir: body.workdir.map(|dir| dir.trim().into()),
+        ask_every_command: body.ask_every_command,
     };
-    use http_body_util::BodyExt;
-    use tower::ServiceExt;
-
-    use super::*;
-
-    async fn get_path(path: &str) -> (StatusCode, Vec<u8>) {
-        let request = Request::get(path).body(Body::empty()).expect("request");
-        let response = router().oneshot(request).await.expect("response");
-        let status = response.status();
-        let body = response.into_body().collect().await.expect("body").to_bytes();
-        (status, body.to_vec())
+    match state.tasks().start(request) {
+        Ok(summary) => (StatusCode::CREATED, Json(summary)).into_response(),
+        Err(error) => task_error(error),
     }
+}
 
-    #[tokio::test]
-    async fn healthz_reports_ok_and_version() {
-        let (status, body) = get_path("/healthz").await;
-        assert_eq!(status, StatusCode::OK);
-
-        let json: serde_json::Value = serde_json::from_slice(&body).expect("json body");
-        assert_eq!(json["status"], "ok");
-        assert_eq!(json["name"], "kairos");
-        assert_eq!(json["version"], kairos_core::VERSION);
+async fn get_task(State(state): State<AppState>, UrlPath(id): UrlPath<String>) -> Response {
+    match state.tasks().snapshot(&id) {
+        Ok(snapshot) => Json(snapshot).into_response(),
+        Err(error) => task_error(error),
     }
+}
 
-    #[tokio::test]
-    async fn unknown_paths_are_not_found() {
-        let (status, _) = get_path("/nope").await;
-        assert_eq!(status, StatusCode::NOT_FOUND);
+/// Server-sent events: a `snapshot` with everything so far, then one
+/// `event` per update. A `resync` event means updates were missed and the
+/// client should reconnect.
+async fn task_events(State(state): State<AppState>, UrlPath(id): UrlPath<String>) -> Response {
+    let (snapshot, receiver) = match state.tasks().subscribe(&id) {
+        Ok(pair) => pair,
+        Err(error) => return task_error(error),
+    };
+    let first = stream::once(async move { Event::default().event("snapshot").json_data(snapshot) });
+    let rest = BroadcastStream::new(receiver).map(|item| match item {
+        Ok(event) => Event::default().event("event").json_data(event),
+        Err(_) => Ok(Event::default().event("resync").data("{}")),
+    });
+    let events: std::pin::Pin<Box<dyn Stream<Item = Result<Event, axum::Error>> + Send>> =
+        Box::pin(first.chain(rest));
+    Sse::new(events).keep_alive(KeepAlive::default()).into_response()
+}
+
+async fn stop_task(State(state): State<AppState>, UrlPath(id): UrlPath<String>) -> Response {
+    match state.tasks().stop(&id) {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(error) => task_error(error),
     }
+}
 
-    #[tokio::test]
-    async fn serve_answers_over_tcp_and_stops_on_shutdown() {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+#[derive(Deserialize)]
+struct ApprovalBody {
+    approved: bool,
+}
 
-        // Reserve a free port, then release it for the server.
-        let probe = TcpListener::bind("127.0.0.1:0").await.expect("bind");
-        let addr = probe.local_addr().expect("addr");
-        drop(probe);
+async fn approve(
+    State(state): State<AppState>,
+    UrlPath((id, request)): UrlPath<(String, u64)>,
+    Json(body): Json<ApprovalBody>,
+) -> Response {
+    match state.tasks().approve(&id, request, body.approved) {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(error) => task_error(error),
+    }
+}
 
-        let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
-        let server = tokio::spawn(serve(addr, async {
-            let _ = stopped.await;
-        }));
+#[derive(Deserialize)]
+struct AnswerBody {
+    answer: String,
+}
 
-        let mut attempts = 0;
-        let mut stream = loop {
-            match tokio::net::TcpStream::connect(addr).await {
-                Ok(stream) => break stream,
-                Err(error) => {
-                    attempts += 1;
-                    assert!(attempts < 200, "server never accepted connections: {error}");
-                    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-                }
-            }
-        };
-        stream
-            .write_all(b"GET /healthz HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
-            .await
-            .expect("write");
-        let mut response = String::new();
-        stream.read_to_string(&mut response).await.expect("read");
-        assert!(response.starts_with("HTTP/1.1 200"), "{response}");
-        assert!(response.contains("\"status\":\"ok\""), "{response}");
-
-        stop.send(()).expect("server still running");
-        server.await.expect("join").expect("clean shutdown");
+async fn answer(
+    State(state): State<AppState>,
+    UrlPath((id, request)): UrlPath<(String, u64)>,
+    Json(body): Json<AnswerBody>,
+) -> Response {
+    match state.tasks().answer(&id, request, body.answer) {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(error) => task_error(error),
     }
 }

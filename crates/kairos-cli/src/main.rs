@@ -3,6 +3,7 @@
 mod auth;
 mod doctor;
 mod run;
+mod serve;
 mod terminal;
 
 use std::{path::PathBuf, process::ExitCode};
@@ -47,8 +48,12 @@ enum Command {
     },
     /// Check that this machine is ready to run Kairos.
     Doctor,
-    /// Run the API server.
-    Serve,
+    /// Run the web UI and API server.
+    Serve {
+        /// Open the web UI in the default browser.
+        #[arg(long)]
+        open: bool,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -108,7 +113,7 @@ fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             auth::run(command)?;
             Ok(ExitCode::SUCCESS)
         }
-        Command::Serve => {
+        Command::Serve { open } => {
             let loaded = config::load(config_path.as_deref())?;
             let dirs = loaded.config.data_dirs();
             dirs.ensure()?;
@@ -118,17 +123,7 @@ fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                 config = %describe_source(&loaded.source),
                 "starting kairos"
             );
-
-            let runtime = tokio::runtime::Builder::new_multi_thread()
-                .enable_all()
-                .build()
-                .context("cannot start async runtime")?;
-            let bind = loaded.config.server.bind;
-            runtime
-                .block_on(kairos_server::serve(bind, shutdown_signal()))
-                .with_context(|| format!("server failed on {bind}"))?;
-            tracing::info!("server stopped");
-            Ok(ExitCode::SUCCESS)
+            serve::run(loaded.config, open, shutdown_signal())
         }
     }
 }
