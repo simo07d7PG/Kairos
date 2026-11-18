@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useState } from "react";
 import { AuthError, api, clearToken, initToken } from "./api";
 import { Composer } from "./Composer";
+import { KeyGate } from "./KeyForm";
+import { Settings } from "./Settings";
 import { Sidebar } from "./Sidebar";
 import { TaskView } from "./TaskView";
 import type { Info, TaskSummary } from "./types";
@@ -31,6 +33,7 @@ export function App() {
   const [selected, setSelected] = useState<string | null>(() => readSelected());
   const [menuOpen, setMenuOpen] = useState(false);
   const [offline, setOffline] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
 
   const onAuthError = useCallback(() => {
     clearToken();
@@ -119,6 +122,11 @@ export function App() {
               </span>
             </>
           ) : null}
+          {info && (
+            <button type="button" className="secondary small" onClick={() => setSettingsOpen(true)}>
+              설정
+            </button>
+          )}
         </span>
       </header>
       <div id="sidebar" className="sidebar-wrap">
@@ -133,6 +141,8 @@ export function App() {
             onSummary={onSummary}
             onDeleted={onDeleted}
           />
+        ) : info && !info.api_key ? (
+          <KeyGate info={info} onChanged={() => void refresh()} />
         ) : (
           <Composer
             info={info}
@@ -143,6 +153,9 @@ export function App() {
           />
         )}
       </main>
+      {settingsOpen && info && (
+        <Settings info={info} onChanged={() => void refresh()} onClose={() => setSettingsOpen(false)} />
+      )}
     </div>
   );
 }

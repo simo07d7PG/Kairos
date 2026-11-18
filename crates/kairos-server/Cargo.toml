@@ -12,6 +12,7 @@ build = "build.rs"
 workspace = true
 
 [dependencies]
+anyhow.workspace = true
 axum.workspace = true
 chrono.workspace = true
 futures-util.workspace = true

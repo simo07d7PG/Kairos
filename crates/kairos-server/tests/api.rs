@@ -1,6 +1,11 @@
 //! HTTP API tests against a scripted Messages API.
 
-use std::{fs, path::PathBuf, sync::Arc, time::Duration};
+use std::{
+    fs,
+    path::PathBuf,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 
 use axum::{
     Router,
@@ -12,17 +17,66 @@ use kairos_core::{
     DataDirs,
     agent::Settings,
     config::{ApprovalCategory, DesktopApproval, Effort, McpApproval, ShellApproval},
+    secrets::KeySource,
     toolbox::Toolbox,
 };
 use kairos_llm::{
     Client, ClientOptions,
     testing::{MockReply, MockServer, message_stream},
 };
-use kairos_server::{AppState, ClientFactory, TaskManager, load_or_create_token, router};
+use kairos_server::{AppState, ClientFactory, KeyStore, TaskManager, load_or_create_token, router};
 use serde_json::{Value, json};
 use tower::ServiceExt;
 
 const TOKEN: &str = "0123456789abcdef0123456789abcdef";
+
+/// An in-memory key store, so tests never touch the real credential store.
+struct FakeKeys {
+    supported: bool,
+    stored: Mutex<Option<String>>,
+    env: bool,
+    fail: bool,
+}
+
+impl FakeKeys {
+    fn new() -> Arc<Self> {
+        Arc::new(Self { supported: true, stored: Mutex::new(None), env: false, fail: false })
+    }
+
+    fn with(supported: bool, env: bool, fail: bool) -> Arc<Self> {
+        Arc::new(Self { supported, stored: Mutex::new(None), env, fail })
+    }
+
+    fn stored(&self) -> Option<String> {
+        self.stored.lock().expect("lock").clone()
+    }
+}
+
+impl KeyStore for FakeKeys {
+    fn supported(&self) -> bool {
+        self.supported
+    }
+
+    fn save(&self, key: &str) -> Result<(), String> {
+        if self.fail {
+            return Err(format!("store broke while saving {key}"));
+        }
+        *self.stored.lock().expect("lock") = Some(key.to_owned());
+        Ok(())
+    }
+
+    fn delete(&self) -> Result<bool, String> {
+        Ok(self.stored.lock().expect("lock").take().is_some())
+    }
+
+    fn active_source(&self) -> Option<KeySource> {
+        if self.env {
+            Some(KeySource::Environment)
+        } else {
+            self.stored().map(|_| KeySource::CredentialManager)
+        }
+    }
+}
 
 struct Fixture {
     temp: tempfile::TempDir,
@@ -30,13 +84,15 @@ struct Fixture {
     app: Router,
     state: AppState,
     factory: ClientFactory,
+    keys: Arc<FakeKeys>,
 }
 
 impl Fixture {
     /// A fresh server over the same data directory, as after a restart.
     fn restart(&self) -> (Router, AppState) {
         let state =
-            AppState::new(manager(self.temp.path(), self.factory.clone(), 3), TOKEN.to_owned());
+            AppState::new(manager(self.temp.path(), self.factory.clone(), 3), TOKEN.to_owned())
+                .with_key_store(self.keys.clone());
         (router(state.clone()), state)
     }
 
@@ -86,11 +142,16 @@ fn fixture_with(factory: ClientFactory) -> Fixture {
 }
 
 fn fixture_limited(factory: ClientFactory, max_running: usize) -> Fixture {
+    fixture_with_keys(factory, max_running, FakeKeys::new())
+}
+
+fn fixture_with_keys(factory: ClientFactory, max_running: usize, keys: Arc<FakeKeys>) -> Fixture {
     let temp = tempfile::tempdir().expect("temp dir");
     let workdir = temp.path().join("work");
     fs::create_dir_all(&workdir).expect("workdir");
-    let state = AppState::new(manager(temp.path(), factory.clone(), max_running), TOKEN.to_owned());
-    Fixture { temp, workdir, app: router(state.clone()), state, factory }
+    let state = AppState::new(manager(temp.path(), factory.clone(), max_running), TOKEN.to_owned())
+        .with_key_store(keys.clone());
+    Fixture { temp, workdir, app: router(state.clone()), state, factory, keys }
 }
 
 fn fixture(server: &MockServer) -> Fixture {
@@ -220,6 +281,106 @@ async fn info_reports_settings_and_missing_key() {
         api(&fixture.app, "POST", "/api/tasks", Some(json!({"prompt": "hi"}))).await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(body["error"], "no API key");
+}
+
+/// A factory that works only while the fake store holds a key.
+fn factory_for(keys: &Arc<FakeKeys>) -> ClientFactory {
+    let keys = keys.clone();
+    Arc::new(move || {
+        let key = keys.stored().ok_or_else(|| "no API key".to_owned())?;
+        Client::new(key, ClientOptions::default()).map_err(|e| e.to_string())
+    })
+}
+
+const SECRET: &str = "sk-ant-api03-very-secret-key";
+
+#[tokio::test]
+async fn saving_and_deleting_the_key_updates_info() {
+    let keys = FakeKeys::new();
+    let fixture = fixture_with_keys(factory_for(&keys), 3, keys.clone());
+    let (_, info) = api(&fixture.app, "GET", "/api/info", None).await;
+    assert_eq!(info["api_key"], false);
+    assert_eq!(info["key_source"], Value::Null);
+    assert_eq!(info["can_save_key"], true);
+
+    let (status, body) =
+        api(&fixture.app, "PUT", "/api/key", Some(json!({"key": format!("  {SECRET}\n")}))).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert_eq!(body, Value::Null);
+    assert_eq!(keys.stored().as_deref(), Some(SECRET));
+
+    let (_, info) = api(&fixture.app, "GET", "/api/info", None).await;
+    assert_eq!(info["api_key"], true);
+    assert_eq!(info["key_source"], "store");
+    assert!(!info.to_string().contains(SECRET));
+
+    let (status, _) = api(&fixture.app, "DELETE", "/api/key", None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert_eq!(keys.stored(), None);
+    let (_, info) = api(&fixture.app, "GET", "/api/info", None).await;
+    assert_eq!(info["api_key"], false);
+    // Deleting again is fine.
+    let (status, _) = api(&fixture.app, "DELETE", "/api/key", None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+}
+
+#[tokio::test]
+async fn invalid_keys_are_rejected_without_echoing_them() {
+    let keys = FakeKeys::new();
+    let fixture = fixture_with_keys(factory_for(&keys), 3, keys.clone());
+    for bad in ["", "   ", "sk-ant with space"] {
+        let (status, body) = api(&fixture.app, "PUT", "/api/key", Some(json!({"key": bad}))).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{bad:?}");
+        assert!(body["error"].as_str().is_some_and(|m| !m.is_empty()));
+        assert!(bad.is_empty() || bad.trim().is_empty() || !body.to_string().contains(bad));
+    }
+    assert_eq!(keys.stored(), None);
+    let (status, _) = api(&fixture.app, "PUT", "/api/key", Some(json!({"nokey": 1}))).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+}
+
+#[tokio::test]
+async fn key_endpoints_need_the_token() {
+    let fixture = fixture_with(Arc::new(|| Err("no API key".to_owned())));
+    let body = Some(json!({"key": SECRET}));
+    let (status, _) = send(&fixture.app, "PUT", "/api/key", body, None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let (status, _) = send(&fixture.app, "DELETE", "/api/key", None, Some("wrong")).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(fixture.keys.stored(), None);
+}
+
+#[tokio::test]
+async fn unsupported_store_points_to_the_environment_variable() {
+    let keys = FakeKeys::with(false, false, false);
+    let fixture = fixture_with_keys(factory_for(&keys), 3, keys.clone());
+    let (_, info) = api(&fixture.app, "GET", "/api/info", None).await;
+    assert_eq!(info["can_save_key"], false);
+    for (method, body) in [("PUT", Some(json!({"key": SECRET}))), ("DELETE", None)] {
+        let (status, body) = api(&fixture.app, method, "/api/key", body).await;
+        assert_eq!(status, StatusCode::NOT_IMPLEMENTED);
+        let message = body["error"].as_str().expect("message");
+        assert!(message.contains("ANTHROPIC_API_KEY"));
+        assert!(!message.contains(SECRET));
+    }
+    assert_eq!(keys.stored(), None);
+}
+
+#[tokio::test]
+async fn store_failures_never_leak_the_key() {
+    let keys = FakeKeys::with(true, false, true);
+    let fixture = fixture_with_keys(factory_for(&keys), 3, keys);
+    let (status, body) = api(&fixture.app, "PUT", "/api/key", Some(json!({"key": SECRET}))).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(!body.to_string().contains(SECRET));
+}
+
+#[tokio::test]
+async fn info_says_when_the_environment_variable_wins() {
+    let keys = FakeKeys::with(true, true, false);
+    let fixture = fixture_with_keys(factory_for(&keys), 3, keys);
+    let (_, info) = api(&fixture.app, "GET", "/api/info", None).await;
+    assert_eq!(info["key_source"], "env");
 }
 
 #[tokio::test]

@@ -69,6 +69,8 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
 
 export const api = {
   info: () => request<Info>("GET", "/api/info"),
+  saveKey: (key: string) => request<void>("PUT", "/api/key", { key }),
+  deleteKey: () => request<void>("DELETE", "/api/key"),
   tasks: () => request<TaskSummary[]>("GET", "/api/tasks"),
   task: (id: string) => request<TaskSnapshot>("GET", `/api/tasks/${encodeURIComponent(id)}`),
   start: (prompt: string, workdir: string, askEveryCommand: boolean) =>

@@ -35,6 +35,12 @@ jobs:
         run: |
           npm ci --no-audit --no-fund
           npm run build
+      - name: Install WebKitGTK build dependencies (Tauri)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
@@ -45,3 +51,36 @@ jobs:
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Test
         run: cargo test --workspace --locked
+
+  # Downloadable Windows build: double-click Kairos.exe, no build needed.
+  windows-app:
+    name: Windows app
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Build web UI
+        working-directory: web
+        run: |
+          npm ci --no-audit --no-fund
+          npm run build
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build app and CLI
+        run: cargo build --release --locked -p kairos-app -p kairos-cli
+      # Windows file names are case-insensitive, so the CLI cannot also be kairos.exe.
+      - name: Collect files
+        shell: bash
+        run: |
+          mkdir dist
+          cp target/release/kairos-app.exe dist/Kairos.exe
+          cp target/release/kairos.exe dist/kairos-cli.exe
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kairos-windows
+          path: dist/
+          if-no-files-found: error

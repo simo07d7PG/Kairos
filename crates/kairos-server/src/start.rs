@@ -1,0 +1,130 @@
+//! Starting the server from a loaded configuration. Shared by
+//! `kairos serve` and the desktop app.
+
+use std::{future::Future, io, net::SocketAddr, sync::Arc};
+
+use anyhow::Context;
+use kairos_core::{Config, agent::Settings, secrets, toolbox::Toolbox};
+use kairos_llm::{Client, ClientOptions};
+use tokio::{net::TcpListener, sync::oneshot, task::JoinHandle};
+
+use crate::{AppState, TaskManager, load_or_create_token, serve_listener};
+
+/// A running server. Dropping it without calling [`Server::shutdown`] leaves
+/// tasks running until the runtime ends.
+pub struct Server {
+    addr: SocketAddr,
+    url: String,
+    state: AppState,
+    stop: oneshot::Sender<()>,
+    done: JoinHandle<io::Result<()>>,
+}
+
+/// Where to listen: the configured address, or any free port on this PC.
+#[derive(Debug, Clone, Copy)]
+pub enum Listen {
+    Address(SocketAddr),
+    /// An OS-assigned port on 127.0.0.1, so it never clashes with another server.
+    FreeLocalPort,
+}
+
+impl Listen {
+    fn address(self) -> SocketAddr {
+        match self {
+            Self::Address(addr) => addr,
+            Self::FreeLocalPort => SocketAddr::from(([127, 0, 0, 1], 0)),
+        }
+    }
+}
+
+/// Binds the address, builds the toolbox and task manager, and starts serving.
+pub async fn start(config: &Config, listen: Listen) -> anyhow::Result<Server> {
+    let dirs = config.data_dirs();
+    let token = load_or_create_token(&dirs.root.join("server-token"))
+        .context("cannot create the server access token")?;
+
+    // Read the key for every task, so a key saved later works without a restart.
+    let base_url = config.llm.base_url.clone();
+    let client = Arc::new(move || {
+        let (key, _) = secrets::api_key().ok_or_else(|| {
+            if secrets::store_supported() {
+                "API 키가 없습니다. 화면 위의 설정에서 키를 저장한 뒤 다시 시도하세요.".to_owned()
+            } else {
+                "API 키가 없습니다. ANTHROPIC_API_KEY를 설정하고 서버를 다시 시작하세요.".to_owned()
+            }
+        })?;
+        Client::new(key, ClientOptions { base_url: base_url.clone(), ..ClientOptions::default() })
+            .map_err(|error| error.to_string())
+    });
+
+    // Bind first, so a busy port fails before the slow toolbox start.
+    let bind = listen.address();
+    let listener = TcpListener::bind(bind)
+        .await
+        .with_context(|| format!("cannot listen on {bind}; is Kairos already running?"))?;
+    let addr = listener.local_addr().context("cannot read the listening address")?;
+
+    let toolbox = Toolbox::from_config(config).await;
+    let tasks = TaskManager::new(
+        Settings::from_config(config),
+        toolbox,
+        dirs,
+        config.default_workdir(),
+        client,
+        config.server.max_running_tasks,
+    );
+    let state = AppState::new(tasks, token.clone());
+    let url = format!("http://{}/#token={token}", display_host(addr));
+
+    let (stop, stopped) = oneshot::channel();
+    let done = tokio::spawn(serve_listener(listener, state.clone(), async move {
+        // A dropped sender also stops the server.
+        let _ = stopped.await;
+    }));
+    Ok(Server { addr, url, state, stop, done })
+}
+
+/// `host:port` for a link, with an unspecified address shown as loopback.
+fn display_host(addr: SocketAddr) -> String {
+    let ip = if addr.ip().is_unspecified() { [127, 0, 0, 1].into() } else { addr.ip() };
+    match ip {
+        std::net::IpAddr::V4(ip) => format!("{ip}:{}", addr.port()),
+        std::net::IpAddr::V6(ip) => format!("[{ip}]:{}", addr.port()),
+    }
+}
+
+impl Server {
+    pub fn addr(&self) -> SocketAddr {
+        self.addr
+    }
+
+    /// The link to open, including the access token.
+    pub fn url(&self) -> &str {
+        &self.url
+    }
+
+    pub fn state(&self) -> &AppState {
+        &self.state
+    }
+
+    /// Stops the server and running tasks, then waits for them to stop.
+    pub async fn shutdown(self) -> anyhow::Result<()> {
+        let addr = self.addr;
+        let _ = self.stop.send(());
+        self.done
+            .await
+            .context("server task panicked")?
+            .with_context(|| format!("server failed on {addr}"))
+    }
+
+    /// Runs until `signal` completes (then shuts down) or the server fails.
+    pub async fn run_until(mut self, signal: impl Future<Output = ()>) -> anyhow::Result<()> {
+        let addr = self.addr;
+        tokio::select! {
+            () = signal => self.shutdown().await,
+            result = &mut self.done => {
+                result.context("server task panicked")?.with_context(|| format!("server failed on {addr}"))
+            }
+        }
+    }
+}

@@ -6,6 +6,8 @@
 //! requests. Request bodies must be JSON, which browsers will not send
 //! cross-site without permission.
 
+mod keys;
+mod start;
 mod tasks;
 mod web;
 
@@ -20,11 +22,14 @@ use axum::{
         IntoResponse, Response,
         sse::{Event, KeepAlive, Sse},
     },
-    routing::{get, post},
+    routing::{get, post, put},
 };
 use futures_util::{Stream, StreamExt, stream};
+use kairos_core::secrets::KeySource;
+pub use keys::{KeyStore, SystemKeyStore};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+pub use start::{Listen, Server, start};
 pub use tasks::{
     ClientFactory, NewTask, Status, TaskError, TaskEvent, TaskManager, TaskSnapshot, TaskSummary,
 };
@@ -36,11 +41,19 @@ use tokio_stream::wrappers::BroadcastStream;
 pub struct AppState {
     tasks: Arc<TaskManager>,
     token: Arc<str>,
+    keys: Arc<dyn KeyStore>,
 }
 
 impl AppState {
     pub fn new(tasks: TaskManager, token: String) -> Self {
-        Self { tasks: Arc::new(tasks), token: token.into() }
+        Self { tasks: Arc::new(tasks), token: token.into(), keys: Arc::new(SystemKeyStore) }
+    }
+
+    /// Replaces where `/api/key` saves the key.
+    #[must_use]
+    pub fn with_key_store(mut self, keys: Arc<dyn KeyStore>) -> Self {
+        self.keys = keys;
+        self
     }
 
     pub fn tasks(&self) -> &TaskManager {
@@ -63,6 +76,7 @@ async fn healthz() -> Json<Health> {
 pub fn router(state: AppState) -> Router {
     let api = Router::new()
         .route("/info", get(info))
+        .route("/key", put(save_key).delete(delete_key))
         .route("/tasks", get(list_tasks).post(create_task))
         .route("/tasks/{id}", get(get_task).delete(delete_task))
         .route("/tasks/{id}/events", get(task_events))
@@ -83,6 +97,15 @@ pub async fn serve(
     shutdown: impl Future<Output = ()> + Send + 'static,
 ) -> io::Result<()> {
     let listener = TcpListener::bind(bind).await?;
+    serve_listener(listener, state, shutdown).await
+}
+
+/// Like [`serve`], on a listener that is already bound.
+pub(crate) async fn serve_listener(
+    listener: TcpListener,
+    state: AppState,
+    shutdown: impl Future<Output = ()> + Send + 'static,
+) -> io::Result<()> {
     let addr = listener.local_addr()?;
     if !addr.ip().is_loopback() {
         tracing::warn!(%addr, "listening on a non-loopback address; protect the access token");
@@ -153,6 +176,10 @@ struct Info {
     effort: &'static str,
     default_workdir: String,
     api_key: bool,
+    /// `"env"` or `"store"`; the environment variable wins over the store.
+    key_source: Option<&'static str>,
+    /// Whether this PC can save a key from the UI.
+    can_save_key: bool,
     per_task_usd: f64,
     daily_usd: f64,
     max_running_tasks: usize,
@@ -177,6 +204,11 @@ async fn info(State(state): State<AppState>) -> Json<Info> {
         effort: settings.effort.as_str(),
         default_workdir: tasks.default_workdir().display().to_string(),
         api_key: tasks.client_available(),
+        key_source: state.keys.active_source().map(|source| match source {
+            KeySource::Environment => "env",
+            KeySource::CredentialManager => "store",
+        }),
+        can_save_key: state.keys.supported(),
         per_task_usd: settings.per_task_usd,
         daily_usd: settings.daily_usd,
         max_running_tasks: tasks.max_running(),
@@ -198,6 +230,52 @@ async fn info(State(state): State<AppState>) -> Json<Info> {
             })
             .unwrap_or_default(),
     })
+}
+
+#[derive(Deserialize)]
+struct KeyBody {
+    key: String,
+}
+
+const KEY_UNSUPPORTED: &str = "이 PC에서는 앱에서 키를 저장할 수 없습니다. ANTHROPIC_API_KEY 환경 변수를 설정한 뒤 다시 시작하세요.";
+
+// The key is never logged or echoed, here or in errors.
+async fn save_key(State(state): State<AppState>, Json(body): Json<KeyBody>) -> Response {
+    if !state.keys.supported() {
+        return error(StatusCode::NOT_IMPLEMENTED, KEY_UNSUPPORTED);
+    }
+    let key = match kairos_core::secrets::validate_key(&body.key) {
+        Ok(key) => key,
+        Err(_) if body.key.trim().is_empty() => {
+            return error(StatusCode::BAD_REQUEST, "키를 입력하세요.");
+        }
+        Err(_) => {
+            return error(
+                StatusCode::BAD_REQUEST,
+                "키에 공백이 들어 있습니다. 키만 그대로 붙여 넣으세요.",
+            );
+        }
+    };
+    match state.keys.save(key) {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(failure) => {
+            tracing::warn!(error = %failure, "cannot save the API key");
+            error(StatusCode::INTERNAL_SERVER_ERROR, "키를 저장하지 못했습니다. 로그를 확인하세요.")
+        }
+    }
+}
+
+async fn delete_key(State(state): State<AppState>) -> Response {
+    if !state.keys.supported() {
+        return error(StatusCode::NOT_IMPLEMENTED, KEY_UNSUPPORTED);
+    }
+    match state.keys.delete() {
+        Ok(_) => StatusCode::NO_CONTENT.into_response(),
+        Err(failure) => {
+            tracing::warn!(error = %failure, "cannot delete the API key");
+            error(StatusCode::INTERNAL_SERVER_ERROR, "키를 삭제하지 못했습니다. 로그를 확인하세요.")
+        }
+    }
 }
 
 async fn list_tasks(State(state): State<AppState>) -> Json<Vec<TaskSummary>> {

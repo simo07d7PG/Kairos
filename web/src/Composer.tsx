@@ -65,7 +65,7 @@ export function Composer({ info, onStarted }: Props) {
       {info?.desktop && <p className="hint">화면 조작이 켜져 있습니다. 언제든 Ctrl+Alt+Esc로 멈출 수 있습니다.</p>}
       {info && !info.api_key && (
         <p className="banner warn" role="alert">
-          API 키가 없습니다. 터미널에서 <code>kairos auth set</code>을 실행한 뒤 다시 시도하세요.
+          API 키가 없습니다. 위의 설정에서 키를 저장하거나 <code>ANTHROPIC_API_KEY</code>를 설정한 뒤 다시 시도하세요.
         </p>
       )}
       <label className="field">

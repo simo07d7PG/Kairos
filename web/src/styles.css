@@ -438,6 +438,95 @@ input:focus {
   color: var(--bad);
 }
 
+/* Key form and settings */
+.key-form {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.key-gate a {
+  color: var(--accent);
+}
+
+.button-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.banner.good {
+  background: var(--good-soft);
+  color: var(--good);
+}
+
+.small {
+  padding: 3px 12px;
+  font-size: 13px;
+}
+
+.overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 20;
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  padding: 8vh 16px 16px;
+  overflow-y: auto;
+  background: rgb(8 16 15 / 45%);
+}
+
+.panel {
+  width: 100%;
+  max-width: 560px;
+  padding: 20px 24px 24px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+  box-shadow: var(--shadow);
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+
+.panel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.panel h2 {
+  margin: 0;
+  font: 600 20px/1.3 var(--font-display);
+}
+
+.panel h3 {
+  margin: 0 0 6px;
+  font-size: 14px;
+}
+
+.panel section .hint {
+  margin: 0 0 10px;
+}
+
+.facts {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 4px 16px;
+  margin: 0 0 10px;
+  font-size: 14px;
+}
+
+.facts dt {
+  color: var(--muted);
+}
+
+.facts dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
 /* Task view */
 .task-view {
   display: flex;

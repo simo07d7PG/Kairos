@@ -18,9 +18,26 @@
 | `crates/kairos-sandbox` | Microsoft Execution Containers(MXC) 격리 실행 (M3.5 검증 중) |
 | `crates/kairos-server` | 웹 UI와 HTTP API 서버 (업무 실행·승인·실시간 이벤트) |
 | `crates/kairos-cli` | `kairos` 명령 |
+| `crates/kairos-app` | 데스크톱 앱 (Tauri 2 창 + 서버 내장) |
 | `web/` | 웹 UI (TypeScript, React, Vite). 빌드 결과가 서버 실행 파일에 내장된다 |
 
 ## 빌드와 실행
+
+### 데스크톱 앱 (가장 쉬운 방법)
+
+터미널 없이 창 하나로 쓰는 앱이다.
+
+1. GitHub의 최신 CI 실행(Actions)에서 `kairos-windows` 아티팩트를 내려받아 압축을 푼다.
+   (직접 빌드하려면 웹 UI를 빌드한 뒤 `cargo build --release -p kairos-app`; 결과는 `target/release/kairos-app.exe`.)
+2. `Kairos.exe`를 더블클릭한다. 창이 열리고 Kairos 화면이 나온다.
+3. 처음에는 창에 API 키 입력란이 나온다. 키를 붙여 넣고 저장하면 바로 업무를 맡길 수 있다.
+   키는 Windows 자격 증명 관리자에만 저장되고, 나중에 위쪽의 `설정`에서 바꾸거나 지울 수 있다.
+
+앱은 빈 포트를 골라 PC 안에서만 서버를 열기 때문에 `kairos serve`와 동시에 켜도 부딪히지 않는다.
+창을 닫으면 진행 중인 업무가 멈추고 앱이 종료된다. 같은 아티팩트의 `kairos-cli.exe`는 아래의 `kairos` 명령과 같다.
+Windows 11에는 WebView2가 들어 있다. 앱은 한 번에 하나만 실행된다.
+
+### 명령줄
 
 Rust stable(1.90 이상)과 Node.js 22 이상이 필요하다. 웹 UI를 먼저 빌드해야 서버에 내장된다
 (빌드하지 않으면 서버는 안내 페이지만 보여 준다).
@@ -28,7 +45,7 @@ Rust stable(1.90 이상)과 Node.js 22 이상이 필요하다. 웹 UI를 먼저 
 ```sh
 cd web && npm ci && npm run build && cd ..   # 웹 UI 빌드 (web/dist)
 cargo build --release                    # target/release/kairos(.exe)
-kairos auth set                          # API 키 저장 (Windows 자격 증명 관리자)
+kairos auth set                          # API 키 저장 (Windows 자격 증명 관리자; 웹 화면·앱의 `설정`에서도 가능)
 kairos doctor                            # 실행 환경 점검
 kairos run "이 폴더의 CSV를 월별로 합쳐서 summary.xlsx로 만들어줘"
 ```
@@ -202,7 +219,7 @@ windows_registry = true    # Windows 에이전트 레지스트리의 연결 도�
 windows_registry_approval = "read_only"
 ```
 
-API 키는 설정 파일에 넣지 않는다. `kairos auth set`으로 Windows 자격 증명 관리자에 저장하거나,
+API 키는 설정 파일에 넣지 않는다. 앱·웹 화면의 `설정`이나 `kairos auth set`으로 Windows 자격 증명 관리자에 저장하거나,
 환경 변수 `ANTHROPIC_API_KEY`로 전달한다(환경 변수가 우선).
 
 | 환경 변수 | 용도 |

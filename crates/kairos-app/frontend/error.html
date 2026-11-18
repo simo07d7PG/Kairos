@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="ko">
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Kairos</title>
+<style>
+  :root { color-scheme: light dark; --bg: #f4f6f5; --fg: #17211f; --muted: #5b6966; --bad: #b3261e; }
+  @media (prefers-color-scheme: dark) { :root { --bg: #0f1514; --fg: #e5ecea; --muted: #93a39f; --bad: #f08a82; } }
+  body { margin: 0; background: var(--bg); color: var(--fg); font: 15px/1.6 "Segoe UI", "Malgun Gothic", system-ui, sans-serif; }
+  main { max-width: 640px; margin: 12vh auto 0; padding: 0 16px; }
+  h1 { color: var(--bad); }
+  pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 13px/1.5 Consolas, monospace; }
+  p { color: var(--muted); }
+</style>
+<body>
+  <main>
+    <h1>Kairos를 시작하지 못했습니다</h1>
+    <pre id="message"></pre>
+    <p>문제를 해결한 뒤 Kairos를 다시 실행하세요.</p>
+  </main>
+  <script>
+    document.getElementById("message").textContent = window.__KAIROS_ERROR__ || "알 수 없는 오류";
+  </script>
+</body>
+</html>

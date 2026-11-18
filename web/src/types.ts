@@ -69,6 +69,10 @@ export interface Info {
   effort: string;
   default_workdir: string;
   api_key: boolean;
+  /** Where the active key comes from. The environment variable wins over the stored key. */
+  key_source: "env" | "store" | null;
+  /** Whether this PC can store a key from the UI. */
+  can_save_key: boolean;
   per_task_usd: number;
   daily_usd: number;
   max_running_tasks: number;
