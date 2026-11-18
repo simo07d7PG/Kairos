@@ -36,7 +36,7 @@ impl Fixture {
     /// A fresh server over the same data directory, as after a restart.
     fn restart(&self) -> (Router, AppState) {
         let state =
-            AppState::new(manager(self.temp.path(), self.factory.clone()), TOKEN.to_owned());
+            AppState::new(manager(self.temp.path(), self.factory.clone(), 3), TOKEN.to_owned());
         (router(state.clone()), state)
     }
 
@@ -45,10 +45,17 @@ impl Fixture {
     }
 }
 
-fn manager(root: &std::path::Path, factory: ClientFactory) -> TaskManager {
+fn manager(root: &std::path::Path, factory: ClientFactory, max_running: usize) -> TaskManager {
     let dirs = DataDirs::new(root.join("data"));
     dirs.ensure().expect("dirs");
-    TaskManager::new(settings(), Toolbox::default(), dirs, root.join("default"), factory)
+    TaskManager::new(
+        settings(),
+        Toolbox::default(),
+        dirs,
+        root.join("default"),
+        factory,
+        max_running,
+    )
 }
 
 fn settings() -> Settings {
@@ -69,14 +76,20 @@ fn settings() -> Settings {
         mcp_default_approval: McpApproval::ReadOnly,
         mcp_timeout: Duration::from_secs(60),
         compact_at_tokens: 150_000,
+        max_images: 20,
+        memory_approval: kairos_core::config::MemoryApproval::Guarded,
     }
 }
 
 fn fixture_with(factory: ClientFactory) -> Fixture {
+    fixture_limited(factory, 3)
+}
+
+fn fixture_limited(factory: ClientFactory, max_running: usize) -> Fixture {
     let temp = tempfile::tempdir().expect("temp dir");
     let workdir = temp.path().join("work");
     fs::create_dir_all(&workdir).expect("workdir");
-    let state = AppState::new(manager(temp.path(), factory.clone()), TOKEN.to_owned());
+    let state = AppState::new(manager(temp.path(), factory.clone(), max_running), TOKEN.to_owned());
     Fixture { temp, workdir, app: router(state.clone()), state, factory }
 }
 
@@ -201,6 +214,7 @@ async fn info_reports_settings_and_missing_key() {
     assert_eq!(info["api_key"], false);
     assert_eq!(info["desktop"], false);
     assert_eq!(info["mcp"], json!([]));
+    assert_eq!(info["max_running_tasks"], 3);
 
     let (status, body) =
         api(&fixture.app, "POST", "/api/tasks", Some(json!({"prompt": "hi"}))).await;
@@ -469,4 +483,124 @@ async fn tasks_running_when_the_server_died_come_back_interrupted() {
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
     let (_, after) = api(&app, "GET", "/api/tasks/20261118-090000-0001", None).await;
     assert_eq!(after["task"]["status"], "interrupted");
+}
+
+fn ask_user_reply() -> MockReply {
+    MockReply::Stream(message_stream(
+        vec![
+            json!({"type": "tool_use", "id": "toolu_q", "name": "ask_user", "input": {"question": "Which year?"}}),
+        ],
+        "tool_use",
+    ))
+}
+
+#[tokio::test]
+async fn too_many_active_tasks_are_refused() {
+    let server = MockServer::start(vec![ask_user_reply(), ask_user_reply()]).await;
+    let base_url = server.base_url.clone();
+    let fixture = fixture_limited(
+        Arc::new(move || {
+            let options = ClientOptions {
+                base_url: base_url.clone(),
+                max_retries: 0,
+                initial_backoff: Duration::ZERO,
+            };
+            Client::new("test-key", options).map_err(|e| e.to_string())
+        }),
+        1,
+    );
+    let first = start(&fixture, "first").await;
+    wait_for(&fixture.app, &first, status_is("waiting_answer")).await;
+
+    // A task waiting for an answer still counts as active.
+    let body = json!({"prompt": "second", "workdir": fixture.workdir.display().to_string()});
+    let (status, error) = api(&fixture.app, "POST", "/api/tasks", Some(body)).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{error}");
+    assert!(error["error"].as_str().expect("message").contains("동시에"));
+    let (_, list) = api(&fixture.app, "GET", "/api/tasks", None).await;
+    assert_eq!(list.as_array().expect("list").len(), 1);
+
+    api(&fixture.app, "POST", &format!("/api/tasks/{first}/stop"), None).await;
+    let second = start(&fixture, "second").await;
+    wait_for(&fixture.app, &second, status_is("waiting_answer")).await;
+
+    let (status, _) = api(&fixture.app, "POST", &format!("/api/tasks/{first}/resume"), None).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let (_, after) = api(&fixture.app, "GET", &format!("/api/tasks/{first}"), None).await;
+    assert_eq!(after["task"]["status"], "stopped");
+}
+
+fn write_task(fixture: &Fixture, id: &str, status: &str) {
+    let dir = fixture.task_dir(id);
+    fs::create_dir_all(&dir).expect("task dir");
+    let snapshot = json!({
+        "task": {
+            "id": id,
+            "prompt": "tidy up",
+            "workdir": fixture.workdir.display().to_string(),
+            "status": status,
+            "created_at": "2026-11-18T09:00:00+09:00",
+            "turns": 1,
+            "cost_usd": 0.1,
+            "ask_every_command": false,
+        },
+        "events": [],
+    });
+    fs::write(dir.join("task.json"), snapshot.to_string()).expect("write");
+}
+
+#[tokio::test]
+async fn resume_is_refused_while_another_run_holds_the_task() {
+    let fixture = fixture_with(Arc::new(|| {
+        Client::new("test-key", ClientOptions::default()).map_err(|e| e.to_string())
+    }));
+    let id = "20261118-090000-0001";
+    write_task(&fixture, id, "stopped");
+    let (app, _state) = fixture.restart();
+
+    let lock = kairos_core::task_lock::TaskLock::try_acquire(&fixture.task_dir(id))
+        .expect("io")
+        .expect("free");
+    let (status, body) = api(&app, "POST", &format!("/api/tasks/{id}/resume"), None).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    let (_, after) = api(&app, "GET", &format!("/api/tasks/{id}"), None).await;
+    assert_eq!(after["task"]["status"], "stopped", "must not be left running");
+
+    // Held by someone else, it cannot be deleted either.
+    assert_eq!(
+        api(&app, "DELETE", &format!("/api/tasks/{id}"), None).await.0,
+        StatusCode::CONFLICT
+    );
+    drop(lock);
+}
+
+#[tokio::test]
+async fn finished_tasks_can_be_deleted() {
+    let server = MockServer::start(vec![ask_user_reply()]).await;
+    let fixture = fixture(&server);
+    let running = start(&fixture, "wait for me").await;
+    wait_for(&fixture.app, &running, status_is("waiting_answer")).await;
+
+    let path = format!("/api/tasks/{running}");
+    let (status, body) = api(&fixture.app, "DELETE", &path, None).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert!(fixture.task_dir(&running).exists());
+
+    api(&fixture.app, "POST", &format!("{path}/stop"), None).await;
+    wait_for(&fixture.app, &running, status_is("stopped")).await;
+    let (status, _) = api(&fixture.app, "DELETE", &path, None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert!(!fixture.task_dir(&running).exists());
+    let (_, list) = api(&fixture.app, "GET", "/api/tasks", None).await;
+    assert_eq!(list, json!([]));
+    assert_eq!(api(&fixture.app, "GET", &path, None).await.0, StatusCode::NOT_FOUND);
+    assert_eq!(api(&fixture.app, "DELETE", &path, None).await.0, StatusCode::NOT_FOUND);
+
+    // Ids that are not in the list never reach the file system.
+    fs::create_dir_all(fixture.temp.path().join("data").join("keep")).expect("dir");
+    for id in ["keep", "..%2Fkeep", "..", "%2e%2e"] {
+        let (status, _) = api(&fixture.app, "DELETE", &format!("/api/tasks/{id}"), None).await;
+        assert_ne!(status, StatusCode::NO_CONTENT, "{id}");
+    }
+    assert!(fixture.temp.path().join("data").join("keep").exists());
 }

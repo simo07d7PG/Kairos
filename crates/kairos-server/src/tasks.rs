@@ -23,6 +23,7 @@ use kairos_core::{
     DataDirs,
     agent::{self, AgentEvent, ApprovalRequest, Host, Outcome, Resume, Settings, Task, Transcript},
     config::ShellApproval,
+    task_lock::TaskLock,
     toolbox::Toolbox,
 };
 use kairos_llm::Client;
@@ -167,6 +168,11 @@ struct TaskState {
     log: Vec<TaskEvent>,
     pending: Option<Pending>,
     abort: Option<tokio::task::AbortHandle>,
+    /// Held while the task runs; released as soon as it ends or is aborted.
+    run_lock: Option<TaskLock>,
+    /// Counts runs and stops, so a run that was stopped cannot report late
+    /// into a later run of the same task.
+    run: u64,
 }
 
 struct TaskEntry {
@@ -188,6 +194,8 @@ impl TaskEntry {
                 log: snapshot.events,
                 pending: None,
                 abort: None,
+                run_lock: None,
+                run: 0,
             }),
             events,
             next_request: AtomicU64::new(0),
@@ -328,6 +336,7 @@ pub struct TaskManager {
     dirs: DataDirs,
     default_workdir: PathBuf,
     client: ClientFactory,
+    max_running: usize,
     tasks: Mutex<Vec<Arc<TaskEntry>>>,
 }
 
@@ -338,6 +347,7 @@ impl TaskManager {
         dirs: DataDirs,
         default_workdir: PathBuf,
         client: ClientFactory,
+        max_running: usize,
     ) -> Self {
         let tasks = load_saved(&dirs.workspaces);
         Self {
@@ -346,6 +356,7 @@ impl TaskManager {
             dirs,
             default_workdir,
             client,
+            max_running,
             tasks: Mutex::new(tasks),
         }
     }
@@ -356,6 +367,10 @@ impl TaskManager {
 
     pub fn settings(&self) -> &Settings {
         &self.settings
+    }
+
+    pub fn max_running(&self) -> usize {
+        self.max_running
     }
 
     pub fn default_workdir(&self) -> &PathBuf {
@@ -432,6 +447,7 @@ impl TaskManager {
 
         let now = chrono::Local::now();
         let mut tasks = self.tasks();
+        self.check_capacity(&tasks)?;
         let mut number = tasks.len() + 1;
         let id = loop {
             let id = format!("{}-{number:04}", now.format("%Y%m%d-%H%M%S"));
@@ -456,7 +472,9 @@ impl TaskManager {
         fs::create_dir_all(&dir).map_err(|error| {
             TaskError::Unavailable(format!("{} 폴더를 만들 수 없습니다: {error}", dir.display()))
         })?;
+        let lock = acquire_lock(&dir)?;
         let entry = TaskEntry::new(TaskSnapshot { task: summary.clone(), events: Vec::new() }, dir);
+        entry.lock().run_lock = Some(lock);
         entry.save();
         tasks.push(entry.clone());
         drop(tasks);
@@ -491,16 +509,35 @@ impl TaskManager {
         };
         let client = (self.client)().map_err(TaskError::Unavailable)?;
         {
+            // Held so the capacity check and the status change are one step.
+            let tasks = self.tasks();
+            if !tasks.iter().any(|known| Arc::ptr_eq(known, &entry)) {
+                return Err(TaskError::NotFound);
+            }
+            self.check_capacity(&tasks)?;
             let mut state = entry.lock();
             if !state.summary.status.is_resumable() {
                 return Err(TaskError::Conflict("이미 다시 시작한 업무입니다.".to_owned()));
             }
+            state.run_lock = Some(acquire_lock(&entry.dir)?);
             state.summary.status = Status::Running;
         }
         entry.push(TaskEvent::Resumed);
         self.spawn(&entry, client, summary.ask_every_command, summary.prompt, workdir, resume);
         tracing::info!(%id, "task resumed");
         Ok(entry.lock().summary.clone())
+    }
+
+    /// Refuses a new run while the most allowed tasks are active.
+    fn check_capacity(&self, tasks: &[Arc<TaskEntry>]) -> Result<(), TaskError> {
+        let active = tasks.iter().filter(|entry| entry.lock().summary.status.is_active()).count();
+        if active >= self.max_running {
+            return Err(TaskError::Conflict(format!(
+                "동시에 실행할 수 있는 업무는 {}개까지입니다. 진행 중인 업무가 끝나거나 중단된 뒤 다시 시도하세요.",
+                self.max_running
+            )));
+        }
+        Ok(())
     }
 
     fn spawn(
@@ -519,11 +556,23 @@ impl TaskManager {
         let dirs = self.dirs.clone();
         let toolbox = self.toolbox.clone();
         let task_entry = entry.clone();
-        let id = entry.lock().summary.id.clone();
+        let (id, run) = {
+            let mut state = entry.lock();
+            state.run += 1;
+            (state.summary.id.clone(), state.run)
+        };
         let handle = tokio::spawn(async move {
             let host = WebHost { entry: task_entry.clone() };
             let task = Task { id: Some(&id), resume, ..Task::new(&prompt, &workdir) };
             let result = agent::run(&client, &settings, &toolbox, &host, &dirs, task).await;
+            {
+                let mut state = task_entry.lock();
+                if state.run != run {
+                    return; // Stopped meanwhile; a later run may own the task now.
+                }
+                // Release before reporting, so a resume right after the report is not refused.
+                state.run_lock = None;
+            }
             task_entry.push(finished_event(result));
         });
         entry.lock().abort = Some(handle.abort_handle());
@@ -587,6 +636,8 @@ impl TaskManager {
             if let Some(abort) = state.abort.take() {
                 abort.abort();
             }
+            state.run += 1;
+            state.run_lock = None;
         }
         entry.push(TaskEvent::Finished {
             status,
@@ -594,6 +645,42 @@ impl TaskManager {
             answer: None,
             transcript: transcript_path(&entry.dir),
         });
+        Ok(())
+    }
+
+    /// Removes a task that is not running: its directory and its list entry.
+    pub fn delete(&self, id: &str) -> Result<(), TaskError> {
+        // Only entries already in the list are removed, so a path never comes from `id`.
+        let mut tasks = self.tasks();
+        let position = tasks
+            .iter()
+            .position(|entry| entry.lock().summary.id == id)
+            .ok_or(TaskError::NotFound)?;
+        let entry = tasks[position].clone();
+        if entry.lock().summary.status.is_active() {
+            return Err(TaskError::Conflict(
+                "진행 중인 업무는 삭제할 수 없습니다. 먼저 중단하세요.".to_owned(),
+            ));
+        }
+        if entry.dir.parent() != Some(self.dirs.workspaces.as_path()) {
+            return Err(TaskError::Unavailable("업무 폴더 위치가 올바르지 않습니다.".to_owned()));
+        }
+        if TaskLock::is_held(&entry.dir) {
+            return Err(TaskError::Conflict(
+                "다른 곳에서 이 업무를 실행하고 있어 삭제할 수 없습니다.".to_owned(),
+            ));
+        }
+        match fs::remove_dir_all(&entry.dir) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => {
+                return Err(TaskError::Unavailable(format!(
+                    "업무 폴더를 삭제할 수 없습니다: {error}"
+                )));
+            }
+        }
+        tasks.remove(position);
+        tracing::info!(%id, "task deleted");
         Ok(())
     }
 
@@ -611,6 +698,16 @@ impl TaskManager {
         for id in ids {
             let _ = self.halt(&id, Status::Interrupted, SHUTDOWN_MESSAGE);
         }
+    }
+}
+
+fn acquire_lock(dir: &Path) -> Result<TaskLock, TaskError> {
+    match TaskLock::try_acquire(dir) {
+        Ok(Some(lock)) => Ok(lock),
+        Ok(None) => Err(TaskError::Conflict(
+            "이 업무는 다른 곳(예: 터미널의 kairos resume)에서 이미 실행 중입니다.".to_owned(),
+        )),
+        Err(error) => Err(TaskError::Unavailable(format!("업무 폴더를 잠글 수 없습니다: {error}"))),
     }
 }
 

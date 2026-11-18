@@ -1,6 +1,7 @@
 //! `kairos` command-line entry point.
 
 mod auth;
+mod delete;
 mod doctor;
 mod history;
 mod lab;
@@ -51,6 +52,8 @@ enum Command {
     },
     /// Continue a task that stopped before finishing.
     Resume(run::ResumeArgs),
+    /// Delete task records (transcripts and backups).
+    Delete(delete::DeleteArgs),
     /// Manage the Claude API key.
     Auth {
         #[command(subcommand)]
@@ -148,6 +151,11 @@ fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             let _guard =
                 logging::init(LogOptions { filter, log_dir: Some(dirs.logs), ..log_options })?;
             run::resume(args, loaded.config)
+        }
+        Command::Delete(args) => {
+            let _guard = logging::init(log_options)?;
+            let loaded = config::load(config_path.as_deref())?;
+            delete::run(args, &loaded.config.data_dirs().workspaces)
         }
         Command::Lab { command } => {
             let _guard = logging::init(log_options)?;

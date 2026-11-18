@@ -4,14 +4,14 @@ use std::{path::Path, sync::Arc, time::Duration};
 
 use base64::Engine;
 use kairos_desktop::{Action, Desktop, DesktopError};
-use kairos_llm::{Block, ToolUse};
+use kairos_llm::{Block, Message, Role, ToolUse};
 use kairos_tools::{editor, mcp, memory, shell};
 use serde_json::{Value, json};
 use tokio::sync::OwnedMutexGuard;
 
 use super::{AgentEvent, ApprovalRequest, Host, Settings};
 use crate::{
-    config::{DesktopApproval, McpApproval, ShellApproval},
+    config::{DesktopApproval, McpApproval, MemoryApproval, ShellApproval},
     policy,
     toolbox::Toolbox,
 };
@@ -23,6 +23,8 @@ pub(super) const COMPUTER_TOOLSET: &str = "computer";
 
 const MAX_SHELL_TIMEOUT_SECS: u64 = 3600;
 const PREVIEW_CHARS: usize = 400;
+/// Longest piece of text shown when asking to approve a memory write.
+const MEMORY_PREVIEW_CHARS: usize = 600;
 const UI_DEFAULT_LIMIT: usize = 150;
 const UI_MAX_LIMIT: usize = 400;
 /// How long to wait for the user to stop typing before giving up.
@@ -152,6 +154,36 @@ pub(super) struct TaskState {
     desktop_approved: Option<bool>,
     /// Held while this task uses the screen.
     desktop_guard: Option<OwnedMutexGuard<()>>,
+    /// The task has read content from outside (web, MCP, the screen) that
+    /// could carry planted instructions.
+    outside_content: bool,
+}
+
+impl TaskState {
+    pub(super) fn saw_outside_content(&mut self) {
+        self.outside_content = true;
+    }
+}
+
+/// Server tool results that bring outside content into the conversation.
+pub(super) fn is_outside_result(kind: &str) -> bool {
+    matches!(kind, "web_search_tool_result" | "web_fetch_tool_result")
+}
+
+/// Whether a stored conversation already took in outside content. Counts
+/// calls rather than results, so it errs on the side of asking.
+pub(super) fn has_outside_content(messages: &[Message]) -> bool {
+    messages.iter().filter(|m| m.role == Role::Assistant).flat_map(|m| &m.content).any(|block| {
+        if is_outside_result(block.kind()) {
+            return true;
+        }
+        block.as_tool_use().is_some_and(|tool| {
+            tool.name.starts_with(mcp::TOOL_PREFIX)
+                || tool.name == UI_TOOL
+                || (tool.toolset == Some(COMPUTER_TOOLSET)
+                    && matches!(tool.name, "screenshot" | "zoom"))
+        })
+    })
 }
 
 pub(super) struct Context<'a, H> {
@@ -160,6 +192,8 @@ pub(super) struct Context<'a, H> {
     pub host: &'a H,
     pub editor: &'a editor::Editor,
     pub workdir: &'a Path,
+    /// Name of the task directory, recorded with memory writes.
+    pub task_id: &'a str,
     /// Emergency stop presses counted before the task started.
     pub stop_baseline: u64,
 }
@@ -246,13 +280,13 @@ pub(super) async fn execute<H: Host>(
     let step = if tool.toolset == Some(COMPUTER_TOOLSET) {
         run_computer(ctx, state, tool.name, tool.input).await
     } else if tool.name.starts_with(mcp::TOOL_PREFIX) {
-        run_mcp(ctx, tool.name, tool.input).await
+        run_mcp(ctx, state, tool.name, tool.input).await
     } else {
         match tool.name {
             SHELL_TOOL => run_shell(ctx, tool.input).await.into(),
             editor::TOOL_NAME => run_editor(ctx, tool.input).await.into(),
             ASK_TOOL => ask_user(ctx, tool.input).await.into(),
-            memory::TOOL_NAME => run_memory(ctx, tool.input),
+            memory::TOOL_NAME => run_memory(ctx, state, tool.input).await,
             UI_TOOL => run_ui_elements(ctx, state, tool.input).await,
             other => text(format!("Unknown tool `{other}`."), true),
         }
@@ -343,11 +377,40 @@ async fn ask_user<H: Host>(ctx: &Context<'_, H>, input: &Value) -> Result<String
     }
 }
 
-fn run_memory<H: Host>(ctx: &Context<'_, H>, input: &Value) -> Step {
+async fn run_memory<H: Host>(ctx: &Context<'_, H>, state: &TaskState, input: &Value) -> Step {
     let Some(root) = &ctx.toolbox.memory else {
         return text("Memory is turned off.", true);
     };
-    match memory::Memory::new(root.clone()).execute(input) {
+    // Notes are read by every later task, so a planted instruction would
+    // persist. Malformed writes have no preview and fail below anyway.
+    if let Some(preview) = memory::write_preview(input, MEMORY_PREVIEW_CHARS) {
+        let reason = match ctx.settings.memory_approval {
+            MemoryApproval::Auto => None,
+            MemoryApproval::Ask => Some("every memory write needs approval"),
+            MemoryApproval::Guarded if state.outside_content => {
+                Some("memory write after reading web pages, connected tools or the screen")
+            }
+            MemoryApproval::Guarded => None,
+        };
+        if let Some(reason) = reason {
+            let request = ApprovalRequest {
+                action: format!("Memory: {preview}"),
+                reasons: vec![reason.to_owned()],
+            };
+            if !ctx.host.approve(&request).await {
+                return text(declined(), true);
+            }
+        }
+    }
+    let mut store = memory::Memory::new(root.clone());
+    if let Some(dir) = memory::history_dir(root) {
+        store = store.with_history(memory::History {
+            dir,
+            time: chrono::Local::now().to_rfc3339(),
+            task: Some(ctx.task_id.to_owned()),
+        });
+    }
+    match store.execute(input) {
         Ok(memory::Output::Text(output)) => text(output, false),
         Ok(memory::Output::Blocks(blocks)) => {
             Step::Done { content: Value::Array(blocks), is_error: false }
@@ -356,7 +419,12 @@ fn run_memory<H: Host>(ctx: &Context<'_, H>, input: &Value) -> Step {
     }
 }
 
-async fn run_mcp<H: Host>(ctx: &Context<'_, H>, name: &str, input: &Value) -> Step {
+async fn run_mcp<H: Host>(
+    ctx: &Context<'_, H>,
+    state: &mut TaskState,
+    name: &str,
+    input: &Value,
+) -> Step {
     let Some(hub) = &ctx.toolbox.mcp else {
         return text("No MCP servers are connected.", true);
     };
@@ -386,6 +454,7 @@ async fn run_mcp<H: Host>(ctx: &Context<'_, H>, name: &str, input: &Value) -> St
     }
     match hub.call(name, input, ctx.settings.mcp_timeout).await {
         Ok(output) => {
+            state.saw_outside_content();
             Step::Done { content: Value::Array(output.content), is_error: output.is_error }
         }
         Err(error) => text(error, true),
@@ -547,6 +616,7 @@ async fn run_computer<H: Host>(
             };
             match shot {
                 Ok(shot) => {
+                    state.saw_outside_content();
                     let data = base64::engine::general_purpose::STANDARD.encode(&shot.png);
                     Step::Done { content: json!([Block::png_image(data)]), is_error: false }
                 }
@@ -588,5 +658,9 @@ async fn run_ui_elements<H: Host>(
         .get("limit")
         .and_then(Value::as_u64)
         .map_or(UI_DEFAULT_LIMIT, |n| (n as usize).clamp(1, UI_MAX_LIMIT));
-    blocking(&desktop, move |d| d.ui_elements(limit)).await.into()
+    let elements = blocking(&desktop, move |d| d.ui_elements(limit)).await;
+    if elements.is_ok() {
+        state.saw_outside_content();
+    }
+    elements.into()
 }

@@ -71,6 +71,7 @@ export interface Info {
   api_key: boolean;
   per_task_usd: number;
   daily_usd: number;
+  max_running_tasks: number;
   desktop: boolean;
   web: boolean;
   mcp: { name: string; tools: number | null; error: string | null }[];

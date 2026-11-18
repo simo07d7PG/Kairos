@@ -55,8 +55,14 @@ pub fn run(
         if toolbox.desktop.is_some() {
             println!("Screen control is on. Press Ctrl+Alt+Esc to stop it at any time.");
         }
-        let tasks =
-            TaskManager::new(Settings::from_config(&config), toolbox, dirs, config.default_workdir(), client);
+        let tasks = TaskManager::new(
+            Settings::from_config(&config),
+            toolbox,
+            dirs,
+            config.default_workdir(),
+            client,
+            config.server.max_running_tasks,
+        );
         let state = AppState::new(tasks, token.clone());
         println!("Kairos is running. Open this link in your browser (it includes your access token):\n\n  {url}\n");
         println!("Press Ctrl+C to stop. Running tasks are stopped too.");

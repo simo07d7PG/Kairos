@@ -11,6 +11,7 @@ use kairos_core::{
     agent::{self, BudgetScope, Outcome, Resume, Settings, Task, Transcript},
     config::{Effort, ShellApproval},
     secrets,
+    task_lock::TaskLock,
     toolbox::Toolbox,
 };
 use kairos_llm::{Client, ClientOptions};
@@ -174,6 +175,16 @@ fn execute(
 
     let dirs = config.data_dirs();
     dirs.ensure()?;
+    // Held until the run ends, so the server or another terminal cannot run the same task.
+    let task_dir = dirs.workspaces.join(&job.id);
+    let _lock = TaskLock::try_acquire(&task_dir)
+        .with_context(|| format!("cannot lock {}", task_dir.display()))?
+        .with_context(|| {
+            format!(
+                "task {} is already running in another process (the server or a terminal)",
+                job.id
+            )
+        })?;
     if approve_all {
         terminal::warn(
             "--approve-all is on: deletions, sending and system changes will run without asking",

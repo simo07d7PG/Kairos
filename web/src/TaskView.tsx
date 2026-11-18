@@ -9,9 +9,10 @@ interface Props {
   taskId: string;
   onAuthError: () => void;
   onSummary: (summary: TaskSummary) => void;
+  onDeleted: () => void;
 }
 
-export function TaskView({ taskId, onAuthError, onSummary }: Props) {
+export function TaskView({ taskId, onAuthError, onSummary, onDeleted }: Props) {
   const [summary, setSummary] = useState<TaskSummary | null>(null);
   const [timeline, setTimeline] = useState<Timeline>(emptyTimeline);
   const [error, setError] = useState<string | null>(null);
@@ -83,6 +84,18 @@ export function TaskView({ taskId, onAuthError, onSummary }: Props) {
     }
   }
 
+  async function remove() {
+    if (!window.confirm("이 업무와 기록(대화 내용, 백업 파일)을 삭제할까요? 되돌릴 수 없습니다.")) return;
+    setError(null);
+    try {
+      await api.remove(taskId);
+      onDeleted();
+    } catch (err) {
+      if (err instanceof AuthError) onAuthError();
+      else setError(err instanceof Error ? err.message : String(err));
+    }
+  }
+
   if (!summary) {
     return (
       <div className="task-view loading" aria-busy="true">
@@ -109,6 +122,11 @@ export function TaskView({ taskId, onAuthError, onSummary }: Props) {
           {RESUMABLE.has(summary.status) && (
             <button type="button" className="secondary compact" onClick={() => void run(() => api.resume(taskId))}>
               이어서 진행
+            </button>
+          )}
+          {!active && (
+            <button type="button" className="danger" onClick={() => void remove()}>
+              삭제
             </button>
           )}
         </div>

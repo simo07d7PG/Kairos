@@ -472,9 +472,9 @@ input:focus {
   font-variant-numeric: tabular-nums;
 }
 
-.task-heading .danger,
-.task-heading .compact {
-  margin-left: auto;
+/* Pushes the action buttons to the right edge. */
+.task-heading .meta {
+  margin-right: auto;
 }
 
 .secondary.compact {

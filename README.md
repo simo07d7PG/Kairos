@@ -49,11 +49,13 @@ kairos serve --open
 - 승인 요청에 허용/거절, 비서의 질문에 답변
 - 진행 중인 업무 중단 (실행 중인 명령도 함께 종료)
 - 중단·끊김·한도 도달로 멈춘 업무를 `이어서 진행`
+- 끝난 업무의 기록 `삭제`
 
 이 서버는 PC에서 명령을 실행할 수 있으므로 모든 API 요청에 토큰이 필요하다. 토큰은
 `<데이터 디렉터리>/server-token`에 저장되며, 파일을 지우고 서버를 다시 시작하면 새로 만들어진다.
 기본으로 이 PC(`127.0.0.1`)에서만 접속할 수 있다. 업무 목록과 진행 기록은 서버를 다시 시작해도 남으며(최근 200건),
 서버가 꺼질 때 진행 중이던 업무는 `끊김`으로 표시되어 이어서 진행할 수 있다.
+동시에 진행할 수 있는 업무는 3건까지다(`server.max_running_tasks`).
 
 ### 업무 맡기기 (`kairos run`)
 
@@ -84,8 +86,14 @@ kairos serve --open
 - `kairos resume <ID>`: 중단·오류·한도 도달로 멈춘 업무를 대화 기록에서 이어서 진행한다. 실행되지 못한 도구 호출은
   "실행 안 됨"으로 정리하고, 상황이 바뀌었을 수 있으니 현재 상태부터 확인하라고 알려 준다.
   반복 횟수와 업무당 예산은 이어서 진행할 때마다 새로 주어지고, 하루 예산은 그대로 적용된다.
+  같은 업무를 웹과 터미널에서 동시에 실행할 수는 없다.
+- `kairos delete <ID>...` / `kairos delete --older-than <일수>`: 업무 기록(대화 기록, 백업)을 지운다. 실행 중인 업무는 건너뛴다.
 - **기억**: 비서는 `<데이터 디렉터리>/memories/`에 사용자 선호(`preferences.md`)와 알아낸 작업 절차(`procedures/`)를
   기록해 다음 업무에 활용한다. 비밀번호·키 같은 비밀은 저장하지 않는다. `tools.memory = false`로 끈다.
+  - 기억은 이후 모든 업무가 읽으므로, 웹 페이지·연결 도구 결과·화면을 본 뒤에 기억을 고치려 하면 먼저 묻는다
+    (`policy.memory`: `guarded` | `ask` | `auto`). 셸 출력과 파일 내용은 이 판단에 포함되지 않는다.
+  - 바뀌거나 지워진 내용의 이전 본과 변경 기록(`log.jsonl`)은 `<데이터 디렉터리>/memory-history/`에 남아 직접 되돌릴 수 있다.
+- **화면 이미지**: 대화에 쌓인 스크린샷이 20장(`tools.max_images`)을 넘으면 오래된 것부터 안내 문구로 바꿔 10장만 남긴다.
 - **긴 업무**: 대화가 길어지면(`llm.compact_at_tokens`, 기본 15만 토큰) 앞부분을 요약해 계속 진행한다.
 
 ### 도구 (M3)
@@ -139,6 +147,7 @@ kairos lab sandbox --session  # 세션 격리까지: 별도 세션에서 화면 
 | `kairos serve [--open]` | 웹 화면과 API 서버 실행 (기본 `127.0.0.1:7878`) |
 | `kairos tasks [-n 개수]` | 최근 업무 목록 |
 | `kairos resume <ID>` | 멈춘 업무 이어서 진행 |
+| `kairos delete <ID>...` | 업무 기록 삭제 (`--older-than <일수>`로 오래된 것 일괄 삭제) |
 
 ## 설정
 
@@ -166,6 +175,7 @@ per_task_usd = 5.0         # 업무 1건 비용 상한
 
 [server]
 bind = "127.0.0.1:7878"
+max_running_tasks = 3      # 동시에 진행할 수 있는 업무 수
 
 [paths]
 # data_dir = "D:\\Kairos"  # 기본값은 위 표의 데이터 디렉터리
@@ -176,6 +186,7 @@ shell_timeout_secs = 120   # 셸 명령 1회 시간 제한
 web = true                 # 웹 검색·웹 페이지 읽기
 desktop = true             # 화면 조작 (Windows)
 memory = true              # 업무 사이에 선호·절차를 기억
+max_images = 20            # 대화에 남겨 둘 이미지 수 (넘으면 절반으로 줄임)
 mcp_timeout_secs = 300     # MCP 도구 호출 1회 시간 제한
 
 [policy]
@@ -183,6 +194,7 @@ mcp_timeout_secs = 300     # MCP 도구 호출 1회 시간 제한
 require_approval = ["delete", "send", "payment", "publish", "system_settings"]
 shell = "auto"             # auto: 위 행동으로 보이는 명령만 확인 | ask: 모든 명령 확인
 desktop = "ask_once"       # ask_once: 업무당 한 번 | ask: 클릭·입력마다 | auto: 묻지 않음
+memory = "guarded"         # guarded: 외부 내용을 본 뒤의 기억 쓰기만 확인 | ask: 항상 | auto: 묻지 않음
 # sensitive_windows = ["Bitwarden", "뱅킹", ...]  # 클릭·입력마다 확인할 창 제목
 
 [mcp]

@@ -31,17 +31,27 @@ impl Ledger {
         read(&self.file()).cost_usd
     }
 
-    /// Adds `cost_usd` to today's total.
+    /// Adds `cost_usd` to today's total. Safe across threads and processes.
     pub fn add(&self, cost_usd: f64) -> io::Result<()> {
         if cost_usd <= 0.0 {
             return Ok(());
         }
+        fs::create_dir_all(&self.dir)?;
+        // The lock file is separate from the data file, which is replaced by rename.
+        let lock = fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(self.dir.join("ledger.lock"))?;
+        lock.lock()?;
         let path = self.file();
         let mut record = read(&path);
         record.cost_usd += cost_usd;
-        fs::create_dir_all(&self.dir)?;
         let text = serde_json::to_string(&record).map_err(io::Error::other)?;
-        fs::write(path, text)
+        let temporary = path.with_extension("json.tmp");
+        fs::write(&temporary, text)?;
+        fs::rename(&temporary, &path)
+        // The lock is released when `lock` is dropped.
     }
 }
 
@@ -75,5 +85,21 @@ mod tests {
         assert_eq!(ledger.today(), 0.0);
         ledger.add(1.0).expect("add");
         assert_eq!(ledger.today(), 1.0);
+    }
+
+    #[test]
+    fn concurrent_adds_are_not_lost() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let ledger = Ledger::new(dir.path().join("usage"));
+        std::thread::scope(|scope| {
+            for _ in 0..16 {
+                scope.spawn(|| {
+                    for _ in 0..25 {
+                        ledger.add(0.25).expect("add");
+                    }
+                });
+            }
+        });
+        assert_eq!(ledger.today(), 100.0);
     }
 }

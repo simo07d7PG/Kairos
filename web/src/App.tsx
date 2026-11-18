@@ -74,6 +74,12 @@ export function App() {
     setTasks((current) => current.map((task) => (task.id === summary.id ? summary : task)));
   }, []);
 
+  const onDeleted = useCallback(() => {
+    setTasks((current) => current.filter((task) => task.id !== selected));
+    select(null);
+    void refresh();
+  }, [selected, select, refresh]);
+
   if (!token) {
     return (
       <main className="gate">
@@ -120,7 +126,13 @@ export function App() {
       </div>
       <main className="main">
         {selected ? (
-          <TaskView key={selected} taskId={selected} onAuthError={onAuthError} onSummary={onSummary} />
+          <TaskView
+            key={selected}
+            taskId={selected}
+            onAuthError={onAuthError}
+            onSummary={onSummary}
+            onDeleted={onDeleted}
+          />
         ) : (
           <Composer
             info={info}

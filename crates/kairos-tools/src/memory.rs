@@ -4,10 +4,17 @@
 //! this computer. Every path is checked so that nothing outside that
 //! directory can be read or written. Return strings follow the formats
 //! the tool documentation recommends.
+//!
+//! With a history directory set, every write is logged there and the
+//! previous version of a changed or deleted file is kept, so a bad note can
+//! be found and undone. That directory sits outside the memory directory,
+//! where Claude cannot read or change it.
 
 use std::{
     fs,
+    io::Write,
     path::{Component, Path, PathBuf},
+    time::{SystemTime, UNIX_EPOCH},
 };
 
 use base64::Engine;
@@ -22,6 +29,17 @@ const MAX_VIEW_CHARS: usize = 16_000;
 /// Largest memory file Kairos will write.
 const MAX_FILE_BYTES: usize = 256 * 1024;
 const MAX_IMAGE_BYTES: u64 = 4 * 1024 * 1024;
+/// Commands that change the memory directory.
+const WRITE_COMMANDS: &[&str] = &["create", "str_replace", "insert", "delete", "rename"];
+/// Name of the history directory, next to the memory directory.
+const HISTORY_DIR: &str = "memory-history";
+const HISTORY_LOG: &str = "log.jsonl";
+const HISTORY_OLD_LOG: &str = "log.old.jsonl";
+const VERSIONS_DIR: &str = "versions";
+/// The log is rotated once it grows past this size; one old log is kept.
+const MAX_LOG_BYTES: u64 = 1024 * 1024;
+/// Oldest kept versions are removed beyond this count.
+const MAX_VERSIONS: usize = 500;
 
 /// Result of a memory command: text, or content blocks (for images).
 #[derive(Debug, Clone, PartialEq)]
@@ -30,14 +48,76 @@ pub enum Output {
     Blocks(Vec<Value>),
 }
 
+/// Where writes are recorded, and what to record with each one.
+#[derive(Debug, Clone)]
+pub struct History {
+    pub dir: PathBuf,
+    /// Shown in the log, e.g. an RFC 3339 timestamp.
+    pub time: String,
+    pub task: Option<String>,
+}
+
+/// The history directory for a memory directory: its sibling
+/// `memory-history`, outside the tree Claude can see.
+pub fn history_dir(root: &Path) -> Option<PathBuf> {
+    root.parent().map(|parent| parent.join(HISTORY_DIR))
+}
+
+/// Whether the command changes the memory directory (everything but `view`).
+pub fn is_write(input: &Value) -> bool {
+    input.get("command").and_then(Value::as_str).is_some_and(|c| WRITE_COMMANDS.contains(&c))
+}
+
+/// A readable description of a write for the user to approve, with long
+/// text shortened. `None` for `view` and malformed input.
+pub fn write_preview(input: &Value, max_chars: usize) -> Option<String> {
+    let field = |name: &str| input.get(name).and_then(Value::as_str);
+    let short = |text: &str| shorten(text, max_chars);
+    let preview = match field("command")? {
+        "create" => format!("create {}\n{}", field("path")?, short(field("file_text")?)),
+        "str_replace" => format!(
+            "edit {}\nreplace: {}\nwith: {}",
+            field("path")?,
+            short(field("old_str")?),
+            short(field("new_str").unwrap_or(""))
+        ),
+        "insert" => format!(
+            "insert at line {} of {}\n{}",
+            input.get("insert_line")?.as_i64()?,
+            field("path")?,
+            short(field("insert_text").or_else(|| field("new_str"))?)
+        ),
+        "delete" => format!("delete {}", field("path")?),
+        "rename" => format!("rename {} to {}", field("old_path")?, field("new_path")?),
+        _ => return None,
+    };
+    Some(preview)
+}
+
+fn shorten(text: &str, max_chars: usize) -> String {
+    let total = text.chars().count();
+    if total <= max_chars {
+        return text.to_owned();
+    }
+    let kept: String = text.chars().take(max_chars).collect();
+    format!("{kept}… ({} more characters)", total - max_chars)
+}
+
 #[derive(Debug, Clone)]
 pub struct Memory {
     root: PathBuf,
+    history: Option<History>,
 }
 
 impl Memory {
     pub fn new(root: PathBuf) -> Self {
-        Self { root }
+        Self { root, history: None }
+    }
+
+    /// Records writes and keeps previous versions in `history.dir`.
+    pub fn with_history(mut self, history: History) -> Self {
+        self.history = Some(history);
+        self
     }
 
     /// Runs one command. Errors are returned as `Err(text)` for an error
@@ -47,6 +127,27 @@ impl Memory {
             .map_err(|e| format!("Error: cannot open the memory directory: {e}"))?;
         let field = |name: &str| input.get(name).and_then(Value::as_str);
         let command = field("command").ok_or("Error: missing `command`")?;
+        if self.history.is_none() || !WRITE_COMMANDS.contains(&command) {
+            return self.dispatch(command, input);
+        }
+        // Read the current version first; it is kept only if the write succeeds.
+        let previous = match (command, field("path")) {
+            ("create" | "str_replace" | "insert", Some(path)) => {
+                self.resolve(path).ok().and_then(|target| fs::read(target).ok())
+            }
+            _ => None,
+        };
+        let output = self.dispatch(command, input)?;
+        if command != "delete" {
+            let path = field("path").or_else(|| field("old_path")).unwrap_or("");
+            let kept = previous.and_then(|bytes| self.keep_version(path, Version::Bytes(&bytes)));
+            self.log(command, input, kept.as_deref());
+        }
+        Ok(output)
+    }
+
+    fn dispatch(&self, command: &str, input: &Value) -> Result<Output, String> {
+        let field = |name: &str| input.get(name).and_then(Value::as_str);
         match command {
             "view" => {
                 let path = field("path").ok_or("Error: missing `path`")?;
@@ -321,13 +422,23 @@ impl Memory {
         if target == self.root {
             return Err(format!("Error: {ROOT} itself cannot be deleted"));
         }
-        if target.is_dir() {
-            fs::remove_dir_all(&target).map_err(|e| format!("Error: cannot delete {path}: {e}"))?;
-        } else if target.is_file() {
-            fs::remove_file(&target).map_err(|e| format!("Error: cannot delete {path}: {e}"))?;
-        } else {
+        if !target.is_dir() && !target.is_file() {
             return Err(format!("Error: The path {path} does not exist"));
         }
+        if self.history.is_some() {
+            // Moving it into the history keeps it and deletes it in one step.
+            let kept = self.keep_version(path, Version::Move(&target));
+            if kept.is_some() || !target.exists() {
+                self.log("delete", &json!({"path": path}), kept.as_deref());
+                return Ok(format!("Successfully deleted {path}"));
+            }
+        }
+        if target.is_dir() {
+            fs::remove_dir_all(&target).map_err(|e| format!("Error: cannot delete {path}: {e}"))?;
+        } else {
+            fs::remove_file(&target).map_err(|e| format!("Error: cannot delete {path}: {e}"))?;
+        }
+        self.log("delete", &json!({"path": path}), None);
         Ok(format!("Successfully deleted {path}"))
     }
 
@@ -348,6 +459,98 @@ impl Memory {
         }
         fs::rename(&from, &to).map_err(|e| format!("Error: cannot rename {old}: {e}"))?;
         Ok(format!("Successfully renamed {old} to {new}"))
+    }
+}
+
+/// What to keep as the previous version of a memory path.
+enum Version<'a> {
+    Bytes(&'a [u8]),
+    /// Move the file or directory itself (used for deletes).
+    Move(&'a Path),
+}
+
+impl Memory {
+    /// Stores a previous version under `versions/` in the history directory
+    /// and returns its name there. Failures are logged, not returned: the
+    /// history must never block the user's work.
+    fn keep_version(&self, path: &str, version: Version<'_>) -> Option<String> {
+        let history = self.history.as_ref()?;
+        let versions = history.dir.join(VERSIONS_DIR);
+        if let Err(error) = fs::create_dir_all(&versions) {
+            tracing::warn!(%error, dir = %versions.display(), "cannot create memory history");
+            return None;
+        }
+        let millis = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis());
+        let flat: String = path
+            .strip_prefix(ROOT)
+            .unwrap_or(path)
+            .trim_start_matches('/')
+            .chars()
+            .map(|c| if c.is_alphanumeric() || matches!(c, '.' | '-' | '_') { c } else { '_' })
+            .take(100)
+            .collect();
+        let flat = if flat.is_empty() { "memories".to_owned() } else { flat };
+        let mut n = 0;
+        let mut name = format!("{millis:013}-{n:03}-{flat}");
+        while versions.join(&name).exists() {
+            n += 1;
+            name = format!("{millis:013}-{n:03}-{flat}");
+        }
+        let target = versions.join(&name);
+        let stored = match version {
+            Version::Bytes(bytes) => fs::write(&target, bytes),
+            Version::Move(source) => fs::rename(source, &target),
+        };
+        if let Err(error) = stored {
+            tracing::warn!(%error, path, "cannot keep the previous memory version");
+            return None;
+        }
+        prune(&versions);
+        Some(format!("{VERSIONS_DIR}/{name}"))
+    }
+
+    /// Appends one line to the history log.
+    fn log(&self, command: &str, input: &Value, previous: Option<&str>) {
+        let Some(history) = &self.history else { return };
+        let field = |name: &str| input.get(name).and_then(Value::as_str);
+        let mut entry = json!({
+            "time": history.time,
+            "task": history.task,
+            "command": command,
+            "path": field("path").or_else(|| field("old_path")),
+            "previous": previous,
+        });
+        if let Some(new_path) = field("new_path") {
+            entry["new_path"] = json!(new_path);
+        }
+        let log = history.dir.join(HISTORY_LOG);
+        let written = fs::create_dir_all(&history.dir).and_then(|()| {
+            if fs::metadata(&log).is_ok_and(|m| m.len() > MAX_LOG_BYTES) {
+                fs::rename(&log, history.dir.join(HISTORY_OLD_LOG))?;
+            }
+            let mut file = fs::OpenOptions::new().create(true).append(true).open(&log)?;
+            writeln!(file, "{entry}")
+        });
+        if let Err(error) = written {
+            tracing::warn!(%error, path = %log.display(), "cannot write the memory history log");
+        }
+    }
+}
+
+/// Removes the oldest versions beyond [`MAX_VERSIONS`]. Names start with a
+/// timestamp, so name order is age order.
+fn prune(versions: &Path) {
+    let Ok(entries) = fs::read_dir(versions) else { return };
+    let mut paths: Vec<PathBuf> = entries.filter_map(Result::ok).map(|e| e.path()).collect();
+    if paths.len() <= MAX_VERSIONS {
+        return;
+    }
+    paths.sort();
+    for path in &paths[..paths.len() - MAX_VERSIONS] {
+        let removed = if path.is_dir() { fs::remove_dir_all(path) } else { fs::remove_file(path) };
+        if let Err(error) = removed {
+            tracing::warn!(%error, path = %path.display(), "cannot prune memory history");
+        }
     }
 }
 
@@ -600,5 +803,128 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    fn with_history(dir: &tempfile::TempDir) -> Memory {
+        let root = dir.path().join("memories");
+        let history = History {
+            dir: history_dir(&root).expect("parent"),
+            time: "2026-11-18T09:00:00+09:00".to_owned(),
+            task: Some("task-1".to_owned()),
+        };
+        Memory::new(root).with_history(history)
+    }
+
+    fn versions(dir: &tempfile::TempDir) -> Vec<(String, String)> {
+        let mut found: Vec<(String, String)> =
+            fs::read_dir(dir.path().join("memory-history/versions"))
+                .map(|entries| {
+                    entries
+                        .filter_map(Result::ok)
+                        .map(|e| {
+                            let name = e.file_name().to_string_lossy().into_owned();
+                            (name, fs::read_to_string(e.path()).unwrap_or_default())
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+        found.sort();
+        found
+    }
+
+    fn log_lines(dir: &tempfile::TempDir) -> Vec<Value> {
+        fs::read_to_string(dir.path().join("memory-history/log.jsonl"))
+            .unwrap_or_default()
+            .lines()
+            .map(|line| serde_json::from_str(line).expect("json line"))
+            .collect()
+    }
+
+    #[test]
+    fn writes_are_logged_and_previous_versions_kept() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let memory = with_history(&dir);
+        let note = "/memories/preferences.md";
+        run(&memory, json!({"command": "create", "path": note, "file_text": "- Korean\n"}))
+            .expect("create");
+        assert!(versions(&dir).is_empty(), "a new file has no previous version");
+        run(&memory, json!({"command": "str_replace", "path": note, "old_str": "Korean", "new_str": "English"}))
+            .expect("edit");
+        run(&memory, json!({"command": "view", "path": note})).expect("view");
+        run(&memory, json!({"command": "rename", "old_path": note, "new_path": "/memories/p.md"}))
+            .expect("rename");
+        run(&memory, json!({"command": "delete", "path": "/memories/p.md"})).expect("delete");
+        assert!(!dir.path().join("memories/p.md").exists());
+
+        let kept = versions(&dir);
+        assert_eq!(kept.len(), 2, "{kept:?}");
+        let find = |suffix: &str| kept.iter().find(|(name, _)| name.ends_with(suffix)).cloned();
+        let edited = find("-preferences.md").expect("kept before the edit");
+        let deleted = find("-p.md").expect("kept on delete");
+        assert_eq!((edited.1.as_str(), deleted.1.as_str()), ("- Korean\n", "- English\n"));
+
+        let log = log_lines(&dir);
+        let commands: Vec<&str> = log.iter().filter_map(|e| e["command"].as_str()).collect();
+        assert_eq!(commands, ["create", "str_replace", "rename", "delete"], "view is not logged");
+        assert_eq!(log[0]["task"], "task-1");
+        assert_eq!(log[0]["time"], "2026-11-18T09:00:00+09:00");
+        assert_eq!(log[0]["path"], note);
+        assert!(log[0]["previous"].is_null());
+        assert_eq!(log[1]["previous"], format!("versions/{}", edited.0));
+        assert_eq!(log[2]["new_path"], "/memories/p.md");
+        assert_eq!(log[3]["previous"], format!("versions/{}", deleted.0));
+
+        // The history is outside what Claude can reach.
+        let escape =
+            run(&memory, json!({"command": "view", "path": "/memories/../memory-history"}));
+        assert!(escape.is_err());
+    }
+
+    #[test]
+    fn failed_writes_are_not_recorded_and_versions_are_capped() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let memory = with_history(&dir);
+        let note = "/memories/a.md";
+        run(&memory, json!({"command": "create", "path": note, "file_text": "x"})).expect("create");
+        assert!(
+            run(
+                &memory,
+                json!({"command": "str_replace", "path": note, "old_str": "y", "new_str": "z"})
+            )
+            .is_err()
+        );
+        assert!(versions(&dir).is_empty());
+        assert_eq!(log_lines(&dir).len(), 1);
+
+        for i in 0..MAX_VERSIONS + 3 {
+            run(&memory, json!({"command": "create", "path": note, "file_text": i.to_string()}))
+                .expect("overwrite");
+        }
+        assert_eq!(versions(&dir).len(), MAX_VERSIONS);
+    }
+
+    #[test]
+    fn previews_describe_writes_only() {
+        let long = "y".repeat(50);
+        let create = json!({"command": "create", "path": "/memories/a.md", "file_text": long});
+        assert!(is_write(&create));
+        assert_eq!(
+            write_preview(&create, 10).as_deref(),
+            Some("create /memories/a.md\nyyyyyyyyyy… (40 more characters)")
+        );
+        let edit = json!({"command": "str_replace", "path": "/memories/a.md", "old_str": "a", "new_str": "b"});
+        assert_eq!(
+            write_preview(&edit, 10).as_deref(),
+            Some("edit /memories/a.md\nreplace: a\nwith: b")
+        );
+        let rename =
+            json!({"command": "rename", "old_path": "/memories/a", "new_path": "/memories/b"});
+        assert_eq!(
+            write_preview(&rename, 10).as_deref(),
+            Some("rename /memories/a to /memories/b")
+        );
+        let view = json!({"command": "view", "path": "/memories"});
+        assert!(!is_write(&view));
+        assert_eq!(write_preview(&view, 10), None);
     }
 }

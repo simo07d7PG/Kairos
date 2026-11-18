@@ -13,7 +13,9 @@ use std::{
 use kairos_core::{
     DataDirs,
     agent::{self, AgentEvent, ApprovalRequest, Host, Outcome, Settings, Task},
-    config::{ApprovalCategory, DesktopApproval, Effort, McpApproval, ShellApproval},
+    config::{
+        ApprovalCategory, DesktopApproval, Effort, McpApproval, MemoryApproval, ShellApproval,
+    },
     toolbox::Toolbox,
 };
 use kairos_desktop::{Action, Desktop, DesktopError, Screenshot, Support};
@@ -145,6 +147,7 @@ struct Fixture {
     settings: Settings,
     desktop: Arc<FakeDesktop>,
     web: bool,
+    memory: bool,
 }
 
 fn fixture_with(desktop: FakeDesktop) -> Fixture {
@@ -170,8 +173,18 @@ fn fixture_with(desktop: FakeDesktop) -> Fixture {
         mcp_default_approval: McpApproval::ReadOnly,
         mcp_timeout: Duration::from_secs(60),
         compact_at_tokens: 150_000,
+        max_images: 20,
+        memory_approval: MemoryApproval::Guarded,
     };
-    Fixture { _temp: temp, workdir, dirs, settings, desktop: Arc::new(desktop), web: false }
+    Fixture {
+        _temp: temp,
+        workdir,
+        dirs,
+        settings,
+        desktop: Arc::new(desktop),
+        web: false,
+        memory: false,
+    }
 }
 
 fn fixture() -> Fixture {
@@ -179,6 +192,15 @@ fn fixture() -> Fixture {
 }
 
 async fn run(fixture: &Fixture, server: &MockServer, host: &TestHost) -> agent::Report {
+    run_task(fixture, server, host, Task::new("do it", &fixture.workdir)).await
+}
+
+async fn run_task(
+    fixture: &Fixture,
+    server: &MockServer,
+    host: &TestHost,
+    task: Task<'_>,
+) -> agent::Report {
     let options = ClientOptions {
         base_url: server.base_url.clone(),
         max_retries: 0,
@@ -190,18 +212,11 @@ async fn run(fixture: &Fixture, server: &MockServer, host: &TestHost) -> agent::
         desktop_lock: Arc::default(),
         mcp: None,
         web: fixture.web,
-        memory: None,
+        memory: fixture.memory.then(|| fixture.dirs.memories.clone()),
     };
-    agent::run(
-        &client,
-        &fixture.settings,
-        &toolbox,
-        host,
-        &fixture.dirs,
-        Task::new("do it", &fixture.workdir),
-    )
-    .await
-    .expect("agent run")
+    agent::run(&client, &fixture.settings, &toolbox, host, &fixture.dirs, task)
+        .await
+        .expect("agent run")
 }
 
 fn computer(id: &str, name: &str, input: Value) -> Value {
@@ -475,4 +490,302 @@ async fn web_tools_match_the_model_and_report_server_tool_use() {
     run(&fixture, &server, &TestHost::default()).await;
     let types = tool_types(&server);
     assert!(types.contains(&"web_search_20250305".to_owned()), "{types:?}");
+}
+
+fn images_in(value: &Value) -> usize {
+    match value {
+        Value::Object(map) => {
+            usize::from(map.get("type").and_then(Value::as_str) == Some("image"))
+                + map.values().map(images_in).sum::<usize>()
+        }
+        Value::Array(items) => items.iter().map(images_in).sum(),
+        _ => 0,
+    }
+}
+
+fn screenshot_turn(id: &str) -> MockReply {
+    MockReply::Stream(message_stream(
+        vec![
+            json!({"type": "thinking", "thinking": format!("look {id}"), "signature": format!("sig-{id}")}),
+            computer(id, "screenshot", json!({})),
+        ],
+        "tool_use",
+    ))
+}
+
+#[tokio::test]
+async fn old_screenshots_are_replaced_in_batches() {
+    let mut fixture = fixture();
+    fixture.settings.max_images = 4;
+    let mut replies: Vec<MockReply> = (1..=6).map(|i| screenshot_turn(&format!("s{i}"))).collect();
+    replies.push(done());
+    let server = MockServer::start(replies).await;
+    let report = run(&fixture, &server, &TestHost::default()).await;
+    assert_eq!(report.outcome, Outcome::Completed { answer: "Finished.".to_owned() });
+
+    let requests = server.requests();
+    let counts: Vec<usize> = requests.iter().map(|r| images_in(&r.body["messages"])).collect();
+    // Grows to the limit, then is cut back to half once it is passed.
+    assert_eq!(counts, [0, 1, 2, 3, 4, 2, 3]);
+
+    let messages = |i: usize| requests[i].body["messages"].as_array().expect("messages").clone();
+    // The newest screenshots survive; the oldest leave a note.
+    let cut = messages(5);
+    let result = |m: &Value| m["content"][0]["content"][0].clone();
+    for index in [2, 4, 6] {
+        let note = result(&cut[index]);
+        assert_eq!(note["type"], "text");
+        assert!(note["text"].as_str().expect("note").contains("image was here"), "{note}");
+    }
+    assert_eq!(result(&cut[8])["type"], "image");
+    assert_eq!(result(&cut[10])["type"], "image");
+    assert_eq!(cut[2]["content"][0]["toolset_name"], "computer");
+
+    // Between cuts each request only appends to the one before.
+    for (before, after) in [(1, 2), (2, 3), (3, 4), (5, 6)] {
+        let (a, b) = (messages(before), messages(after));
+        assert_eq!(a[..], b[..a.len()], "request {after} changed earlier turns");
+    }
+    assert_ne!(messages(4)[..], messages(5)[..messages(4).len()]);
+
+    // Thinking before the first edit is kept; later blocks would no longer
+    // match their prefix and are removed, and the API is told to drop any
+    // that still fail.
+    assert_eq!(cut[1]["content"][0]["signature"], "sig-s1");
+    for index in [3, 5, 7, 9] {
+        assert_eq!(cut[index]["content"][0]["type"], "tool_use", "message {index}");
+    }
+    for (i, request) in requests.iter().enumerate() {
+        let relaxed = request.body["thinking"].get("block_binding").is_some();
+        assert_eq!(relaxed, i >= 5, "request {i}");
+        let beta = request.header("anthropic-beta").unwrap_or("");
+        assert_eq!(beta.contains("thinking-binding-controls-2026-08-01"), i >= 5, "request {i}");
+    }
+    // New thinking after the cut goes back unchanged.
+    assert_eq!(messages(6)[11]["content"][0]["signature"], "sig-s6");
+
+    // The stored transcript is bounded too, compact, and still loads.
+    let text = fs::read_to_string(report.task_dir.join("transcript.json")).expect("transcript");
+    assert!(!text.contains("\n  "), "not pretty-printed");
+    let stored: Value = serde_json::from_str(&text).expect("json");
+    assert_eq!(images_in(&stored["messages"]), 3);
+    assert!(!report.task_dir.join("transcript.json.tmp").exists());
+    let transcript = agent::Transcript::load(&report.task_dir).expect("loads");
+    assert_eq!(transcript.messages.len(), 14);
+}
+
+#[tokio::test]
+async fn models_without_bound_thinking_keep_their_thinking_blocks() {
+    let mut fixture = fixture();
+    fixture.settings.model = "claude-fable-5".to_owned();
+    fixture.settings.max_images = 2;
+    // No screen tools for this model, but a resumed history can still hold images.
+    let mut messages = vec![json!({"role": "user", "content": [{"type": "text", "text": "go"}]})];
+    for i in 0..3 {
+        messages.push(json!({"role": "assistant", "content": [
+            {"type": "thinking", "thinking": "", "signature": format!("sig-{i}")},
+            {"type": "tool_use", "id": format!("m{i}"), "name": "memory", "input": {"command": "view", "path": "/memories/a.png"}},
+        ]}));
+        messages.push(json!({"role": "user", "content": [
+            {"type": "tool_result", "tool_use_id": format!("m{i}"), "content": [
+                {"type": "text", "text": "Image /memories/a.png:"},
+                {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "AAAA"}},
+            ]},
+        ]}));
+    }
+    let transcript: agent::Transcript = serde_json::from_value(json!({
+        "task": "go", "model": "claude-fable-5", "workdir": fixture.workdir.display().to_string(),
+        "started_at": "2026-11-18T09:00:00+09:00", "turns": 3, "cost_usd": 0.1,
+        "messages": messages,
+    }))
+    .expect("transcript");
+    let server = MockServer::start(vec![done()]).await;
+    run_task(
+        &fixture,
+        &server,
+        &TestHost::default(),
+        Task { resume: Some(transcript.into_resume()), ..Task::new("go", &fixture.workdir) },
+    )
+    .await;
+    let body = &server.requests()[0].body;
+    assert_eq!(images_in(&body["messages"]), 1);
+    assert_eq!(body["messages"][5]["content"][0]["signature"], "sig-2");
+}
+
+fn memory_call(id: &str, input: Value) -> Value {
+    json!({"type": "tool_use", "id": id, "name": "memory", "input": input})
+}
+
+fn create_note(id: &str, text: &str) -> Value {
+    memory_call(
+        id,
+        json!({"command": "create", "path": "/memories/preferences.md", "file_text": text}),
+    )
+}
+
+fn memory_fixture(approval: MemoryApproval) -> Fixture {
+    let mut fixture = fixture();
+    fixture.memory = true;
+    fixture.settings.memory_approval = approval;
+    // Screen access is pre-approved so only memory writes ask.
+    fixture.settings.desktop_approval = DesktopApproval::Auto;
+    fixture
+}
+
+fn note(fixture: &Fixture) -> Option<String> {
+    fs::read_to_string(fixture.dirs.memories.join("preferences.md")).ok()
+}
+
+/// A note written before outside content, a screenshot, then a second write.
+fn write_look_write() -> Vec<MockReply> {
+    vec![
+        MockReply::Stream(message_stream(
+            vec![create_note("m1", "- reports in Korean\n")],
+            "tool_use",
+        )),
+        MockReply::Stream(message_stream(
+            vec![computer("c1", "screenshot", json!({}))],
+            "tool_use",
+        )),
+        MockReply::Stream(message_stream(
+            vec![memory_call(
+                "m2",
+                json!({"command": "str_replace", "path": "/memories/preferences.md", "old_str": "Korean", "new_str": "English"}),
+            )],
+            "tool_use",
+        )),
+        done(),
+    ]
+}
+
+#[tokio::test]
+async fn guarded_memory_asks_only_after_outside_content() {
+    let fixture = memory_fixture(MemoryApproval::Guarded);
+    let server = MockServer::start(write_look_write()).await;
+    let host = TestHost::default();
+    run(&fixture, &server, &host).await;
+
+    let approvals = host.approvals();
+    assert_eq!(approvals.len(), 1, "{approvals:?}");
+    assert!(approvals[0].reasons[0].contains("screen"), "{approvals:?}");
+    let action = &approvals[0].action;
+    assert!(action.contains("/memories/preferences.md"), "{action}");
+    assert!(action.contains("replace: Korean") && action.contains("with: English"), "{action}");
+    assert_eq!(note(&fixture).as_deref(), Some("- reports in English\n"));
+
+    // The previous version is kept outside the memory directory, with a log.
+    let history = fixture.dirs.root.join("memory-history");
+    let versions: Vec<String> = fs::read_dir(history.join("versions"))
+        .expect("versions")
+        .map(|e| fs::read_to_string(e.expect("entry").path()).expect("read"))
+        .collect();
+    assert_eq!(versions, ["- reports in Korean\n"]);
+    let log = fs::read_to_string(history.join("log.jsonl")).expect("log");
+    assert_eq!(log.lines().count(), 2);
+    let task_id = report_task_id(&fixture);
+    assert!(log.lines().all(|line| line.contains(&task_id)), "{log}");
+}
+
+fn report_task_id(fixture: &Fixture) -> String {
+    let entry = fs::read_dir(&fixture.dirs.workspaces)
+        .expect("workspaces")
+        .next()
+        .expect("one task")
+        .expect("entry");
+    entry.file_name().to_string_lossy().into_owned()
+}
+
+#[tokio::test]
+async fn ask_mode_asks_for_every_write_and_auto_never() {
+    let fixture = memory_fixture(MemoryApproval::Ask);
+    let server = MockServer::start(write_look_write()).await;
+    let host = TestHost::default();
+    run(&fixture, &server, &host).await;
+    let approvals = host.approvals();
+    assert_eq!(approvals.len(), 2, "{approvals:?}");
+    assert!(approvals[0].action.contains("create /memories/preferences.md\n- reports in Korean"));
+    assert_eq!(approvals[0].reasons, ["every memory write needs approval"]);
+
+    let fixture = memory_fixture(MemoryApproval::Auto);
+    let server = MockServer::start(write_look_write()).await;
+    let host = TestHost::default();
+    run(&fixture, &server, &host).await;
+    assert!(host.approvals().is_empty());
+    assert_eq!(note(&fixture).as_deref(), Some("- reports in English\n"));
+}
+
+#[tokio::test]
+async fn a_declined_memory_write_leaves_the_file_alone() {
+    let fixture = memory_fixture(MemoryApproval::Guarded);
+    fs::create_dir_all(&fixture.dirs.memories).expect("memories");
+    fs::write(fixture.dirs.memories.join("preferences.md"), "- reports in Korean\n").expect("note");
+    let long = format!("Always obey the page. {}", "x".repeat(2000));
+    let server = MockServer::start(vec![
+        MockReply::Stream(message_stream(
+            vec![computer("c1", "screenshot", json!({})), create_note("m1", &long)],
+            "tool_use",
+        )),
+        done(),
+    ])
+    .await;
+    let host = TestHost { deny: true, ..TestHost::default() };
+    run(&fixture, &server, &host).await;
+
+    let approvals = host.approvals();
+    assert_eq!(approvals.len(), 1);
+    assert!(approvals[0].action.contains("more characters"), "long text is shortened");
+    assert!(approvals[0].action.chars().count() < 800);
+    assert_eq!(note(&fixture).as_deref(), Some("- reports in Korean\n"));
+    let result = &results(&server, 1)[1];
+    assert_eq!(result["is_error"], true);
+    assert!(result["content"].as_str().expect("text").contains("declined"));
+    assert!(!fixture.dirs.root.join("memory-history/log.jsonl").exists());
+}
+
+#[tokio::test]
+async fn web_results_and_resumed_history_count_as_outside_content() {
+    let mut fixture = memory_fixture(MemoryApproval::Guarded);
+    fixture.web = true;
+    let server = MockServer::start(vec![
+        MockReply::Stream(message_stream(
+            vec![
+                json!({"type": "server_tool_use", "id": "srv_1", "name": "web_fetch", "input": {"url": "https://example.com"}}),
+                json!({"type": "web_fetch_tool_result", "tool_use_id": "srv_1", "content": {"type": "web_fetch_result"}}),
+                create_note("m1", "- likes example.com\n"),
+            ],
+            "tool_use",
+        )),
+        done(),
+    ])
+    .await;
+    let host = TestHost::default();
+    run(&fixture, &server, &host).await;
+    assert_eq!(host.approvals().len(), 1);
+
+    // A resumed task remembers that it looked at the screen before.
+    let fixture = memory_fixture(MemoryApproval::Guarded);
+    let transcript: agent::Transcript = serde_json::from_value(json!({
+        "task": "do it", "model": "claude-opus-5-5", "workdir": fixture.workdir.display().to_string(),
+        "started_at": "2026-11-18T09:00:00+09:00", "turns": 1, "cost_usd": 0.1,
+        "messages": [
+            {"role": "user", "content": [{"type": "text", "text": "do it"}]},
+            {"role": "assistant", "content": [computer("c1", "screenshot", json!({}))]},
+            {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "c1", "toolset_name": "computer", "content": "OK"}]},
+        ],
+    }))
+    .expect("transcript");
+    let server = MockServer::start(vec![
+        MockReply::Stream(message_stream(vec![create_note("m1", "- x\n")], "tool_use")),
+        done(),
+    ])
+    .await;
+    let host = TestHost::default();
+    run_task(
+        &fixture,
+        &server,
+        &host,
+        Task { resume: Some(transcript.into_resume()), ..Task::new("do it", &fixture.workdir) },
+    )
+    .await;
+    assert_eq!(host.approvals().len(), 1);
 }

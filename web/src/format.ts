@@ -95,6 +95,8 @@ const REASON_LABEL: Record<string, string> = {
   "sensitive window": "민감한 창",
   "connected tool that may change things": "연결 도구 (변경 가능)",
   "every call to this connected tool needs approval": "연결 도구 확인",
+  "memory write after reading web pages, connected tools or the screen": "외부 내용을 본 뒤의 기억 쓰기",
+  "every memory write needs approval": "기억 쓰기 확인",
 };
 
 export function reasonLabel(reason: string): string {

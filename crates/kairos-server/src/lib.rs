@@ -64,7 +64,7 @@ pub fn router(state: AppState) -> Router {
     let api = Router::new()
         .route("/info", get(info))
         .route("/tasks", get(list_tasks).post(create_task))
-        .route("/tasks/{id}", get(get_task))
+        .route("/tasks/{id}", get(get_task).delete(delete_task))
         .route("/tasks/{id}/events", get(task_events))
         .route("/tasks/{id}/stop", post(stop_task))
         .route("/tasks/{id}/resume", post(resume_task))
@@ -155,6 +155,7 @@ struct Info {
     api_key: bool,
     per_task_usd: f64,
     daily_usd: f64,
+    max_running_tasks: usize,
     desktop: bool,
     web: bool,
     mcp: Vec<McpInfo>,
@@ -178,6 +179,7 @@ async fn info(State(state): State<AppState>) -> Json<Info> {
         api_key: tasks.client_available(),
         per_task_usd: settings.per_task_usd,
         daily_usd: settings.daily_usd,
+        max_running_tasks: tasks.max_running(),
         desktop: tasks.toolbox().desktop.is_some(),
         web: tasks.toolbox().web,
         mcp: tasks
@@ -250,6 +252,13 @@ async fn task_events(State(state): State<AppState>, UrlPath(id): UrlPath<String>
 
 async fn stop_task(State(state): State<AppState>, UrlPath(id): UrlPath<String>) -> Response {
     match state.tasks().stop(&id) {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(error) => task_error(error),
+    }
+}
+
+async fn delete_task(State(state): State<AppState>, UrlPath(id): UrlPath<String>) -> Response {
+    match state.tasks().delete(&id) {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(error) => task_error(error),
     }

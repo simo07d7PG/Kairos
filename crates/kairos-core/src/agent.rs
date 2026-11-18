@@ -5,8 +5,10 @@
 //! The conversation is append-only: every assistant turn is sent back
 //! exactly as received (thinking blocks included), which keeps the prompt
 //! cache warm and satisfies the API's check that earlier turns are
-//! unchanged.
+//! unchanged. The one exception is old images, which are replaced in
+//! batches once too many pile up (see `images`).
 
+mod images;
 mod tools;
 
 use std::{
@@ -24,7 +26,8 @@ use serde_json::{Value, json};
 
 use crate::{
     config::{
-        ApprovalCategory, Config, DataDirs, DesktopApproval, Effort, McpApproval, ShellApproval,
+        ApprovalCategory, Config, DataDirs, DesktopApproval, Effort, McpApproval, MemoryApproval,
+        ShellApproval,
     },
     prompt::{self, Environment},
     toolbox::Toolbox,
@@ -90,6 +93,10 @@ pub struct Settings {
     pub mcp_timeout: Duration,
     /// Input tokens that trigger server-side compaction; 0 is off.
     pub compact_at_tokens: u32,
+    /// Most images kept in the history; older ones are replaced in batches.
+    pub max_images: usize,
+    /// When memory writes need approval.
+    pub memory_approval: MemoryApproval,
 }
 
 impl Settings {
@@ -111,6 +118,8 @@ impl Settings {
             mcp_default_approval: config.mcp.windows_registry_approval,
             mcp_timeout: Duration::from_secs(config.tools.mcp_timeout_secs),
             compact_at_tokens: config.llm.compact_at_tokens,
+            max_images: config.tools.max_images,
+            memory_approval: config.policy.memory,
         }
     }
 }
@@ -353,7 +362,7 @@ pub async fn run<H: Host>(
 ) -> Result<Report, AgentError> {
     let started = chrono::Local::now();
     let id = task.id.map_or_else(|| started.format("%Y%m%d-%H%M%S-%3f").to_string(), str::to_owned);
-    let task_dir = dirs.workspaces.join(id);
+    let task_dir = dirs.workspaces.join(&id);
     let resume = task.resume.take();
     let resumed = resume.is_some();
     fs::create_dir_all(&task_dir)
@@ -411,9 +420,19 @@ pub async fn run<H: Host>(
         host,
         editor: &editor,
         workdir: task.workdir,
+        task_id: &id,
         stop_baseline: toolbox.desktop.as_ref().map_or(0, |d| d.stop_presses()),
     };
     let mut state = tools::TaskState::default();
+    // A resumed task counts what it read before the interruption.
+    if tools::has_outside_content(&messages) {
+        state.saw_outside_content();
+    }
+    // Once earlier turns have been edited (images replaced, or a resumed
+    // task's tools changed), stale thinking blocks are dropped by the API
+    // instead of failing the request.
+    let mut relax_binding = resumed;
+    relax_binding |= limit_images(&mut messages, settings);
 
     let save = |messages: &[Message], turns, cost_usd, outcome: Option<&Outcome>| {
         let transcript = TranscriptRef {
@@ -428,9 +447,13 @@ pub async fn run<H: Host>(
             messages,
         };
         let path = task_dir.join(Transcript::FILE);
-        let written = serde_json::to_vec_pretty(&transcript)
+        // Written whole to a temporary file and renamed, so a crash never
+        // leaves a half-written transcript behind.
+        let temporary = task_dir.join(format!("{}.tmp", Transcript::FILE));
+        let written = serde_json::to_vec(&transcript)
             .map_err(std::io::Error::other)
-            .and_then(|bytes| fs::write(&path, bytes));
+            .and_then(|bytes| fs::write(&temporary, bytes))
+            .and_then(|()| fs::rename(&temporary, &path));
         if let Err(error) = written {
             tracing::warn!(%error, path = %path.display(), "cannot save transcript");
         }
@@ -450,7 +473,7 @@ pub async fn run<H: Host>(
         }
         host.event(AgentEvent::TurnStarted { turn });
         let request =
-            build_request(settings, &system, &tool_definitions, messages.clone(), resumed);
+            build_request(settings, &system, &tool_definitions, messages.clone(), relax_binding);
         let response = client
             .stream(&request, &mut |event| match event {
                 StreamEvent::BlockStart { kind: "server_tool_use", name } => {
@@ -478,6 +501,9 @@ pub async fn run<H: Host>(
             tracing::warn!(%error, "cannot record spending");
         }
         let history = response.content_for_history();
+        if history.iter().any(|block| tools::is_outside_result(block.kind())) {
+            state.saw_outside_content();
+        }
         if !history.is_empty() {
             messages.push(Message::assistant(history));
         }
@@ -586,11 +612,24 @@ pub async fn run<H: Host>(
                 );
             }
         }
+        relax_binding |= limit_images(&mut messages, settings);
         save(&messages, turn, cost_usd, None);
     }
 
     let turns = last_turn;
     finish(&messages, turns, cost_usd, Outcome::TurnLimit { turns })
+}
+
+/// Applies the image limit. Returns whether earlier turns changed.
+fn limit_images(messages: &mut [Message], settings: &Settings) -> bool {
+    let changed = images::limit(messages, settings.max_images);
+    if changed.is_empty() {
+        return false;
+    }
+    if PRESERVED_THINKING_MODELS.contains(&settings.model.as_str()) {
+        images::drop_stale_thinking(messages, &changed);
+    }
+    true
 }
 
 fn os_name() -> &'static str {
@@ -607,7 +646,7 @@ fn build_request(
     system: &str,
     tools: &[Value],
     messages: Vec<Message>,
-    resumed: bool,
+    relax_binding: bool,
 ) -> MessageRequest {
     let mut request = MessageRequest::new(&settings.model, settings.max_tokens, messages);
     request.system = vec![Block(json!({
@@ -617,10 +656,10 @@ fn build_request(
     }))];
     request.tools = tools.to_vec();
     request.thinking = Some(json!({"type": "adaptive", "display": "summarized"}));
-    // A resumed task may run with different tools than it started with;
-    // let the API drop earlier thinking blocks that no longer match instead
+    // Earlier turns may have changed (a resumed task's tools, replaced
+    // images); let the API drop thinking blocks that no longer match instead
     // of rejecting the request.
-    if resumed && PRESERVED_THINKING_MODELS.contains(&settings.model.as_str()) {
+    if relax_binding && PRESERVED_THINKING_MODELS.contains(&settings.model.as_str()) {
         request.thinking = Some(json!({
             "type": "adaptive",
             "display": "summarized",

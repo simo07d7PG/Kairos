@@ -12,7 +12,9 @@ use kairos_core::{
     agent::{
         self, AgentEvent, ApprovalRequest, BudgetScope, Host, Outcome, Settings, Task, Transcript,
     },
-    config::{ApprovalCategory, DesktopApproval, Effort, McpApproval, ShellApproval},
+    config::{
+        ApprovalCategory, DesktopApproval, Effort, McpApproval, MemoryApproval, ShellApproval,
+    },
     toolbox::Toolbox,
     usage::Ledger,
 };
@@ -97,6 +99,8 @@ fn fixture() -> Fixture {
         mcp_default_approval: McpApproval::ReadOnly,
         mcp_timeout: Duration::from_secs(60),
         compact_at_tokens: 150_000,
+        max_images: 20,
+        memory_approval: MemoryApproval::Guarded,
     };
     Fixture { _temp: temp, workdir, dirs, settings, toolbox: Toolbox::default() }
 }

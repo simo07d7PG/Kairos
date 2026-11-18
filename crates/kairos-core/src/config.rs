@@ -120,11 +120,13 @@ impl Default for BudgetConfig {
 pub struct ServerConfig {
     /// Address the API server listens on. Loopback by default.
     pub bind: SocketAddr,
+    /// Most tasks that may run at the same time.
+    pub max_running_tasks: usize,
 }
 
 impl Default for ServerConfig {
     fn default() -> Self {
-        Self { bind: SocketAddr::from((Ipv4Addr::LOCALHOST, 7878)) }
+        Self { bind: SocketAddr::from((Ipv4Addr::LOCALHOST, 7878)), max_running_tasks: 3 }
     }
 }
 
@@ -154,6 +156,9 @@ pub struct ToolsConfig {
     pub memory: bool,
     /// Time limit for one MCP tool call.
     pub mcp_timeout_secs: u64,
+    /// Most images (screenshots and the like) a task keeps in its history.
+    /// Past this, the oldest are replaced by a short note until half remain.
+    pub max_images: usize,
 }
 
 impl Default for ToolsConfig {
@@ -164,6 +169,7 @@ impl Default for ToolsConfig {
             desktop: true,
             memory: true,
             mcp_timeout_secs: 300,
+            max_images: 20,
         }
     }
 }
@@ -180,6 +186,8 @@ pub struct PolicyConfig {
     /// Window titles (or parts of them) where every mouse or keyboard
     /// action needs approval, e.g. password managers and banking.
     pub sensitive_windows: Vec<String>,
+    /// When writes to the memory directory need approval.
+    pub memory: MemoryApproval,
 }
 
 impl Default for PolicyConfig {
@@ -208,8 +216,21 @@ impl Default for PolicyConfig {
             ]
             .map(str::to_owned)
             .to_vec(),
+            memory: MemoryApproval::Guarded,
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MemoryApproval {
+    /// Ask once the task has read web pages, connected-tool results or the
+    /// screen, since those may carry planted instructions.
+    Guarded,
+    /// Ask before every write.
+    Ask,
+    /// Never ask.
+    Auto,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -344,6 +365,9 @@ impl Config {
                 self.llm.max_tokens
             ));
         }
+        if self.server.max_running_tasks == 0 {
+            return Err("server.max_running_tasks must be at least 1".to_owned());
+        }
         if self.llm.max_turns == 0 {
             return Err("llm.max_turns must be at least 1".to_owned());
         }
@@ -375,6 +399,12 @@ impl Config {
             if server.command.trim().is_empty() {
                 return Err(format!("mcp.servers {:?} needs a command", server.name));
             }
+        }
+        if self.tools.max_images < 2 {
+            return Err(format!(
+                "tools.max_images must be at least 2, got {}",
+                self.tools.max_images
+            ));
         }
         if !(1..=3600).contains(&self.tools.shell_timeout_secs) {
             return Err(format!(
@@ -546,6 +576,8 @@ mod tests {
         assert_eq!(config.llm.max_tokens, 64_000);
         assert!(config.llm.refusal_fallback);
         assert_eq!(config.tools.shell_timeout_secs, 120);
+        assert_eq!(config.tools.max_images, 20);
+        assert_eq!(config.policy.memory, MemoryApproval::Guarded);
     }
 
     #[test]
@@ -648,6 +680,10 @@ mod tests {
         assert!(matches!(parse("[llm]\nmax_tokens = 0"), Err(ConfigTextError::Invalid(_))));
         assert!(matches!(parse("[llm]\nmax_turns = 0"), Err(ConfigTextError::Invalid(_))));
         assert!(matches!(
+            parse("[server]\nmax_running_tasks = 0"),
+            Err(ConfigTextError::Invalid(_))
+        ));
+        assert!(matches!(
             parse("[llm]\ncompact_at_tokens = 1000"),
             Err(ConfigTextError::Invalid(_))
         ));
@@ -658,6 +694,12 @@ mod tests {
             Err(ConfigTextError::Invalid(_))
         ));
         assert!(matches!(parse("[policy]\nshell = \"never\""), Err(ConfigTextError::Parse(_))));
+        assert!(matches!(parse("[tools]\nmax_images = 1"), Err(ConfigTextError::Invalid(_))));
+        assert!(matches!(parse("[policy]\nmemory = \"never\""), Err(ConfigTextError::Parse(_))));
+        assert_eq!(
+            parse("[policy]\nmemory = \"ask\"").map(|c| c.policy.memory).ok(),
+            Some(MemoryApproval::Ask)
+        );
         assert!(matches!(
             parse("[policy]\ndesktop = \"sometimes\""),
             Err(ConfigTextError::Parse(_))

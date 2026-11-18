@@ -18,7 +18,7 @@ export function Sidebar({ tasks, selected, onSelect }: Props) {
         <span aria-hidden="true">+</span> 새 업무
       </button>
       {tasks.length === 0 ? (
-        <p className="empty">아직 맡긴 업무가 없습니다. 서버를 다시 시작하면 목록이 비워지며, 기록은 데이터 폴더에 남습니다.</p>
+        <p className="empty">아직 맡긴 업무가 없습니다. 맡긴 업무는 서버를 다시 시작해도 여기에 남습니다.</p>
       ) : (
         <ul>
           {tasks.map((task) => (
