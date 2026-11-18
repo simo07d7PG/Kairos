@@ -218,7 +218,8 @@ mod tests {
         transcript(root.path(), "gone", "2026-10-01T09:00:00+09:00");
         transcript(root.path(), "kept", "2026-10-01T09:00:00+09:00");
         let args = DeleteArgs { ids: vec!["gone".to_owned()], older_than: None };
-        run(args, root.path()).expect("run");
+        let code = run(args, root.path()).expect("run");
+        assert_eq!(code, ExitCode::SUCCESS);
         assert!(!root.path().join("gone").exists());
         assert!(root.path().join("kept").exists());
     }
