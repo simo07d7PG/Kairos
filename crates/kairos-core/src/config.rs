@@ -45,6 +45,9 @@ pub struct LlmConfig {
     pub max_turns: u32,
     /// Retry a request on another model when safety classifiers decline it.
     pub refusal_fallback: bool,
+    /// Summarize older turns once the input reaches this many tokens
+    /// (at least 50000); 0 turns compaction off.
+    pub compact_at_tokens: u32,
 }
 
 impl Default for LlmConfig {
@@ -56,6 +59,7 @@ impl Default for LlmConfig {
             max_tokens: 64_000,
             max_turns: 60,
             refusal_fallback: true,
+            compact_at_tokens: 150_000,
         }
     }
 }
@@ -146,13 +150,21 @@ pub struct ToolsConfig {
     pub web: bool,
     /// Let Kairos see and control the screen (Windows only).
     pub desktop: bool,
+    /// Keep notes (preferences, working procedures) across tasks.
+    pub memory: bool,
     /// Time limit for one MCP tool call.
     pub mcp_timeout_secs: u64,
 }
 
 impl Default for ToolsConfig {
     fn default() -> Self {
-        Self { shell_timeout_secs: 120, web: true, desktop: true, mcp_timeout_secs: 300 }
+        Self {
+            shell_timeout_secs: 120,
+            web: true,
+            desktop: true,
+            memory: true,
+            mcp_timeout_secs: 300,
+        }
     }
 }
 
@@ -334,6 +346,12 @@ impl Config {
         }
         if self.llm.max_turns == 0 {
             return Err("llm.max_turns must be at least 1".to_owned());
+        }
+        if self.llm.compact_at_tokens != 0 && self.llm.compact_at_tokens < 50_000 {
+            return Err(format!(
+                "llm.compact_at_tokens must be 0 (off) or at least 50000, got {}",
+                self.llm.compact_at_tokens
+            ));
         }
         if !(1..=3600).contains(&self.tools.mcp_timeout_secs) {
             return Err(format!(
@@ -629,6 +647,11 @@ mod tests {
         assert!(matches!(parse("[llm]\nmodel = \" \""), Err(ConfigTextError::Invalid(_))));
         assert!(matches!(parse("[llm]\nmax_tokens = 0"), Err(ConfigTextError::Invalid(_))));
         assert!(matches!(parse("[llm]\nmax_turns = 0"), Err(ConfigTextError::Invalid(_))));
+        assert!(matches!(
+            parse("[llm]\ncompact_at_tokens = 1000"),
+            Err(ConfigTextError::Invalid(_))
+        ));
+        assert!(parse("[llm]\ncompact_at_tokens = 0").is_ok());
         assert!(matches!(parse("[llm]\nbase_url = \"ftp://x\""), Err(ConfigTextError::Invalid(_))));
         assert!(matches!(
             parse("[tools]\nshell_timeout_secs = 0"),

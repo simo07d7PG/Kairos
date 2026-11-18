@@ -130,6 +130,8 @@ pub struct MessageRequest {
     pub cache_control: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fallbacks: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub context_management: Option<Value>,
     /// Beta feature IDs, sent in the `anthropic-beta` header.
     #[serde(skip)]
     pub betas: Vec<String>,
@@ -147,6 +149,7 @@ impl MessageRequest {
             output_config: None,
             cache_control: None,
             fallbacks: None,
+            context_management: None,
             betas: Vec::new(),
         }
     }

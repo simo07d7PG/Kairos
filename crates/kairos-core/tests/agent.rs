@@ -94,6 +94,7 @@ fn fixture() -> Fixture {
         mcp_approval: Default::default(),
         mcp_default_approval: McpApproval::ReadOnly,
         mcp_timeout: Duration::from_secs(60),
+        compact_at_tokens: 150_000,
     };
     Fixture { _temp: temp, workdir, dirs, settings, toolbox: Toolbox::default() }
 }
@@ -191,7 +192,12 @@ async fn completes_a_task_with_the_editor_and_shell() {
     assert_eq!(first["thinking"]["type"], "adaptive");
     assert_eq!(first["output_config"]["effort"], "high");
     assert_eq!(first["fallbacks"], "default");
-    assert_eq!(requests[0].header("anthropic-beta"), Some("server-side-fallback-2026-07-01"));
+    assert_eq!(
+        requests[0].header("anthropic-beta"),
+        Some("server-side-fallback-2026-07-01,compact-2026-01-12")
+    );
+    assert_eq!(first["context_management"]["edits"][0]["type"], "compact_20260112");
+    assert_eq!(first["context_management"]["edits"][0]["trigger"]["value"], 150_000);
     let tool_names: Vec<_> =
         first["tools"].as_array().expect("tools").iter().map(|t| t["name"].clone()).collect();
     assert_eq!(
@@ -454,5 +460,62 @@ async fn no_fallback_for_models_without_support() {
     run(&fixture, &server, &host, "Hi").await;
     let request = &server.requests()[0];
     assert!(request.body.get("fallbacks").is_none());
+    assert_eq!(request.header("anthropic-beta"), Some("compact-2026-01-12"));
+}
+
+#[tokio::test]
+async fn compaction_can_be_turned_off() {
+    let mut fixture = fixture();
+    fixture.settings.compact_at_tokens = 0;
+    fixture.settings.refusal_fallback = false;
+    let server =
+        MockServer::start(vec![MockReply::Stream(message_stream(vec![text("hi")], "end_turn"))])
+            .await;
+    run(&fixture, &server, &TestHost::allowing(), "Hi").await;
+    let request = &server.requests()[0];
+    assert!(request.body.get("context_management").is_none());
     assert_eq!(request.header("anthropic-beta"), None);
+}
+
+#[tokio::test]
+async fn memory_notes_persist_and_compaction_blocks_are_replayed() {
+    let mut fixture = fixture();
+    let memories = fixture.dirs.memories.clone();
+    fixture.toolbox.memory = Some(memories.clone());
+    let server = MockServer::start(vec![
+        MockReply::Stream(message_stream(
+            vec![
+                json!({"type": "compaction", "content": "Earlier: the user wants Korean reports."}),
+                tool_use(
+                    "toolu_mem",
+                    "memory",
+                    json!({"command": "create", "path": "/memories/preferences.md", "file_text": "- 보고서는 한국어\n"}),
+                ),
+            ],
+            "tool_use",
+        )),
+        MockReply::Stream(message_stream(vec![text("Saved.")], "end_turn")),
+    ])
+    .await;
+    let host = TestHost::allowing();
+    run(&fixture, &server, &host, "Remember that I want reports in Korean").await;
+
+    assert_eq!(
+        fs::read_to_string(memories.join("preferences.md")).expect("note"),
+        "- 보고서는 한국어\n"
+    );
+    let requests = server.requests();
+    let tools = requests[0].body["tools"].as_array().expect("tools").clone();
+    assert!(tools.iter().any(|t| t["type"] == "memory_20250818" && t["name"] == "memory"));
+    assert!(requests[0].body["system"][0]["text"].as_str().expect("system").contains("# Memory"));
+    let second = &requests[1].body;
+    assert_eq!(
+        second["messages"][1]["content"][0]["type"], "compaction",
+        "the summary goes back unchanged"
+    );
+    let results = tool_results(second);
+    assert_eq!(results[0]["content"], "File created successfully at: /memories/preferences.md");
+    assert!(host.events().iter().any(|e| e.contains(
+        "ToolStarted { name: \"memory\", summary: \"create /memories/preferences.md\" }"
+    )));
 }

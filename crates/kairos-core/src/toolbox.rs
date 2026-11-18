@@ -1,7 +1,7 @@
 //! The optional tools a task can use besides the shell and file editor:
 //! screen control, MCP servers and Anthropic's web tools.
 
-use std::{sync::Arc, time::Duration};
+use std::{path::PathBuf, sync::Arc, time::Duration};
 
 use kairos_desktop::{Desktop, Support};
 use kairos_tools::mcp::{McpHub, ServerSource, ServerSpec};
@@ -18,6 +18,8 @@ pub struct Toolbox {
     pub mcp: Option<Arc<McpHub>>,
     /// Offer web search and web fetch.
     pub web: bool,
+    /// Directory behind the memory tool, when memory is on.
+    pub memory: Option<PathBuf>,
 }
 
 impl std::fmt::Debug for Toolbox {
@@ -26,6 +28,7 @@ impl std::fmt::Debug for Toolbox {
             .field("desktop", &self.desktop.as_ref().map(|d| d.platform()))
             .field("mcp", &self.mcp)
             .field("web", &self.web)
+            .field("memory", &self.memory)
             .finish()
     }
 }
@@ -33,7 +36,7 @@ impl std::fmt::Debug for Toolbox {
 impl Default for Toolbox {
     /// Only the shell and file editor.
     fn default() -> Self {
-        Self { desktop: None, desktop_lock: Arc::default(), mcp: None, web: false }
+        Self { desktop: None, desktop_lock: Arc::default(), mcp: None, web: false, memory: None }
     }
 }
 
@@ -55,7 +58,8 @@ impl Toolbox {
         } else {
             Some(Arc::new(McpHub::connect(specs, MCP_CONNECT_TIMEOUT).await))
         };
-        Self { desktop, desktop_lock: Arc::default(), mcp, web: config.tools.web }
+        let memory = config.tools.memory.then(|| config.data_dirs().memories);
+        Self { desktop, desktop_lock: Arc::default(), mcp, web: config.tools.web, memory }
     }
 }
 

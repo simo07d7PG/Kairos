@@ -16,6 +16,8 @@ pub struct Environment<'a> {
     pub web: bool,
     /// Names of connected MCP servers.
     pub mcp_servers: &'a [String],
+    /// The memory tool is available.
+    pub memory: bool,
 }
 
 pub fn system_prompt(env: &Environment<'_>) -> String {
@@ -48,6 +50,15 @@ You are Kairos, a personal assistant that works directly on the user's own compu
             "\n\n# Connected tools\nTools named `mcp__<server>__<tool>` come from connected services: {}. When one fits the task, prefer it over the shell or the screen.",
             env.mcp_servers.join(", ")
         ));
+    }
+    if env.memory {
+        prompt.push_str(
+            "\n\n# Memory\n\
+- Your memory directory keeps what you learn across tasks. Check it for notes relevant to the task before you start.\n\
+- Record the user's preferences (language, folders, formats, how they like reports) in /memories/preferences.md when you learn them.\n\
+- After a task that took real effort to figure out, save the working procedure briefly in /memories/procedures/<topic>.md so the next similar task goes faster. Update a procedure when you find a better way.\n\
+- Keep notes short and organized. Never store passwords, keys, payment details or other secrets.",
+        );
     }
     if env.web {
         prompt.push_str(
@@ -85,6 +96,7 @@ mod tests {
             desktop,
             web,
             mcp_servers,
+            memory: desktop,
         })
     }
 
@@ -96,7 +108,7 @@ mod tests {
         {
             assert!(prompt.contains(expected), "missing {expected}");
         }
-        for absent in ["# Screen", "# Web", "# Connected tools"] {
+        for absent in ["# Screen", "# Web", "# Connected tools", "# Memory"] {
             assert!(!prompt.contains(absent), "unexpected {absent}");
         }
     }
@@ -108,6 +120,7 @@ mod tests {
         assert!(prompt.contains("# Screen") && prompt.contains("Ctrl+Alt+Esc"));
         assert!(prompt.contains("# Web"));
         assert!(prompt.contains("files, windows-mcp"));
+        assert!(prompt.contains("# Memory") && prompt.contains("/memories/procedures/"));
         assert!(prompt.ends_with("could not do and why."));
     }
 }

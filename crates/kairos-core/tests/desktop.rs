@@ -169,6 +169,7 @@ fn fixture_with(desktop: FakeDesktop) -> Fixture {
         mcp_approval: Default::default(),
         mcp_default_approval: McpApproval::ReadOnly,
         mcp_timeout: Duration::from_secs(60),
+        compact_at_tokens: 150_000,
     };
     Fixture { _temp: temp, workdir, dirs, settings, desktop: Arc::new(desktop), web: false }
 }
@@ -189,6 +190,7 @@ async fn run(fixture: &Fixture, server: &MockServer, host: &TestHost) -> agent::
         desktop_lock: Arc::default(),
         mcp: None,
         web: fixture.web,
+        memory: None,
     };
     agent::run(
         &client,

@@ -5,7 +5,7 @@ use std::{path::Path, sync::Arc, time::Duration};
 use base64::Engine;
 use kairos_desktop::{Action, Desktop, DesktopError};
 use kairos_llm::{Block, ToolUse};
-use kairos_tools::{editor, mcp, shell};
+use kairos_tools::{editor, mcp, memory, shell};
 use serde_json::{Value, json};
 use tokio::sync::OwnedMutexGuard;
 
@@ -59,12 +59,14 @@ const DYNAMIC_WEB_MODELS: &[&str] = &[
 pub(super) struct Offered {
     pub desktop: bool,
     pub web: bool,
+    pub memory: bool,
 }
 
 pub(super) fn offered(settings: &Settings, toolbox: &Toolbox) -> Offered {
     Offered {
         desktop: toolbox.desktop.is_some() && COMPUTER_MODELS.contains(&settings.model.as_str()),
         web: toolbox.web,
+        memory: toolbox.memory.is_some(),
     }
 }
 
@@ -123,6 +125,9 @@ pub(super) fn definitions(settings: &Settings, toolbox: &Toolbox, offered: Offer
             },
         }));
         tools.push(json!({"type": "computer_toolset_20260801"}));
+    }
+    if offered.memory {
+        tools.push(json!({"type": memory::TOOL_TYPE, "name": memory::TOOL_NAME}));
     }
     if offered.web {
         let dynamic = DYNAMIC_WEB_MODELS.iter().any(|prefix| settings.model.starts_with(prefix));
@@ -212,6 +217,11 @@ pub(super) fn describe(tool: &ToolUse<'_>) -> (String, String) {
         }
         ASK_TOOL => field("question"),
         UI_TOOL => "list controls of the window in front".to_owned(),
+        memory::TOOL_NAME => {
+            let path = field("path");
+            let path = if path.is_empty() { field("old_path") } else { path };
+            format!("{} {path}", field("command"))
+        }
         _ => String::new(),
     };
     (tool.name.to_owned(), summary)
@@ -242,6 +252,7 @@ pub(super) async fn execute<H: Host>(
             SHELL_TOOL => run_shell(ctx, tool.input).await.into(),
             editor::TOOL_NAME => run_editor(ctx, tool.input).await.into(),
             ASK_TOOL => ask_user(ctx, tool.input).await.into(),
+            memory::TOOL_NAME => run_memory(ctx, tool.input),
             UI_TOOL => run_ui_elements(ctx, state, tool.input).await,
             other => text(format!("Unknown tool `{other}`."), true),
         }
@@ -329,6 +340,19 @@ async fn ask_user<H: Host>(ctx: &Context<'_, H>, input: &Value) -> Result<String
     match ctx.host.ask(question).await {
         Some(answer) if !answer.trim().is_empty() => Ok(answer),
         _ => Err("The user is not available to answer. Continue with your best judgment and state the assumption in your final report.".to_owned()),
+    }
+}
+
+fn run_memory<H: Host>(ctx: &Context<'_, H>, input: &Value) -> Step {
+    let Some(root) = &ctx.toolbox.memory else {
+        return text("Memory is turned off.", true);
+    };
+    match memory::Memory::new(root.clone()).execute(input) {
+        Ok(memory::Output::Text(output)) => text(output, false),
+        Ok(memory::Output::Blocks(blocks)) => {
+            Step::Done { content: Value::Array(blocks), is_error: false }
+        }
+        Err(error) => text(error, true),
     }
 }
 

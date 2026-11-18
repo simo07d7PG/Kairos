@@ -135,6 +135,14 @@ impl Accumulator {
                 .entry(index)
                 .or_default()
                 .push_str(str_field(delta, "partial_json")),
+            // A compaction summary arrives whole in one delta.
+            "compaction_delta" => {
+                let summary =
+                    ["content", "summary", "text"].iter().find_map(|key| delta.get(*key)).cloned();
+                if let (Some(summary), Some(object)) = (summary, block.as_object_mut()) {
+                    object.insert("content".to_owned(), summary);
+                }
+            }
             "citations_delta" => {
                 if let (Some(citation), Some(object)) =
                     (delta.get("citation"), block.as_object_mut())
@@ -311,6 +319,30 @@ mod tests {
             Some("{\"path\": \"unterminated")
         );
         assert!(!response.invalid_tool_inputs.contains_key("a"));
+    }
+
+    #[test]
+    fn keeps_compaction_summaries() {
+        let (response, _) = run(&[
+            r#"{"type":"message_start","message":{"id":"m","model":"x"}}"#,
+            r#"{"type":"content_block_start","index":0,"content_block":{"type":"compaction","content":null}}"#,
+            r#"{"type":"content_block_delta","index":0,"delta":{"type":"compaction_delta","content":"Summary so far."}}"#,
+            r#"{"type":"content_block_stop","index":0}"#,
+            r#"{"type":"content_block_start","index":1,"content_block":{"type":"text","text":""}}"#,
+            r#"{"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"Continuing."}}"#,
+            r#"{"type":"content_block_stop","index":1}"#,
+            r#"{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":5,"iterations":[{"type":"compaction","input_tokens":180000,"output_tokens":3500},{"type":"message","input_tokens":2000,"output_tokens":5}]}}"#,
+            r#"{"type":"message_stop"}"#,
+        ]);
+        let response = response.expect("complete response");
+        assert_eq!(
+            response.content[0].0,
+            serde_json::json!({"type": "compaction", "content": "Summary so far."})
+        );
+        assert_eq!(response.answer_text(), "Continuing.");
+        // Every block, the compaction included, goes back into the history.
+        assert_eq!(response.content_for_history().len(), 2);
+        assert_eq!(response.usage["iterations"].as_array().map(Vec::len), Some(2));
     }
 
     #[test]

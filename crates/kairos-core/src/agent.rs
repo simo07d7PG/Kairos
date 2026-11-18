@@ -41,6 +41,21 @@ const FALLBACK_MODELS: &[&str] = &[
 ];
 const FALLBACK_BETA: &str = "server-side-fallback-2026-07-01";
 
+/// Model families that support server-side compaction at a token threshold.
+const COMPACTION_MODELS: &[&str] = &[
+    "claude-fable-5",
+    "claude-mythos-5",
+    "claude-opus-5",
+    "claude-opus-4-8",
+    "claude-opus-4-7",
+    "claude-opus-4-6",
+    "claude-sonnet-5",
+    "claude-sonnet-4-6",
+    "claude-haiku-5-5",
+    "claude-haiku-4-5",
+];
+const COMPACTION_BETA: &str = "compact-2026-01-12";
+
 /// Everything the loop needs from the configuration.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Settings {
@@ -61,6 +76,8 @@ pub struct Settings {
     /// Approval mode for servers not in `mcp_approval` (the Windows registry).
     pub mcp_default_approval: McpApproval,
     pub mcp_timeout: Duration,
+    /// Input tokens that trigger server-side compaction; 0 is off.
+    pub compact_at_tokens: u32,
 }
 
 impl Settings {
@@ -81,6 +98,7 @@ impl Settings {
             mcp_approval: config.mcp.servers.iter().map(|s| (s.name.clone(), s.approval)).collect(),
             mcp_default_approval: config.mcp.windows_registry_approval,
             mcp_timeout: Duration::from_secs(config.tools.mcp_timeout_secs),
+            compact_at_tokens: config.llm.compact_at_tokens,
         }
     }
 }
@@ -249,6 +267,7 @@ pub async fn run<H: Host>(
         desktop: offered.desktop,
         web: offered.web,
         mcp_servers: &mcp_servers,
+        memory: offered.memory,
     });
     let tool_definitions = tools::definitions(settings, toolbox, offered);
     let editor = editor::Editor::new(task.workdir.to_path_buf(), Some(task_dir.join("backups")));
@@ -465,6 +484,15 @@ fn build_request(
     if settings.refusal_fallback && FALLBACK_MODELS.contains(&settings.model.as_str()) {
         request.fallbacks = Some(json!("default"));
         request.betas.push(FALLBACK_BETA.to_owned());
+    }
+    if settings.compact_at_tokens > 0
+        && COMPACTION_MODELS.iter().any(|prefix| settings.model.starts_with(prefix))
+    {
+        request.context_management = Some(json!({"edits": [{
+            "type": "compact_20260112",
+            "trigger": {"type": "input_tokens", "value": settings.compact_at_tokens},
+        }]}));
+        request.betas.push(COMPACTION_BETA.to_owned());
     }
     request
 }
