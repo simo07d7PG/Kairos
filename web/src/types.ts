@@ -9,9 +9,19 @@ export type Status =
   | "budget_exceeded"
   | "turn_limit"
   | "failed"
-  | "stopped";
+  | "stopped"
+  | "interrupted";
 
 export const ACTIVE: ReadonlySet<Status> = new Set(["running", "waiting_approval", "waiting_answer"]);
+
+/** Ended before the work was done, so the task can be continued. */
+export const RESUMABLE: ReadonlySet<Status> = new Set([
+  "interrupted",
+  "stopped",
+  "turn_limit",
+  "budget_exceeded",
+  "failed",
+]);
 
 export interface TaskSummary {
   id: string;
@@ -39,6 +49,7 @@ export type TaskEvent =
   | { type: "approval_resolved"; id: number; approved: boolean }
   | { type: "question_asked"; id: number; question: string }
   | { type: "question_answered"; id: number; answer: string | null }
+  | { type: "resumed" }
   | {
       type: "finished";
       status: Status;

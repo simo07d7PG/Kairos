@@ -78,6 +78,7 @@ export const api = {
       ask_every_command: askEveryCommand,
     }),
   stop: (id: string) => request<void>("POST", `/api/tasks/${encodeURIComponent(id)}/stop`),
+  resume: (id: string) => request<TaskSummary>("POST", `/api/tasks/${encodeURIComponent(id)}/resume`),
   approve: (id: string, requestId: number, approved: boolean) =>
     request<void>("POST", `/api/tasks/${encodeURIComponent(id)}/approvals/${requestId}`, { approved }),
   answer: (id: string, requestId: number, answer: string) =>

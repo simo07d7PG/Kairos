@@ -2,6 +2,7 @@
 
 mod auth;
 mod doctor;
+mod history;
 mod lab;
 mod run;
 mod serve;
@@ -42,6 +43,14 @@ enum Command {
     },
     /// Carry out a task, e.g. `kairos run "summarize the PDFs in this folder"`.
     Run(run::RunArgs),
+    /// List recent tasks.
+    Tasks {
+        /// How many to show.
+        #[arg(long, short = 'n', default_value_t = 20)]
+        limit: usize,
+    },
+    /// Continue a task that stopped before finishing.
+    Resume(run::ResumeArgs),
     /// Manage the Claude API key.
     Auth {
         #[command(subcommand)]
@@ -120,6 +129,25 @@ fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             let _guard =
                 logging::init(LogOptions { filter, log_dir: Some(dirs.logs), ..log_options })?;
             run::run(args, loaded.config)
+        }
+        Command::Tasks { limit } => {
+            let _guard = logging::init(log_options)?;
+            let loaded = config::load(config_path.as_deref())?;
+            print!(
+                "{}",
+                history::render(&history::list(&loaded.config.data_dirs().workspaces, limit))
+            );
+            Ok(ExitCode::SUCCESS)
+        }
+        Command::Resume(args) => {
+            let loaded = config::load(config_path.as_deref())?;
+            let dirs = loaded.config.data_dirs();
+            dirs.ensure()?;
+            let filter =
+                log_options.filter.clone().or_else(|| (!cli.verbose).then(|| "warn".to_owned()));
+            let _guard =
+                logging::init(LogOptions { filter, log_dir: Some(dirs.logs), ..log_options })?;
+            run::resume(args, loaded.config)
         }
         Command::Lab { command } => {
             let _guard = logging::init(log_options)?;

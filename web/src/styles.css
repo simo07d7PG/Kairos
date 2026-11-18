@@ -472,8 +472,13 @@ input:focus {
   font-variant-numeric: tabular-nums;
 }
 
-.task-heading .danger {
+.task-heading .danger,
+.task-heading .compact {
   margin-left: auto;
+}
+
+.secondary.compact {
+  padding: 4px 12px;
 }
 
 .workdir {

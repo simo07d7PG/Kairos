@@ -4,9 +4,15 @@
 //! reloaded) can replay everything before following live updates.
 //! Approvals and questions wait on a channel until the user answers in the
 //! browser or the task is stopped.
+//!
+//! Every task's summary and log are saved as `task.json` in its directory,
+//! so the list survives a restart. Tasks that were running when the server
+//! went away come back as interrupted and can be resumed from their
+//! transcript.
 
 use std::{
-    path::PathBuf,
+    fs,
+    path::{Path, PathBuf},
     sync::{
         Arc, Mutex, MutexGuard, PoisonError,
         atomic::{AtomicU64, Ordering},
@@ -15,7 +21,7 @@ use std::{
 
 use kairos_core::{
     DataDirs,
-    agent::{self, AgentEvent, ApprovalRequest, Host, Outcome, Settings, Task},
+    agent::{self, AgentEvent, ApprovalRequest, Host, Outcome, Resume, Settings, Task, Transcript},
     config::ShellApproval,
     toolbox::Toolbox,
 };
@@ -28,6 +34,9 @@ pub type ClientFactory = Arc<dyn Fn() -> Result<Client, String> + Send + Sync>;
 
 const EVENT_BUFFER: usize = 4096;
 const MAX_PROMPT_CHARS: usize = 50_000;
+/// How many saved tasks are loaded at startup, newest first.
+const MAX_LOADED: usize = 200;
+const SNAPSHOT_FILE: &str = "task.json";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -41,35 +50,91 @@ pub enum Status {
     TurnLimit,
     Failed,
     Stopped,
+    /// The server went away while the task was running.
+    Interrupted,
 }
 
 impl Status {
     pub fn is_active(self) -> bool {
         matches!(self, Self::Running | Self::WaitingApproval | Self::WaitingAnswer)
     }
+
+    /// Ended before finishing the work, so it can be continued.
+    pub fn is_resumable(self) -> bool {
+        matches!(
+            self,
+            Self::Interrupted
+                | Self::Stopped
+                | Self::TurnLimit
+                | Self::BudgetExceeded
+                | Self::Failed
+        )
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum TaskEvent {
-    TurnStarted { turn: u32 },
-    BlockStarted { kind: String },
-    Text { text: String },
-    Thinking { text: String },
-    Retrying { attempt: u32 },
-    ToolStarted { name: String, summary: String },
-    ToolFinished { ok: bool, output: String },
-    TurnFinished { cost_usd: f64 },
-    ServerTool { name: String },
-    Waiting { reason: String },
-    ApprovalRequested { id: u64, action: String, reasons: Vec<String> },
-    ApprovalResolved { id: u64, approved: bool },
-    QuestionAsked { id: u64, question: String },
-    QuestionAnswered { id: u64, answer: Option<String> },
-    Finished { status: Status, message: String, answer: Option<String>, transcript: Option<String> },
+    TurnStarted {
+        turn: u32,
+    },
+    BlockStarted {
+        kind: String,
+    },
+    Text {
+        text: String,
+    },
+    Thinking {
+        text: String,
+    },
+    Retrying {
+        attempt: u32,
+    },
+    ToolStarted {
+        name: String,
+        summary: String,
+    },
+    ToolFinished {
+        ok: bool,
+        output: String,
+    },
+    TurnFinished {
+        cost_usd: f64,
+    },
+    ServerTool {
+        name: String,
+    },
+    Waiting {
+        reason: String,
+    },
+    ApprovalRequested {
+        id: u64,
+        action: String,
+        reasons: Vec<String>,
+    },
+    ApprovalResolved {
+        id: u64,
+        approved: bool,
+    },
+    QuestionAsked {
+        id: u64,
+        question: String,
+    },
+    QuestionAnswered {
+        id: u64,
+        answer: Option<String>,
+    },
+    /// The task was continued after it had ended.
+    Resumed,
+    Finished {
+        status: Status,
+        message: String,
+        answer: Option<String>,
+        transcript: Option<String>,
+    },
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TaskSummary {
     pub id: String,
     pub prompt: String,
@@ -81,7 +146,7 @@ pub struct TaskSummary {
     pub ask_every_command: bool,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TaskSnapshot {
     pub task: TaskSummary,
     pub events: Vec<TaskEvent>,
@@ -108,9 +173,38 @@ struct TaskEntry {
     state: Mutex<TaskState>,
     events: broadcast::Sender<TaskEvent>,
     next_request: AtomicU64,
+    /// The task's directory under `workspaces`.
+    dir: PathBuf,
+    /// Keeps saves in order.
+    save_lock: Mutex<()>,
 }
 
 impl TaskEntry {
+    fn new(snapshot: TaskSnapshot, dir: PathBuf) -> Arc<Self> {
+        let (events, _) = broadcast::channel(EVENT_BUFFER);
+        Arc::new(Self {
+            state: Mutex::new(TaskState {
+                summary: snapshot.task,
+                log: snapshot.events,
+                pending: None,
+                abort: None,
+            }),
+            events,
+            next_request: AtomicU64::new(0),
+            dir,
+            save_lock: Mutex::new(()),
+        })
+    }
+
+    /// Writes `task.json`; a failure is logged and otherwise ignored.
+    fn save(&self) {
+        let _order = self.save_lock.lock().unwrap_or_else(PoisonError::into_inner);
+        let snapshot = self.snapshot();
+        if let Err(error) = write_atomic(&self.dir.join(SNAPSHOT_FILE), &snapshot) {
+            tracing::warn!(%error, dir = %self.dir.display(), "cannot save task");
+        }
+    }
+
     fn lock(&self) -> MutexGuard<'_, TaskState> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -127,9 +221,9 @@ impl TaskEntry {
             TaskEvent::TurnFinished { cost_usd } => summary.cost_usd = *cost_usd,
             TaskEvent::ApprovalRequested { .. } => summary.status = Status::WaitingApproval,
             TaskEvent::QuestionAsked { .. } => summary.status = Status::WaitingAnswer,
-            TaskEvent::ApprovalResolved { .. } | TaskEvent::QuestionAnswered { .. } => {
-                summary.status = Status::Running
-            }
+            TaskEvent::ApprovalResolved { .. }
+            | TaskEvent::QuestionAnswered { .. }
+            | TaskEvent::Resumed => summary.status = Status::Running,
             TaskEvent::Finished { status, .. } => summary.status = *status,
             _ => {}
         }
@@ -142,7 +236,19 @@ impl TaskEntry {
             }
             _ => state.log.push(event.clone()),
         }
+        drop(state);
+        // Streaming pieces are saved with the next milestone.
+        let milestone = !matches!(
+            event,
+            TaskEvent::Text { .. }
+                | TaskEvent::Thinking { .. }
+                | TaskEvent::BlockStarted { .. }
+                | TaskEvent::Retrying { .. }
+        );
         let _ = self.events.send(event);
+        if milestone {
+            self.save();
+        }
     }
 
     fn snapshot(&self) -> TaskSnapshot {
@@ -233,13 +339,14 @@ impl TaskManager {
         default_workdir: PathBuf,
         client: ClientFactory,
     ) -> Self {
+        let tasks = load_saved(&dirs.workspaces);
         Self {
             settings,
             toolbox: Arc::new(toolbox),
             dirs,
             default_workdir,
             client,
-            tasks: Mutex::default(),
+            tasks: Mutex::new(tasks),
         }
     }
 
@@ -323,13 +430,20 @@ impl TaskManager {
             )?;
         let client = (self.client)().map_err(TaskError::Unavailable)?;
 
-        let mut settings = self.settings.clone();
-        if request.ask_every_command {
-            settings.shell_approval = ShellApproval::Ask;
-        }
         let now = chrono::Local::now();
+        let mut tasks = self.tasks();
+        let mut number = tasks.len() + 1;
+        let id = loop {
+            let id = format!("{}-{number:04}", now.format("%Y%m%d-%H%M%S"));
+            let taken = tasks.iter().any(|entry| entry.lock().summary.id == id)
+                || self.dirs.workspaces.join(&id).exists();
+            if !taken {
+                break id;
+            }
+            number += 1;
+        };
         let summary = TaskSummary {
-            id: format!("{}-{:04}", now.format("%Y%m%d-%H%M%S"), self.tasks().len() + 1),
+            id: id.clone(),
             prompt: prompt.clone(),
             workdir: workdir.display().to_string(),
             status: Status::Running,
@@ -338,38 +452,81 @@ impl TaskManager {
             cost_usd: 0.0,
             ask_every_command: request.ask_every_command,
         };
-        let (events, _) = broadcast::channel(EVENT_BUFFER);
-        let entry = Arc::new(TaskEntry {
-            state: Mutex::new(TaskState {
-                summary: summary.clone(),
-                log: Vec::new(),
-                pending: None,
-                abort: None,
-            }),
-            events,
-            next_request: AtomicU64::new(0),
-        });
+        let dir = self.dirs.workspaces.join(&id);
+        fs::create_dir_all(&dir).map_err(|error| {
+            TaskError::Unavailable(format!("{} 폴더를 만들 수 없습니다: {error}", dir.display()))
+        })?;
+        let entry = TaskEntry::new(TaskSnapshot { task: summary.clone(), events: Vec::new() }, dir);
+        entry.save();
+        tasks.push(entry.clone());
+        drop(tasks);
 
+        self.spawn(&entry, client, request.ask_every_command, prompt, workdir, None);
+        tracing::info!(%id, "task started");
+        Ok(summary)
+    }
+
+    /// Continues a task that ended before finishing, from its transcript.
+    pub fn resume(&self, id: &str) -> Result<TaskSummary, TaskError> {
+        let entry = self.find(id)?;
+        let summary = entry.lock().summary.clone();
+        if !summary.status.is_resumable() {
+            return Err(TaskError::Conflict("이어서 진행할 수 없는 업무입니다.".to_owned()));
+        }
+        let workdir = PathBuf::from(&summary.workdir);
+        if !workdir.is_dir() {
+            return Err(TaskError::BadRequest(format!(
+                "작업 폴더 {}가 없습니다.",
+                workdir.display()
+            )));
+        }
+        // Without a transcript the task never finished a turn; start over.
+        let resume = if entry.dir.join(Transcript::FILE).exists() {
+            let transcript = Transcript::load(&entry.dir).map_err(|error| {
+                TaskError::Unavailable(format!("업무 기록을 읽을 수 없습니다: {error}"))
+            })?;
+            Some(transcript.into_resume())
+        } else {
+            None
+        };
+        let client = (self.client)().map_err(TaskError::Unavailable)?;
+        {
+            let mut state = entry.lock();
+            if !state.summary.status.is_resumable() {
+                return Err(TaskError::Conflict("이미 다시 시작한 업무입니다.".to_owned()));
+            }
+            state.summary.status = Status::Running;
+        }
+        entry.push(TaskEvent::Resumed);
+        self.spawn(&entry, client, summary.ask_every_command, summary.prompt, workdir, resume);
+        tracing::info!(%id, "task resumed");
+        Ok(entry.lock().summary.clone())
+    }
+
+    fn spawn(
+        &self,
+        entry: &Arc<TaskEntry>,
+        client: Client,
+        ask_every_command: bool,
+        prompt: String,
+        workdir: PathBuf,
+        resume: Option<Resume>,
+    ) {
+        let mut settings = self.settings.clone();
+        if ask_every_command {
+            settings.shell_approval = ShellApproval::Ask;
+        }
         let dirs = self.dirs.clone();
         let toolbox = self.toolbox.clone();
         let task_entry = entry.clone();
+        let id = entry.lock().summary.id.clone();
         let handle = tokio::spawn(async move {
             let host = WebHost { entry: task_entry.clone() };
-            let result = agent::run(
-                &client,
-                &settings,
-                &toolbox,
-                &host,
-                &dirs,
-                Task { prompt: &prompt, workdir: &workdir },
-            )
-            .await;
+            let task = Task { id: Some(&id), resume, ..Task::new(&prompt, &workdir) };
+            let result = agent::run(&client, &settings, &toolbox, &host, &dirs, task).await;
             task_entry.push(finished_event(result));
         });
         entry.lock().abort = Some(handle.abort_handle());
-        self.tasks().push(entry);
-        tracing::info!(id = %summary.id, "task started");
-        Ok(summary)
     }
 
     pub fn approve(&self, id: &str, request_id: u64, approved: bool) -> Result<(), TaskError> {
@@ -414,6 +571,12 @@ impl TaskManager {
     /// Stops a running task. Its shell commands are killed and nothing
     /// further is sent to Claude.
     pub fn stop(&self, id: &str) -> Result<(), TaskError> {
+        self.halt(id, Status::Stopped, "사용자가 중단했습니다.")?;
+        tracing::info!(%id, "task stopped");
+        Ok(())
+    }
+
+    fn halt(&self, id: &str, status: Status, message: &str) -> Result<(), TaskError> {
         let entry = self.find(id)?;
         {
             let mut state = entry.lock();
@@ -426,16 +589,16 @@ impl TaskManager {
             }
         }
         entry.push(TaskEvent::Finished {
-            status: Status::Stopped,
-            message: "사용자가 중단했습니다.".to_owned(),
+            status,
+            message: message.to_owned(),
             answer: None,
-            transcript: None,
+            transcript: transcript_path(&entry.dir),
         });
-        tracing::info!(%id, "task stopped");
         Ok(())
     }
 
-    /// Stops every running task, e.g. when the server shuts down.
+    /// Stops every running task when the server shuts down. They are kept
+    /// as interrupted so they can be resumed after the next start.
     pub fn stop_all(&self) {
         let ids: Vec<String> = self
             .tasks()
@@ -446,7 +609,7 @@ impl TaskManager {
             })
             .collect();
         for id in ids {
-            let _ = self.stop(&id);
+            let _ = self.halt(&id, Status::Interrupted, SHUTDOWN_MESSAGE);
         }
     }
 }
@@ -463,7 +626,7 @@ fn finished_event(result: Result<agent::Report, agent::AgentError>) -> TaskEvent
             };
         }
     };
-    let transcript = Some(report.task_dir.join("transcript.json").display().to_string());
+    let transcript = transcript_path(&report.task_dir);
     let (status, message, answer) = match report.outcome {
         Outcome::Completed { answer } => {
             (Status::Completed, "업무를 마쳤습니다.".to_owned(), Some(answer))
@@ -502,6 +665,69 @@ fn finished_event(result: Result<agent::Report, agent::AgentError>) -> TaskEvent
         }
     };
     TaskEvent::Finished { status, message, answer, transcript }
+}
+
+const SHUTDOWN_MESSAGE: &str =
+    "서버가 종료되어 업무를 멈췄습니다. 다시 시작한 뒤 '이어서 진행'으로 계속할 수 있습니다.";
+const RESTART_MESSAGE: &str =
+    "서버가 다시 시작되어 업무가 중단되었습니다. '이어서 진행'으로 계속할 수 있습니다.";
+
+fn transcript_path(dir: &Path) -> Option<String> {
+    let path = dir.join(Transcript::FILE);
+    path.exists().then(|| path.display().to_string())
+}
+
+/// Writes JSON through a temporary file so a crash never leaves half a file.
+fn write_atomic<T: Serialize>(path: &Path, value: &T) -> std::io::Result<()> {
+    let bytes = serde_json::to_vec(value).map_err(std::io::Error::other)?;
+    let temporary = path.with_extension("json.tmp");
+    fs::write(&temporary, bytes)?;
+    fs::rename(&temporary, path)
+}
+
+/// Loads saved tasks, oldest first. Tasks that were still running are
+/// marked interrupted.
+fn load_saved(workspaces: &Path) -> Vec<Arc<TaskEntry>> {
+    let Ok(dirs) = fs::read_dir(workspaces) else {
+        return Vec::new();
+    };
+    let mut snapshots: Vec<(TaskSnapshot, PathBuf)> = dirs
+        .flatten()
+        .filter_map(|dir| {
+            let dir = dir.path();
+            let text = fs::read_to_string(dir.join(SNAPSHOT_FILE)).ok()?;
+            match serde_json::from_str::<TaskSnapshot>(&text) {
+                Ok(snapshot) => Some((snapshot, dir)),
+                Err(error) => {
+                    tracing::warn!(%error, dir = %dir.display(), "skipping unreadable task");
+                    None
+                }
+            }
+        })
+        .collect();
+    snapshots.sort_by(|a, b| a.0.task.created_at.cmp(&b.0.task.created_at));
+    let skip = snapshots.len().saturating_sub(MAX_LOADED);
+    snapshots
+        .into_iter()
+        .skip(skip)
+        .map(|(mut snapshot, dir)| {
+            let interrupted = snapshot.task.status.is_active();
+            if interrupted {
+                snapshot.task.status = Status::Interrupted;
+                snapshot.events.push(TaskEvent::Finished {
+                    status: Status::Interrupted,
+                    message: RESTART_MESSAGE.to_owned(),
+                    answer: None,
+                    transcript: transcript_path(&dir),
+                });
+            }
+            let entry = TaskEntry::new(snapshot, dir);
+            if interrupted {
+                entry.save();
+            }
+            entry
+        })
+        .collect()
 }
 
 /// Removes the `\\?\` prefix `canonicalize` adds on Windows.

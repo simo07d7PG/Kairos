@@ -10,6 +10,7 @@ export const STATUS_LABEL: Record<Status, string> = {
   turn_limit: "반복 한도",
   failed: "실패",
   stopped: "중단됨",
+  interrupted: "끊김",
 };
 
 export type Tone = "active" | "attention" | "good" | "bad" | "muted";
@@ -25,6 +26,7 @@ export function statusTone(status: Status): Tone {
     case "completed":
       return "good";
     case "stopped":
+    case "interrupted":
       return "muted";
     default:
       return "bad";

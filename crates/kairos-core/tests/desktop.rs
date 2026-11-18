@@ -198,7 +198,7 @@ async fn run(fixture: &Fixture, server: &MockServer, host: &TestHost) -> agent::
         &toolbox,
         host,
         &fixture.dirs,
-        Task { prompt: "do it", workdir: &fixture.workdir },
+        Task::new("do it", &fixture.workdir),
     )
     .await
     .expect("agent run")

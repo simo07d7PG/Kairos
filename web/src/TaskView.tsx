@@ -3,7 +3,7 @@ import { AuthError, api, followTask } from "./api";
 import { Markdown } from "./Markdown";
 import { STATUS_LABEL, TOOL_LABEL, actionLabel, formatCost, reasonLabel, statusTone } from "./format";
 import { apply, build, emptyTimeline, type Item, type Timeline } from "./timeline";
-import { ACTIVE, type TaskSummary } from "./types";
+import { ACTIVE, RESUMABLE, type TaskSummary } from "./types";
 
 interface Props {
   taskId: string;
@@ -40,7 +40,12 @@ export function TaskView({ taskId, onAuthError, onSummary }: Props) {
             if (event.type === "turn_finished") next.cost_usd = event.cost_usd;
             if (event.type === "approval_requested") next.status = "waiting_approval";
             if (event.type === "question_asked") next.status = "waiting_answer";
-            if (event.type === "approval_resolved" || event.type === "question_answered") next.status = "running";
+            if (
+              event.type === "approval_resolved" ||
+              event.type === "question_answered" ||
+              event.type === "resumed"
+            )
+              next.status = "running";
             if (event.type === "finished") next.status = event.status;
             return next;
           });
@@ -68,7 +73,7 @@ export function TaskView({ taskId, onAuthError, onSummary }: Props) {
     if (element) stickToBottom.current = element.scrollHeight - element.scrollTop - element.clientHeight < 80;
   }
 
-  async function run(action: () => Promise<void>) {
+  async function run(action: () => Promise<unknown>) {
     setError(null);
     try {
       await action();
@@ -99,6 +104,11 @@ export function TaskView({ taskId, onAuthError, onSummary }: Props) {
           {active && (
             <button type="button" className="danger" onClick={() => void run(() => api.stop(taskId))}>
               중단
+            </button>
+          )}
+          {RESUMABLE.has(summary.status) && (
+            <button type="button" className="secondary compact" onClick={() => void run(() => api.resume(taskId))}>
+              이어서 진행
             </button>
           )}
         </div>

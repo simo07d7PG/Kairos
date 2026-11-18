@@ -1,4 +1,5 @@
-//! `kairos run`: carries out one task in the terminal.
+//! `kairos run` carries out one task in the terminal; `kairos resume`
+//! continues one that ended early.
 
 use std::{path::PathBuf, process::ExitCode};
 
@@ -7,7 +8,7 @@ use anstyle::Style;
 use anyhow::{Context, bail};
 use kairos_core::{
     Config,
-    agent::{self, BudgetScope, Outcome, Settings, Task},
+    agent::{self, BudgetScope, Outcome, Resume, Settings, Task, Transcript},
     config::{Effort, ShellApproval},
     secrets,
     toolbox::Toolbox,
@@ -50,6 +51,46 @@ pub struct RunArgs {
     pub approve_all: bool,
 }
 
+#[derive(Debug, clap::Args)]
+pub struct ResumeArgs {
+    /// Task ID, as shown by `kairos tasks`.
+    #[arg(value_name = "ID")]
+    pub id: String,
+
+    /// Most further model turns the task may take.
+    #[arg(long, value_name = "N")]
+    pub max_turns: Option<u32>,
+
+    /// Ask before every shell command.
+    #[arg(long, conflicts_with = "approve_all")]
+    pub ask: bool,
+
+    /// Approve every action without asking, deletions included.
+    #[arg(long)]
+    pub approve_all: bool,
+}
+
+/// What to run, after the arguments are checked.
+struct Job {
+    prompt: String,
+    workdir: PathBuf,
+    id: String,
+    resume: Option<Resume>,
+}
+
+fn adjust(settings: &mut Settings, max_turns: Option<u32>, ask: bool) -> anyhow::Result<()> {
+    if let Some(turns) = max_turns {
+        if turns == 0 {
+            bail!("--max-turns must be at least 1");
+        }
+        settings.max_turns = turns;
+    }
+    if ask {
+        settings.shell_approval = ShellApproval::Ask;
+    }
+    Ok(())
+}
+
 pub fn run(args: RunArgs, config: Config) -> anyhow::Result<ExitCode> {
     let mut settings = Settings::from_config(&config);
     if let Some(model) = args.model {
@@ -58,15 +99,7 @@ pub fn run(args: RunArgs, config: Config) -> anyhow::Result<ExitCode> {
     if let Some(effort) = args.effort {
         settings.effort = effort;
     }
-    if let Some(turns) = args.max_turns {
-        if turns == 0 {
-            bail!("--max-turns must be at least 1");
-        }
-        settings.max_turns = turns;
-    }
-    if args.ask {
-        settings.shell_approval = ShellApproval::Ask;
-    }
+    adjust(&mut settings, args.max_turns, args.ask)?;
 
     let workdir = match args.dir {
         Some(dir) => dir,
@@ -79,7 +112,54 @@ pub fn run(args: RunArgs, config: Config) -> anyhow::Result<ExitCode> {
         bail!("{} is not a directory", workdir.display());
     }
     let workdir = strip_verbatim(workdir);
+    let job = Job {
+        prompt: args.task.join(" "),
+        workdir,
+        id: chrono::Local::now().format("%Y%m%d-%H%M%S-%3f").to_string(),
+        resume: None,
+    };
+    execute(&config, settings, job, args.approve_all)
+}
 
+pub fn resume(args: ResumeArgs, config: Config) -> anyhow::Result<ExitCode> {
+    let mut settings = Settings::from_config(&config);
+    adjust(&mut settings, args.max_turns, args.ask)?;
+    let dirs = config.data_dirs();
+    let task_dir = dirs.workspaces.join(&args.id);
+    if args.id.contains(['/', '\\']) || args.id.starts_with('.') || !task_dir.is_dir() {
+        bail!("no task {} (see `kairos tasks`)", args.id);
+    }
+    let transcript = Transcript::load(&task_dir).map_err(anyhow::Error::msg)?;
+    match &transcript.outcome {
+        Some(Outcome::Completed { .. }) => {
+            bail!("task {} is already done; start a new task for follow-up work", args.id)
+        }
+        Some(Outcome::Refused { .. }) => bail!("Claude declined task {}", args.id),
+        _ => {}
+    }
+    let workdir = PathBuf::from(&transcript.workdir);
+    if !workdir.is_dir() {
+        bail!("the task's working directory {} no longer exists", workdir.display());
+    }
+    if transcript.model != settings.model {
+        // Preserved thinking and the prompt cache are tied to the model.
+        settings.model = transcript.model.clone();
+    }
+    let job = Job {
+        prompt: transcript.task.clone(),
+        workdir,
+        id: args.id,
+        resume: Some(transcript.into_resume()),
+    };
+    execute(&config, settings, job, args.approve_all)
+}
+
+fn execute(
+    config: &Config,
+    settings: Settings,
+    job: Job,
+    approve_all: bool,
+) -> anyhow::Result<ExitCode> {
     let Some((api_key, _source)) = secrets::api_key() else {
         bail!(if secrets::store_supported() {
             "no API key found; run `kairos auth set` or set ANTHROPIC_API_KEY"
@@ -94,30 +174,40 @@ pub fn run(args: RunArgs, config: Config) -> anyhow::Result<ExitCode> {
 
     let dirs = config.data_dirs();
     dirs.ensure()?;
-    if args.approve_all {
+    if approve_all {
         terminal::warn(
             "--approve-all is on: deletions, sending and system changes will run without asking",
         );
     }
 
-    let prompt = args.task.join(" ");
+    if let Some(resume) = &job.resume {
+        println!(
+            "{DIM}Resuming task {} after {} turn{}: {}{DIM:#}",
+            job.id,
+            resume.turns,
+            if resume.turns == 1 { "" } else { "s" },
+            first_line(&job.prompt)
+        );
+    }
     println!(
         "{DIM}Kairos · {} ({}) · {}{DIM:#}\n",
         settings.model,
         settings.effort.as_str(),
-        workdir.display()
+        job.workdir.display()
     );
 
-    let host = TerminalHost::new(args.approve_all);
+    let host = TerminalHost::new(approve_all);
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
         .context("cannot start async runtime")?;
-    let toolbox = runtime.block_on(Toolbox::from_config(&config));
+    let toolbox = runtime.block_on(Toolbox::from_config(config));
     describe_toolbox(&toolbox);
+    let task =
+        Task { id: Some(&job.id), resume: job.resume, ..Task::new(&job.prompt, &job.workdir) };
     let result = runtime.block_on(async {
         tokio::select! {
-            result = agent::run(&client, &settings, &toolbox, &host, &dirs, Task { prompt: &prompt, workdir: &workdir }) => Some(result),
+            result = agent::run(&client, &settings, &toolbox, &host, &dirs, task) => Some(result),
             _ = tokio::signal::ctrl_c() => None,
         }
     });
@@ -126,20 +216,23 @@ pub fn run(args: RunArgs, config: Config) -> anyhow::Result<ExitCode> {
     runtime.shutdown_background();
 
     let Some(result) = result else {
-        println!(
-            "{BOLD}■ Stopped{BOLD:#} by Ctrl+C. The transcript so far is under {}",
-            dirs.workspaces.display()
-        );
+        println!("{BOLD}■ Stopped{BOLD:#} by Ctrl+C. Continue with `kairos resume {}`", job.id);
         return Ok(ExitCode::from(130));
     };
-    let report = result?;
+    let report = match result {
+        Ok(report) => report,
+        Err(error) => {
+            return Err(anyhow::Error::new(error)
+                .context(format!("task stopped; continue with `kairos resume {}`", job.id)));
+        }
+    };
 
     let footer = format!(
         "{} turn{} · {} · {}",
         report.turns,
         if report.turns == 1 { "" } else { "s" },
         describe_cost(report.cost_usd),
-        report.task_dir.join("transcript.json").display()
+        report.task_dir.join(Transcript::FILE).display()
     );
     let (headline, code) = match &report.outcome {
         Outcome::Completed { .. } => ("✓ Done".to_owned(), ExitCode::SUCCESS),
@@ -168,7 +261,17 @@ pub fn run(args: RunArgs, config: Config) -> anyhow::Result<ExitCode> {
         Outcome::Stopped { reason } => (format!("■ {reason}"), ExitCode::from(130)),
     };
     println!("{BOLD}{headline}{BOLD:#}  {DIM}{footer}{DIM:#}");
+    if !matches!(report.outcome, Outcome::Completed { .. } | Outcome::Refused { .. }) {
+        println!("{DIM}Continue with `kairos resume {}`{DIM:#}", job.id);
+    }
     Ok(code)
+}
+
+pub fn first_line(text: &str) -> String {
+    let line = text.lines().find(|l| !l.trim().is_empty()).unwrap_or("").trim();
+    let mut chars = line.chars();
+    let short: String = chars.by_ref().take(60).collect();
+    if chars.next().is_some() { format!("{short}…") } else { short }
 }
 
 /// One line per optional tool, so the user knows what the task can use.
@@ -212,6 +315,12 @@ fn strip_verbatim(path: PathBuf) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn first_line_is_trimmed_and_shortened() {
+        assert_eq!(first_line("\n  hello\nworld"), "hello");
+        assert_eq!(first_line(&"가".repeat(61)), format!("{}…", "가".repeat(60)));
+    }
 
     #[test]
     fn costs_are_rounded_for_display() {

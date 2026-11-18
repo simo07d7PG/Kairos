@@ -9,7 +9,9 @@ use std::{
 
 use kairos_core::{
     DataDirs,
-    agent::{self, AgentEvent, ApprovalRequest, BudgetScope, Host, Outcome, Settings, Task},
+    agent::{
+        self, AgentEvent, ApprovalRequest, BudgetScope, Host, Outcome, Settings, Task, Transcript,
+    },
     config::{ApprovalCategory, DesktopApproval, Effort, McpApproval, ShellApproval},
     toolbox::Toolbox,
     usage::Ledger,
@@ -140,7 +142,7 @@ async fn run(
         &fixture.toolbox,
         host,
         &fixture.dirs,
-        Task { prompt, workdir: &fixture.workdir },
+        Task::new(prompt, &fixture.workdir),
     )
     .await
     .expect("agent run")
@@ -231,7 +233,7 @@ async fn completes_a_task_with_the_editor_and_shell() {
     )
     .expect("json");
     assert_eq!(transcript["messages"].as_array().expect("messages").len(), 4);
-    assert!(transcript["outcome"].as_str().expect("outcome").starts_with("Completed"));
+    assert_eq!(transcript["outcome"]["kind"], "completed");
 
     let events = host.events();
     let started = events
@@ -437,7 +439,7 @@ async fn api_errors_are_returned_and_the_transcript_is_kept() {
         &fixture.toolbox,
         &host,
         &fixture.dirs,
-        Task { prompt: "Hi", workdir: &fixture.workdir },
+        Task::new("Hi", &fixture.workdir),
     )
     .await
     .expect_err("auth error");
@@ -518,4 +520,130 @@ async fn memory_notes_persist_and_compaction_blocks_are_replayed() {
     assert!(host.events().iter().any(|e| e.contains(
         "ToolStarted { name: \"memory\", summary: \"create /memories/preferences.md\" }"
     )));
+}
+
+#[tokio::test]
+async fn an_interrupted_task_resumes_from_its_transcript() {
+    let mut fixture = fixture();
+    fixture.settings.max_turns = 1;
+    let first = MockServer::start(vec![MockReply::Stream(message_stream(
+        vec![
+            json!({"type": "thinking", "thinking": "Check first.", "signature": "sig-1"}),
+            shell("toolu_1", "echo step-one"),
+        ],
+        "tool_use",
+    ))])
+    .await;
+    let host = TestHost::allowing();
+    let report = agent::run(
+        &client(&first),
+        &fixture.settings,
+        &fixture.toolbox,
+        &host,
+        &fixture.dirs,
+        Task { id: Some("task-1"), ..Task::new("Do two steps", &fixture.workdir) },
+    )
+    .await
+    .expect("first run");
+    assert_eq!(report.outcome, Outcome::TurnLimit { turns: 1 });
+    assert_eq!(report.task_dir, fixture.dirs.workspaces.join("task-1"));
+
+    let transcript = Transcript::load(&report.task_dir).expect("transcript");
+    assert_eq!(transcript.outcome, Some(Outcome::TurnLimit { turns: 1 }));
+    let system = transcript.system.clone().expect("system prompt is stored");
+    let started_at = transcript.started_at.clone();
+
+    // Each run gets max_turns more turns.
+    let second = MockServer::start(vec![MockReply::Stream(message_stream(
+        vec![text("Both steps are done.")],
+        "end_turn",
+    ))])
+    .await;
+    let report = agent::run(
+        &client(&second),
+        &fixture.settings,
+        &fixture.toolbox,
+        &host,
+        &fixture.dirs,
+        Task {
+            id: Some("task-1"),
+            resume: Some(transcript.into_resume()),
+            ..Task::new("Do two steps", &fixture.workdir)
+        },
+    )
+    .await
+    .expect("resumed run");
+    assert_eq!(report.outcome, Outcome::Completed { answer: "Both steps are done.".to_owned() });
+    assert_eq!(report.turns, 2);
+    assert!(report.cost_usd > 0.0);
+
+    let request = &second.requests()[0];
+    assert_eq!(request.body["system"][0]["text"], system.as_str());
+    let messages = request.body["messages"].as_array().expect("messages");
+    assert_eq!(messages[0]["content"][0]["text"], "Do two steps");
+    assert_eq!(messages[1]["content"][0]["signature"], "sig-1");
+    let last = messages.last().expect("last message")["content"].as_array().expect("content");
+    assert_eq!(last[0]["tool_use_id"], "toolu_1");
+    assert!(last.iter().any(|b| b["text"].as_str().is_some_and(|t| t.contains("resumed"))));
+    assert_eq!(request.body["thinking"]["block_binding"]["prefix_mismatch_behavior"], "drop_block");
+    assert!(
+        request
+            .header("anthropic-beta")
+            .is_some_and(|beta| beta.contains("thinking-binding-controls-2026-08-01"))
+    );
+
+    let transcript = Transcript::load(&report.task_dir).expect("transcript");
+    assert_eq!(transcript.started_at, started_at);
+    assert_eq!(transcript.turns, 2);
+}
+
+#[tokio::test]
+async fn pending_tool_calls_are_answered_when_resuming() {
+    let fixture = fixture();
+    // As saved when the process died after the reply but before the tools ran.
+    let transcript: Transcript = serde_json::from_value(json!({
+        "task": "Look around",
+        "model": "claude-opus-5-5",
+        "workdir": fixture.workdir.display().to_string(),
+        "started_at": "2026-11-18T09:00:00+09:00",
+        "turns": 1,
+        "cost_usd": 0.1,
+        "messages": [
+            {"role": "user", "content": [{"type": "text", "text": "Look around"}]},
+            {"role": "assistant", "content": [
+                shell("toolu_a", "echo a"),
+                tool_use("toolu_b", "computer_click", json!({})),
+            ]},
+        ],
+    }))
+    .expect("transcript");
+    assert_eq!(transcript.outcome, None);
+    let server =
+        MockServer::start(vec![MockReply::Stream(message_stream(vec![text("ok")], "end_turn"))])
+            .await;
+    let host = TestHost::allowing();
+    let report = agent::run(
+        &client(&server),
+        &fixture.settings,
+        &fixture.toolbox,
+        &host,
+        &fixture.dirs,
+        Task {
+            resume: Some(transcript.into_resume()),
+            ..Task::new("Look around", &fixture.workdir)
+        },
+    )
+    .await
+    .expect("run");
+    assert_eq!(report.turns, 2);
+    let request = &server.requests()[0];
+    let results = request.body["messages"][2]["content"].as_array().expect("results").clone();
+    assert_eq!(results.len(), 3);
+    for (block, id) in results.iter().zip(["toolu_a", "toolu_b"]) {
+        assert_eq!(block["type"], "tool_result");
+        assert_eq!(block["tool_use_id"], id);
+        assert_eq!(block["is_error"], true);
+        assert!(block.get("toolset_name").is_none());
+    }
+    assert_eq!(results[2]["type"], "text");
 }

@@ -19,7 +19,7 @@ use std::{
 
 use kairos_llm::{Block, Client, LlmError, Message, MessageRequest, StreamEvent, pricing};
 use kairos_tools::{editor, shell};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::{
@@ -55,6 +55,18 @@ const COMPACTION_MODELS: &[&str] = &[
     "claude-haiku-4-5",
 ];
 const COMPACTION_BETA: &str = "compact-2026-01-12";
+
+/// Models whose thinking blocks are bound to the conversation prefix.
+const PRESERVED_THINKING_MODELS: &[&str] = &[
+    "claude-fable-5-2",
+    "claude-mythos-5-2",
+    "claude-fable-5-1",
+    "claude-mythos-5-1",
+    "claude-opus-5-5",
+    "claude-sonnet-5-5",
+    "claude-haiku-5-5",
+];
+const BINDING_BETA: &str = "thinking-binding-controls-2026-08-01";
 
 /// Everything the loop needs from the configuration.
 #[derive(Debug, Clone, PartialEq)]
@@ -162,13 +174,15 @@ pub trait Host: Sync {
     fn ask(&self, question: &str) -> impl Future<Output = Option<String>> + Send;
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum BudgetScope {
     Task,
     Day,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Outcome {
     /// The model finished; `answer` is its final report.
     Completed { answer: String },
@@ -206,18 +220,126 @@ pub enum AgentError {
 pub struct Task<'a> {
     pub prompt: &'a str,
     pub workdir: &'a Path,
+    /// Name of the task directory under `workspaces`; a timestamp when unset.
+    pub id: Option<&'a str>,
+    /// Continue an earlier run of this task instead of starting fresh.
+    pub resume: Option<Resume>,
+}
+
+impl<'a> Task<'a> {
+    pub fn new(prompt: &'a str, workdir: &'a Path) -> Self {
+        Self { prompt, workdir, id: None, resume: None }
+    }
+}
+
+/// What an interrupted task left behind, read from its transcript.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Resume {
+    pub messages: Vec<Message>,
+    /// The system prompt the task started with, reused so earlier turns
+    /// stay valid for the prompt cache and preserved thinking.
+    pub system: Option<String>,
+    pub turns: u32,
+    pub cost_usd: f64,
+    pub started_at: Option<String>,
+}
+
+/// Stored record of a task: `transcript.json` in its directory.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Transcript {
+    pub task: String,
+    pub model: String,
+    pub workdir: String,
+    pub started_at: String,
+    pub turns: u32,
+    pub cost_usd: f64,
+    /// Absent while the task runs (or if it was interrupted).
+    #[serde(default, deserialize_with = "lenient_outcome")]
+    pub outcome: Option<Outcome>,
+    #[serde(default)]
+    pub system: Option<String>,
+    pub messages: Vec<Message>,
+}
+
+impl Transcript {
+    pub const FILE: &'static str = "transcript.json";
+
+    pub fn load(task_dir: &Path) -> Result<Self, String> {
+        let path = task_dir.join(Self::FILE);
+        let text = fs::read_to_string(&path)
+            .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+        serde_json::from_str(&text).map_err(|e| format!("cannot parse {}: {e}", path.display()))
+    }
+
+    /// Input for continuing this task.
+    pub fn into_resume(self) -> Resume {
+        Resume {
+            messages: self.messages,
+            system: self.system,
+            turns: self.turns,
+            cost_usd: self.cost_usd,
+            started_at: Some(self.started_at),
+        }
+    }
+}
+
+/// Older transcripts stored the outcome as debug text; treat those (and
+/// anything unreadable) as unknown rather than failing to load.
+fn lenient_outcome<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Outcome>, D::Error> {
+    let value = Value::deserialize(deserializer)?;
+    Ok(serde_json::from_value(value).ok())
 }
 
 #[derive(Serialize)]
-struct Transcript<'a> {
+struct TranscriptRef<'a> {
     task: &'a str,
     model: &'a str,
     workdir: String,
     started_at: &'a str,
     turns: u32,
     cost_usd: f64,
-    outcome: Option<String>,
+    outcome: Option<&'a Outcome>,
+    system: &'a str,
     messages: &'a [Message],
+}
+
+const RESUMED_NOTE: &str = "This task was interrupted (for example by a restart) and has now been resumed. \
+Things may have changed in the meantime, so check the current state before you continue.";
+
+/// Makes a stored conversation ready to continue: answers tool calls that
+/// never ran and tells Claude the task was interrupted.
+fn prepare_resume(mut messages: Vec<Message>) -> Vec<Message> {
+    let pending: Option<Vec<Block>> =
+        messages.last().filter(|m| m.role == kairos_llm::Role::Assistant).map(|last| {
+            last.content
+                .iter()
+                .filter_map(Block::as_tool_use)
+                .map(|tool| {
+                    let result = Block::tool_result(
+                        tool.id,
+                        "Not run: the task was interrupted before this call finished.",
+                        true,
+                    );
+                    match tool.toolset {
+                        Some(toolset) => result.with("toolset_name", toolset),
+                        None => result,
+                    }
+                })
+                .collect()
+        });
+    match pending {
+        Some(mut content) => {
+            content.push(Block::text(RESUMED_NOTE));
+            messages.push(Message::user(content));
+        }
+        None => match messages.last_mut() {
+            Some(last) => last.content.push(Block::text(RESUMED_NOTE)),
+            None => messages.push(Message::user_text(RESUMED_NOTE)),
+        },
+    }
+    messages
 }
 
 /// Runs one task to completion.
@@ -227,13 +349,17 @@ pub async fn run<H: Host>(
     toolbox: &Toolbox,
     host: &H,
     dirs: &DataDirs,
-    task: Task<'_>,
+    mut task: Task<'_>,
 ) -> Result<Report, AgentError> {
     let started = chrono::Local::now();
-    let task_dir = dirs.workspaces.join(started.format("%Y%m%d-%H%M%S-%3f").to_string());
+    let id = task.id.map_or_else(|| started.format("%Y%m%d-%H%M%S-%3f").to_string(), str::to_owned);
+    let task_dir = dirs.workspaces.join(id);
+    let resume = task.resume.take();
+    let resumed = resume.is_some();
     fs::create_dir_all(&task_dir)
         .map_err(|source| AgentError::TaskDir { path: task_dir.clone(), source })?;
-    let started_at = started.to_rfc3339();
+    let started_at =
+        resume.as_ref().and_then(|r| r.started_at.clone()).unwrap_or_else(|| started.to_rfc3339());
 
     let ledger = Ledger::new(dirs.usage.clone());
     let spent_before = ledger.today();
@@ -259,15 +385,23 @@ pub async fn run<H: Host>(
         })
         .unwrap_or_default();
     let date = started.format("%Y-%m-%d (%A)").to_string();
-    let system = prompt::system_prompt(&Environment {
-        os: os_name(),
-        shell: shell::shell_name(),
-        workdir: task.workdir,
-        date: &date,
-        desktop: offered.desktop,
-        web: offered.web,
-        mcp_servers: &mcp_servers,
-        memory: offered.memory,
+    let (stored_system, mut messages, prior_turns, mut cost_usd) = match resume {
+        Some(resume) => {
+            (resume.system, prepare_resume(resume.messages), resume.turns, resume.cost_usd)
+        }
+        None => (None, vec![Message::user_text(task.prompt)], 0, 0.0),
+    };
+    let system = stored_system.unwrap_or_else(|| {
+        prompt::system_prompt(&Environment {
+            os: os_name(),
+            shell: shell::shell_name(),
+            workdir: task.workdir,
+            date: &date,
+            desktop: offered.desktop,
+            web: offered.web,
+            mcp_servers: &mcp_servers,
+            memory: offered.memory,
+        })
     });
     let tool_definitions = tools::definitions(settings, toolbox, offered);
     let editor = editor::Editor::new(task.workdir.to_path_buf(), Some(task_dir.join("backups")));
@@ -282,17 +416,18 @@ pub async fn run<H: Host>(
     let mut state = tools::TaskState::default();
 
     let save = |messages: &[Message], turns, cost_usd, outcome: Option<&Outcome>| {
-        let transcript = Transcript {
+        let transcript = TranscriptRef {
             task: task.prompt,
             model: &settings.model,
             workdir: task.workdir.display().to_string(),
             started_at: &started_at,
             turns,
             cost_usd,
-            outcome: outcome.map(|o| format!("{o:?}")),
+            outcome,
+            system: &system,
             messages,
         };
-        let path = task_dir.join("transcript.json");
+        let path = task_dir.join(Transcript::FILE);
         let written = serde_json::to_vec_pretty(&transcript)
             .map_err(std::io::Error::other)
             .and_then(|bytes| fs::write(&path, bytes));
@@ -301,19 +436,21 @@ pub async fn run<H: Host>(
         }
     };
 
-    let mut messages = vec![Message::user_text(task.prompt)];
-    let mut cost_usd = 0.0;
     let finish = |messages: &[Message], turns, cost_usd, outcome: Outcome| {
         save(messages, turns, cost_usd, Some(&outcome));
         Ok(report(outcome, turns, cost_usd))
     };
 
-    for turn in 1..=settings.max_turns {
+    // A resumed task gets a fresh per-task budget; the daily one still holds.
+    let cost_before = cost_usd;
+    let last_turn = prior_turns + settings.max_turns;
+    for turn in prior_turns + 1..=last_turn {
         if let Some(reason) = ctx.stop_requested() {
             return finish(&messages, turn - 1, cost_usd, Outcome::Stopped { reason });
         }
         host.event(AgentEvent::TurnStarted { turn });
-        let request = build_request(settings, &system, &tool_definitions, messages.clone());
+        let request =
+            build_request(settings, &system, &tool_definitions, messages.clone(), resumed);
         let response = client
             .stream(&request, &mut |event| match event {
                 StreamEvent::BlockStart { kind: "server_tool_use", name } => {
@@ -362,10 +499,10 @@ pub async fn run<H: Host>(
                 Outcome::Refused { category, answer: response.answer_text() },
             );
         }
-        if cost_usd >= settings.per_task_usd {
+        if cost_usd - cost_before >= settings.per_task_usd {
             let outcome = Outcome::BudgetExceeded {
                 scope: BudgetScope::Task,
-                spent_usd: cost_usd,
+                spent_usd: cost_usd - cost_before,
                 limit_usd: settings.per_task_usd,
             };
             return finish(&messages, turn, cost_usd, outcome);
@@ -452,7 +589,7 @@ pub async fn run<H: Host>(
         save(&messages, turn, cost_usd, None);
     }
 
-    let turns = settings.max_turns;
+    let turns = last_turn;
     finish(&messages, turns, cost_usd, Outcome::TurnLimit { turns })
 }
 
@@ -470,6 +607,7 @@ fn build_request(
     system: &str,
     tools: &[Value],
     messages: Vec<Message>,
+    resumed: bool,
 ) -> MessageRequest {
     let mut request = MessageRequest::new(&settings.model, settings.max_tokens, messages);
     request.system = vec![Block(json!({
@@ -479,6 +617,17 @@ fn build_request(
     }))];
     request.tools = tools.to_vec();
     request.thinking = Some(json!({"type": "adaptive", "display": "summarized"}));
+    // A resumed task may run with different tools than it started with;
+    // let the API drop earlier thinking blocks that no longer match instead
+    // of rejecting the request.
+    if resumed && PRESERVED_THINKING_MODELS.contains(&settings.model.as_str()) {
+        request.thinking = Some(json!({
+            "type": "adaptive",
+            "display": "summarized",
+            "block_binding": {"prefix_mismatch_behavior": "drop_block"},
+        }));
+        request.betas.push(BINDING_BETA.to_owned());
+    }
     request.output_config = Some(json!({"effort": settings.effort.as_str()}));
     request.cache_control = Some(json!({"type": "ephemeral"}));
     if settings.refusal_fallback && FALLBACK_MODELS.contains(&settings.model.as_str()) {

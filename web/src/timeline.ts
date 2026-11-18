@@ -81,6 +81,9 @@ export function apply(timeline: Timeline, event: TaskEvent): Timeline {
     case "waiting":
       items.push({ kind: "notice", text: waitingLabel(event.reason) });
       break;
+    case "resumed":
+      items.push({ kind: "notice", text: "이어서 진행합니다." });
+      break;
     case "turn_finished":
       costUsd = event.cost_usd;
       break;

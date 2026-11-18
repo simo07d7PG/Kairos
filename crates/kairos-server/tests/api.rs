@@ -25,10 +25,30 @@ use tower::ServiceExt;
 const TOKEN: &str = "0123456789abcdef0123456789abcdef";
 
 struct Fixture {
-    _temp: tempfile::TempDir,
+    temp: tempfile::TempDir,
     workdir: PathBuf,
     app: Router,
     state: AppState,
+    factory: ClientFactory,
+}
+
+impl Fixture {
+    /// A fresh server over the same data directory, as after a restart.
+    fn restart(&self) -> (Router, AppState) {
+        let state =
+            AppState::new(manager(self.temp.path(), self.factory.clone()), TOKEN.to_owned());
+        (router(state.clone()), state)
+    }
+
+    fn task_dir(&self, id: &str) -> PathBuf {
+        self.temp.path().join("data").join("workspaces").join(id)
+    }
+}
+
+fn manager(root: &std::path::Path, factory: ClientFactory) -> TaskManager {
+    let dirs = DataDirs::new(root.join("data"));
+    dirs.ensure().expect("dirs");
+    TaskManager::new(settings(), Toolbox::default(), dirs, root.join("default"), factory)
 }
 
 fn settings() -> Settings {
@@ -56,17 +76,8 @@ fn fixture_with(factory: ClientFactory) -> Fixture {
     let temp = tempfile::tempdir().expect("temp dir");
     let workdir = temp.path().join("work");
     fs::create_dir_all(&workdir).expect("workdir");
-    let dirs = DataDirs::new(temp.path().join("data"));
-    dirs.ensure().expect("dirs");
-    let manager = TaskManager::new(
-        settings(),
-        Toolbox::default(),
-        dirs,
-        temp.path().join("default"),
-        factory,
-    );
-    let state = AppState::new(manager, TOKEN.to_owned());
-    Fixture { _temp: temp, workdir, app: router(state.clone()), state }
+    let state = AppState::new(manager(temp.path(), factory.clone()), TOKEN.to_owned());
+    Fixture { temp, workdir, app: router(state.clone()), state, factory }
 }
 
 fn fixture(server: &MockServer) -> Fixture {
@@ -370,4 +381,92 @@ fn token_is_created_once_and_reused() {
     assert_eq!(load_or_create_token(&path).expect("reuse"), first);
     fs::write(&path, "short").expect("write");
     assert_ne!(load_or_create_token(&path).expect("replace"), "short");
+}
+
+#[tokio::test]
+async fn tasks_survive_a_restart_and_can_be_resumed() {
+    let server = MockServer::start(vec![
+        MockReply::Stream(message_stream(
+            vec![json!({"type": "tool_use", "id": "toolu_q", "name": "ask_user", "input": {"question": "Which year?"}})],
+            "tool_use",
+        )),
+        MockReply::Stream(message_stream(vec![text("Finished anyway.")], "end_turn")),
+    ])
+    .await;
+    let fixture = fixture(&server);
+    let id = start(&fixture, "make a report").await;
+    wait_for(&fixture.app, &id, status_is("waiting_answer")).await;
+
+    // Shutting down keeps the task as interrupted.
+    fixture.state.tasks().stop_all();
+    let stopped = wait_for(&fixture.app, &id, status_is("interrupted")).await;
+    assert_eq!(events_of(&stopped, "finished").len(), 1);
+    assert!(fixture.task_dir(&id).join("task.json").exists());
+
+    let (app, _state) = fixture.restart();
+    let (_, list) = api(&app, "GET", "/api/tasks", None).await;
+    assert_eq!(list[0]["id"], id.as_str());
+    assert_eq!(list[0]["status"], "interrupted");
+    let (_, loaded) = api(&app, "GET", &format!("/api/tasks/{id}"), None).await;
+    assert_eq!(events_of(&loaded, "question_asked").len(), 1);
+    assert_eq!(events_of(&loaded, "finished").len(), 1);
+
+    let (status, summary) = api(&app, "POST", &format!("/api/tasks/{id}/resume"), None).await;
+    assert_eq!(status, StatusCode::OK, "{summary}");
+    let done = wait_for(&app, &id, status_is("completed")).await;
+    assert_eq!(events_of(&done, "resumed").len(), 1);
+    assert_eq!(done["task"]["turns"], 2);
+    assert_eq!(
+        events_of(&done, "finished").last().expect("finished")["answer"],
+        "Finished anyway."
+    );
+
+    // The unanswered question is closed off before continuing.
+    let messages = server.requests()[1].body["messages"].clone();
+    assert_eq!(messages[2]["content"][0]["tool_use_id"], "toolu_q");
+    assert_eq!(messages[2]["content"][0]["is_error"], true);
+
+    let (status, _) = api(&app, "POST", &format!("/api/tasks/{id}/resume"), None).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let (status, _) = api(&app, "POST", "/api/tasks/nope/resume", None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn tasks_running_when_the_server_died_come_back_interrupted() {
+    let fixture = fixture_with(Arc::new(|| Err("no key".to_owned())));
+    let dir = fixture.task_dir("20261118-090000-0001");
+    fs::create_dir_all(&dir).expect("task dir");
+    let snapshot = json!({
+        "task": {
+            "id": "20261118-090000-0001",
+            "prompt": "tidy up",
+            "workdir": fixture.workdir.display().to_string(),
+            "status": "running",
+            "created_at": "2026-11-18T09:00:00+09:00",
+            "turns": 2,
+            "cost_usd": 0.25,
+            "ask_every_command": false,
+        },
+        "events": [{"type": "turn_started", "turn": 2}],
+    });
+    fs::write(dir.join("task.json"), snapshot.to_string()).expect("write");
+    fs::create_dir_all(fixture.task_dir("broken")).expect("dir");
+    fs::write(fixture.task_dir("broken").join("task.json"), "{").expect("write");
+
+    let (app, _state) = fixture.restart();
+    let (_, list) = api(&app, "GET", "/api/tasks", None).await;
+    assert_eq!(list.as_array().expect("list").len(), 1);
+    assert_eq!(list[0]["status"], "interrupted");
+    let saved: Value =
+        serde_json::from_str(&fs::read_to_string(dir.join("task.json")).expect("read"))
+            .expect("json");
+    assert_eq!(saved["task"]["status"], "interrupted");
+    assert_eq!(events_of(&saved, "finished").len(), 1);
+
+    // Resuming needs an API key.
+    let (status, body) = api(&app, "POST", "/api/tasks/20261118-090000-0001/resume", None).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+    let (_, after) = api(&app, "GET", "/api/tasks/20261118-090000-0001", None).await;
+    assert_eq!(after["task"]["status"], "interrupted");
 }

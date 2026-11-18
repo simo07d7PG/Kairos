@@ -67,6 +67,7 @@ pub fn router(state: AppState) -> Router {
         .route("/tasks/{id}", get(get_task))
         .route("/tasks/{id}/events", get(task_events))
         .route("/tasks/{id}/stop", post(stop_task))
+        .route("/tasks/{id}/resume", post(resume_task))
         .route("/tasks/{id}/approvals/{request}", post(approve))
         .route("/tasks/{id}/answers/{request}", post(answer))
         .route_layer(middleware::from_fn_with_state(state.clone(), require_token))
@@ -250,6 +251,13 @@ async fn task_events(State(state): State<AppState>, UrlPath(id): UrlPath<String>
 async fn stop_task(State(state): State<AppState>, UrlPath(id): UrlPath<String>) -> Response {
     match state.tasks().stop(&id) {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(error) => task_error(error),
+    }
+}
+
+async fn resume_task(State(state): State<AppState>, UrlPath(id): UrlPath<String>) -> Response {
+    match state.tasks().resume(&id) {
+        Ok(summary) => Json(summary).into_response(),
         Err(error) => task_error(error),
     }
 }
