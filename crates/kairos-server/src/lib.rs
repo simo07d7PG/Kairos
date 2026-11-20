@@ -76,6 +76,7 @@ async fn healthz() -> Json<Health> {
 pub fn router(state: AppState) -> Router {
     let api = Router::new()
         .route("/info", get(info))
+        .route("/skills", get(list_skills))
         .route("/key", put(save_key).delete(delete_key))
         .route("/tasks", get(list_tasks).post(create_task))
         .route("/tasks/{id}", get(get_task).delete(delete_task))
@@ -230,6 +231,35 @@ async fn info(State(state): State<AppState>) -> Json<Info> {
             })
             .unwrap_or_default(),
     })
+}
+
+#[derive(Serialize)]
+struct SkillItem {
+    name: String,
+    description: String,
+    /// RFC 3339.
+    updated: String,
+}
+
+/// Saved skills, most recently updated first. Empty when skills are off.
+async fn list_skills(State(state): State<AppState>) -> Json<Vec<SkillItem>> {
+    let skills = state
+        .tasks()
+        .toolbox()
+        .skills
+        .clone()
+        .map(|root| kairos_tools::skills::Skills::new(root).list())
+        .unwrap_or_default();
+    Json(
+        skills
+            .into_iter()
+            .map(|skill| SkillItem {
+                name: skill.name,
+                description: skill.description,
+                updated: chrono::DateTime::<chrono::Utc>::from(skill.updated).to_rfc3339(),
+            })
+            .collect(),
+    )
 }
 
 #[derive(Deserialize)]

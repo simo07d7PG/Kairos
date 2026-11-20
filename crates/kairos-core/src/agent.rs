@@ -20,7 +20,7 @@ use std::{
 };
 
 use kairos_llm::{Block, Client, LlmError, Message, MessageRequest, StreamEvent, pricing};
-use kairos_tools::{editor, shell};
+use kairos_tools::{editor, shell, skills::Skills};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -401,6 +401,12 @@ pub async fn run<H: Host>(
         None => (None, vec![Message::user_text(task.prompt)], 0, 0.0),
     };
     let system = stored_system.unwrap_or_else(|| {
+        // Read once, so the prompt stays the same for the whole task.
+        let saved_skills = toolbox
+            .skills
+            .as_ref()
+            .filter(|_| offered.skills)
+            .map(|root| Skills::new(root.clone()).list());
         prompt::system_prompt(&Environment {
             os: os_name(),
             shell: shell::shell_name(),
@@ -410,6 +416,7 @@ pub async fn run<H: Host>(
             web: offered.web,
             mcp_servers: &mcp_servers,
             memory: offered.memory,
+            skills: saved_skills.as_deref(),
         })
     });
     let tool_definitions = tools::definitions(settings, toolbox, offered);

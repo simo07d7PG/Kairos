@@ -463,50 +463,18 @@ impl Memory {
 }
 
 /// What to keep as the previous version of a memory path.
-enum Version<'a> {
+pub(crate) enum Version<'a> {
     Bytes(&'a [u8]),
     /// Move the file or directory itself (used for deletes).
     Move(&'a Path),
 }
 
 impl Memory {
-    /// Stores a previous version under `versions/` in the history directory
-    /// and returns its name there. Failures are logged, not returned: the
-    /// history must never block the user's work.
     fn keep_version(&self, path: &str, version: Version<'_>) -> Option<String> {
         let history = self.history.as_ref()?;
-        let versions = history.dir.join(VERSIONS_DIR);
-        if let Err(error) = fs::create_dir_all(&versions) {
-            tracing::warn!(%error, dir = %versions.display(), "cannot create memory history");
-            return None;
-        }
-        let millis = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis());
-        let flat: String = path
-            .strip_prefix(ROOT)
-            .unwrap_or(path)
-            .trim_start_matches('/')
-            .chars()
-            .map(|c| if c.is_alphanumeric() || matches!(c, '.' | '-' | '_') { c } else { '_' })
-            .take(100)
-            .collect();
-        let flat = if flat.is_empty() { "memories".to_owned() } else { flat };
-        let mut n = 0;
-        let mut name = format!("{millis:013}-{n:03}-{flat}");
-        while versions.join(&name).exists() {
-            n += 1;
-            name = format!("{millis:013}-{n:03}-{flat}");
-        }
-        let target = versions.join(&name);
-        let stored = match version {
-            Version::Bytes(bytes) => fs::write(&target, bytes),
-            Version::Move(source) => fs::rename(source, &target),
-        };
-        if let Err(error) = stored {
-            tracing::warn!(%error, path, "cannot keep the previous memory version");
-            return None;
-        }
-        prune(&versions);
-        Some(format!("{VERSIONS_DIR}/{name}"))
+        let flat: String = path.strip_prefix(ROOT).unwrap_or(path).to_owned();
+        let flat = if flat.trim_matches('/').is_empty() { "memories".to_owned() } else { flat };
+        store_version(history, &flat, version)
     }
 
     /// Appends one line to the history log.
@@ -523,17 +491,63 @@ impl Memory {
         if let Some(new_path) = field("new_path") {
             entry["new_path"] = json!(new_path);
         }
-        let log = history.dir.join(HISTORY_LOG);
-        let written = fs::create_dir_all(&history.dir).and_then(|()| {
-            if fs::metadata(&log).is_ok_and(|m| m.len() > MAX_LOG_BYTES) {
-                fs::rename(&log, history.dir.join(HISTORY_OLD_LOG))?;
-            }
-            let mut file = fs::OpenOptions::new().create(true).append(true).open(&log)?;
-            writeln!(file, "{entry}")
-        });
-        if let Err(error) = written {
-            tracing::warn!(%error, path = %log.display(), "cannot write the memory history log");
+        append_log(history, &entry);
+    }
+}
+
+/// Stores a previous version under `versions/` in the history directory
+/// and returns its name there. `label` is made file-name safe and ends the
+/// stored name. Failures are logged, not returned: the history must never
+/// block the user's work.
+pub(crate) fn store_version(
+    history: &History,
+    label: &str,
+    version: Version<'_>,
+) -> Option<String> {
+    let versions = history.dir.join(VERSIONS_DIR);
+    if let Err(error) = fs::create_dir_all(&versions) {
+        tracing::warn!(%error, dir = %versions.display(), "cannot create history directory");
+        return None;
+    }
+    let millis = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis());
+    let flat: String = label
+        .trim_start_matches('/')
+        .chars()
+        .map(|c| if c.is_alphanumeric() || matches!(c, '.' | '-' | '_') { c } else { '_' })
+        .take(100)
+        .collect();
+    let flat = if flat.is_empty() { "unnamed".to_owned() } else { flat };
+    let mut n = 0;
+    let mut name = format!("{millis:013}-{n:03}-{flat}");
+    while versions.join(&name).exists() {
+        n += 1;
+        name = format!("{millis:013}-{n:03}-{flat}");
+    }
+    let target = versions.join(&name);
+    let stored = match version {
+        Version::Bytes(bytes) => fs::write(&target, bytes),
+        Version::Move(source) => fs::rename(source, &target),
+    };
+    if let Err(error) = stored {
+        tracing::warn!(%error, label, "cannot keep the previous version");
+        return None;
+    }
+    prune(&versions);
+    Some(format!("{VERSIONS_DIR}/{name}"))
+}
+
+/// Appends one JSON line to the history log, rotating it when it is large.
+pub(crate) fn append_log(history: &History, entry: &Value) {
+    let log = history.dir.join(HISTORY_LOG);
+    let written = fs::create_dir_all(&history.dir).and_then(|()| {
+        if fs::metadata(&log).is_ok_and(|m| m.len() > MAX_LOG_BYTES) {
+            fs::rename(&log, history.dir.join(HISTORY_OLD_LOG))?;
         }
+        let mut file = fs::OpenOptions::new().create(true).append(true).open(&log)?;
+        writeln!(file, "{entry}")
+    });
+    if let Err(error) = written {
+        tracing::warn!(%error, path = %log.display(), "cannot write the history log");
     }
 }
 

@@ -20,6 +20,8 @@ pub struct Toolbox {
     pub web: bool,
     /// Directory behind the memory tool, when memory is on.
     pub memory: Option<PathBuf>,
+    /// Directory behind the skill tool, when skills are on.
+    pub skills: Option<PathBuf>,
 }
 
 impl std::fmt::Debug for Toolbox {
@@ -29,6 +31,7 @@ impl std::fmt::Debug for Toolbox {
             .field("mcp", &self.mcp)
             .field("web", &self.web)
             .field("memory", &self.memory)
+            .field("skills", &self.skills)
             .finish()
     }
 }
@@ -36,7 +39,14 @@ impl std::fmt::Debug for Toolbox {
 impl Default for Toolbox {
     /// Only the shell and file editor.
     fn default() -> Self {
-        Self { desktop: None, desktop_lock: Arc::default(), mcp: None, web: false, memory: None }
+        Self {
+            desktop: None,
+            desktop_lock: Arc::default(),
+            mcp: None,
+            web: false,
+            memory: None,
+            skills: None,
+        }
     }
 }
 
@@ -58,8 +68,10 @@ impl Toolbox {
         } else {
             Some(Arc::new(McpHub::connect(specs, MCP_CONNECT_TIMEOUT).await))
         };
-        let memory = config.tools.memory.then(|| config.data_dirs().memories);
-        Self { desktop, desktop_lock: Arc::default(), mcp, web: config.tools.web, memory }
+        let dirs = config.data_dirs();
+        let memory = config.tools.memory.then_some(dirs.memories);
+        let skills = config.tools.skills.then_some(dirs.skills);
+        Self { desktop, desktop_lock: Arc::default(), mcp, web: config.tools.web, memory, skills }
     }
 }
 

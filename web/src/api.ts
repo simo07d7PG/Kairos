@@ -1,7 +1,7 @@
 // Talks to the Kairos server. Every request carries the access token that
 // `kairos serve` prints in its link (`#token=...`).
 
-import type { Info, TaskEvent, TaskSnapshot, TaskSummary } from "./types";
+import type { Info, Skill, TaskEvent, TaskSnapshot, TaskSummary } from "./types";
 
 const TOKEN_KEY = "kairos.token";
 
@@ -71,6 +71,7 @@ export const api = {
   info: () => request<Info>("GET", "/api/info"),
   saveKey: (key: string) => request<void>("PUT", "/api/key", { key }),
   deleteKey: () => request<void>("DELETE", "/api/key"),
+  skills: () => request<Skill[]>("GET", "/api/skills"),
   tasks: () => request<TaskSummary[]>("GET", "/api/tasks"),
   task: (id: string) => request<TaskSnapshot>("GET", `/api/tasks/${encodeURIComponent(id)}`),
   start: (prompt: string, workdir: string, askEveryCommand: boolean) =>

@@ -765,3 +765,51 @@ async fn finished_tasks_can_be_deleted() {
     }
     assert!(fixture.temp.path().join("data").join("keep").exists());
 }
+
+#[tokio::test]
+async fn skills_are_listed_newest_first() {
+    let temp = tempfile::tempdir().expect("temp dir");
+    let dirs = DataDirs::new(temp.path().join("data"));
+    dirs.ensure().expect("dirs");
+    for (name, description) in [("older", "Older one"), ("newer", "Newer one")] {
+        fs::create_dir_all(dirs.skills.join(name)).expect("skill dir");
+        let file = dirs.skills.join(name).join("SKILL.md");
+        fs::write(&file, format!("---\nname: {name}\ndescription: {description}\n---\n\nSteps\n"))
+            .expect("skill file");
+        let age = if name == "older" { 5_000 } else { 100 };
+        fs::File::options()
+            .write(true)
+            .open(&file)
+            .expect("open")
+            .set_modified(std::time::SystemTime::now() - Duration::from_secs(age))
+            .expect("mtime");
+    }
+    fs::create_dir_all(dirs.skills.join("Not A Skill")).expect("stray dir");
+    let toolbox = Toolbox { skills: Some(dirs.skills.clone()), ..Toolbox::default() };
+    let tasks = TaskManager::new(
+        settings(),
+        toolbox,
+        dirs,
+        temp.path().join("default"),
+        Arc::new(|| Err("no key".to_owned())),
+        3,
+    );
+    let app = router(AppState::new(tasks, TOKEN.to_owned()));
+
+    assert_eq!(send(&app, "GET", "/api/skills", None, None).await.0, StatusCode::UNAUTHORIZED);
+    let (status, list) = api(&app, "GET", "/api/skills", None).await;
+    assert_eq!(status, StatusCode::OK);
+    let items = list.as_array().expect("array");
+    let names: Vec<&str> = items.iter().filter_map(|i| i["name"].as_str()).collect();
+    assert_eq!(names, ["newer", "older"]);
+    assert_eq!(items[0]["description"], "Newer one");
+    assert!(items[0]["updated"].as_str().expect("time").contains('T'));
+}
+
+#[tokio::test]
+async fn skills_list_is_empty_when_skills_are_off() {
+    let fixture = fixture_with(Arc::new(|| Err("no key".to_owned())));
+    let (status, list) = api(&fixture.app, "GET", "/api/skills", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(list, json!([]));
+}

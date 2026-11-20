@@ -55,6 +55,8 @@ export const TOOL_LABEL: Record<string, string> = {
   computer: "화면",
   ui_elements: "화면 요소",
   mcp: "연결 도구",
+  memory: "기억",
+  skill: "스킬",
 };
 
 const SERVER_TOOL_LABEL: Record<string, string> = {
@@ -97,6 +99,8 @@ const REASON_LABEL: Record<string, string> = {
   "every call to this connected tool needs approval": "연결 도구 확인",
   "memory write after reading web pages, connected tools or the screen": "외부 내용을 본 뒤의 기억 쓰기",
   "every memory write needs approval": "기억 쓰기 확인",
+  "skill change after reading web pages, connected tools or the screen": "외부 내용을 본 뒤의 스킬 변경",
+  "every skill change needs approval": "스킬 변경 확인",
 };
 
 export function reasonLabel(reason: string): string {

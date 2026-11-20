@@ -1,6 +1,8 @@
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
+import { api } from "./api";
+import { formatTime } from "./format";
 import { KeyForm } from "./KeyForm";
-import type { Info } from "./types";
+import type { Info, Skill } from "./types";
 
 interface Props {
   info: Info;
@@ -24,6 +26,18 @@ export function Settings({ info, onChanged, onClose }: Props) {
     return () => window.removeEventListener("keydown", onKey);
   }, [onClose]);
 
+  const [skills, setSkills] = useState<Skill[] | null>(null);
+  useEffect(() => {
+    let cancelled = false;
+    api
+      .skills()
+      .then((list) => !cancelled && setSkills(list))
+      .catch(() => !cancelled && setSkills([]));
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
   return (
     <div className="overlay" onMouseDown={(event) => event.target === event.currentTarget && onClose()}>
       <div className="panel" role="dialog" aria-modal="true" aria-labelledby="settings-title">
@@ -37,6 +51,24 @@ export function Settings({ info, onChanged, onClose }: Props) {
           <h3>Claude API 키</h3>
           <p className="hint">현재: {keyStatus(info)}</p>
           <KeyForm info={info} onChanged={onChanged} compact />
+        </section>
+        <section>
+          <h3>배운 절차 (스킬)</h3>
+          {skills === null ? null : skills.length === 0 ? (
+            <p className="hint">아직 배운 절차가 없습니다. 힘들게 해결한 업무는 비서가 절차로 저장해 다음에 다시 씁니다.</p>
+          ) : (
+            <ul className="skills">
+              {skills.map((skill) => (
+                <li key={skill.name}>
+                  <div className="skill-head">
+                    <span className="skill-name">{skill.name}</span>
+                    <span className="skill-time">{formatTime(skill.updated)}</span>
+                  </div>
+                  {skill.description && <div className="skill-desc">{skill.description}</div>}
+                </li>
+              ))}
+            </ul>
+          )}
         </section>
         <section>
           <h3>현재 설정</h3>

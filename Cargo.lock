@@ -2741,6 +2741,7 @@ dependencies = [
  "include_dir",
  "kairos-core",
  "kairos-llm",
+ "kairos-tools",
  "serde",
  "serde_json",
  "tempfile",

@@ -10,3 +10,4 @@ pub mod mcp;
 pub mod memory;
 pub mod output;
 pub mod shell;
+pub mod skills;

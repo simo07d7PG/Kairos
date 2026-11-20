@@ -63,6 +63,14 @@ export interface TaskSnapshot {
   events: TaskEvent[];
 }
 
+/** A procedure the assistant saved from an earlier task. */
+export interface Skill {
+  name: string;
+  description: string;
+  /** RFC 3339 */
+  updated: string;
+}
+
 export interface Info {
   version: string;
   model: string;

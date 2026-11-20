@@ -5,7 +5,7 @@ use std::{path::Path, sync::Arc, time::Duration};
 use base64::Engine;
 use kairos_desktop::{Action, Desktop, DesktopError};
 use kairos_llm::{Block, Message, Role, ToolUse};
-use kairos_tools::{editor, mcp, memory, shell};
+use kairos_tools::{editor, mcp, memory, shell, skills};
 use serde_json::{Value, json};
 use tokio::sync::OwnedMutexGuard;
 
@@ -62,6 +62,7 @@ pub(super) struct Offered {
     pub desktop: bool,
     pub web: bool,
     pub memory: bool,
+    pub skills: bool,
 }
 
 pub(super) fn offered(settings: &Settings, toolbox: &Toolbox) -> Offered {
@@ -69,6 +70,7 @@ pub(super) fn offered(settings: &Settings, toolbox: &Toolbox) -> Offered {
         desktop: toolbox.desktop.is_some() && COMPUTER_MODELS.contains(&settings.model.as_str()),
         web: toolbox.web,
         memory: toolbox.memory.is_some(),
+        skills: toolbox.skills.is_some(),
     }
 }
 
@@ -131,6 +133,9 @@ pub(super) fn definitions(settings: &Settings, toolbox: &Toolbox, offered: Offer
     if offered.memory {
         tools.push(json!({"type": memory::TOOL_TYPE, "name": memory::TOOL_NAME}));
     }
+    if offered.skills {
+        tools.push(skill_definition());
+    }
     if offered.web {
         let dynamic = DYNAMIC_WEB_MODELS.iter().any(|prefix| settings.model.starts_with(prefix));
         let (search, fetch) = if dynamic {
@@ -145,6 +150,34 @@ pub(super) fn definitions(settings: &Settings, toolbox: &Toolbox, offered: Offer
         tools.extend(hub.tools().iter().map(mcp::McpTool::definition));
     }
     tools
+}
+
+fn skill_definition() -> Value {
+    json!({
+        "name": skills::TOOL_NAME,
+        "description": format!(
+            "Open, save or delete skills: working procedures saved from earlier tasks. The system prompt lists \
+             the saved skills. Use `view` to read one before working, `save` to create a skill or replace an \
+             existing one with a better version, and `delete` to remove one that is wrong or obsolete. A skill \
+             has a short name, a one-line description of what it does and when to use it, and Markdown \
+             instructions (what it is for, prerequisites, exact steps or commands, pitfalls). Names use lowercase \
+             letters, digits and hyphens (up to {} characters); descriptions are up to {} characters; \
+             instructions up to {} KB.",
+            skills::MAX_NAME_CHARS,
+            skills::MAX_DESCRIPTION_CHARS,
+            skills::MAX_BODY_BYTES / 1024
+        ),
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "command": {"type": "string", "enum": ["view", "save", "delete"]},
+                "name": {"type": "string", "description": "The skill's name."},
+                "description": {"type": "string", "description": "`save` only: one line saying what the skill does and when to use it."},
+                "content": {"type": "string", "description": "`save` only: the Markdown instructions, without a frontmatter block."},
+            },
+            "required": ["command", "name"],
+        },
+    })
 }
 
 /// Per-task state for tools.
@@ -256,6 +289,7 @@ pub(super) fn describe(tool: &ToolUse<'_>) -> (String, String) {
             let path = if path.is_empty() { field("old_path") } else { path };
             format!("{} {path}", field("command"))
         }
+        skills::TOOL_NAME => format!("{} {}", field("command"), field("name")),
         _ => String::new(),
     };
     (tool.name.to_owned(), summary)
@@ -287,6 +321,7 @@ pub(super) async fn execute<H: Host>(
             editor::TOOL_NAME => run_editor(ctx, tool.input).await.into(),
             ASK_TOOL => ask_user(ctx, tool.input).await.into(),
             memory::TOOL_NAME => run_memory(ctx, state, tool.input).await,
+            skills::TOOL_NAME => run_skill(ctx, state, tool.input).await.into(),
             UI_TOOL => run_ui_elements(ctx, state, tool.input).await,
             other => text(format!("Unknown tool `{other}`."), true),
         }
@@ -417,6 +452,46 @@ async fn run_memory<H: Host>(ctx: &Context<'_, H>, state: &TaskState, input: &Va
         }
         Err(error) => text(error, true),
     }
+}
+
+async fn run_skill<H: Host>(
+    ctx: &Context<'_, H>,
+    state: &TaskState,
+    input: &Value,
+) -> Result<String, String> {
+    let Some(root) = &ctx.toolbox.skills else {
+        return Err("Skills are turned off.".to_owned());
+    };
+    // Skills are read by every later task, like memory notes, so they get
+    // the same protection. Malformed changes have no preview and fail below.
+    if let Some(preview) = skills::write_preview(input, MEMORY_PREVIEW_CHARS) {
+        let reason = match ctx.settings.memory_approval {
+            MemoryApproval::Auto => None,
+            MemoryApproval::Ask => Some("every skill change needs approval"),
+            MemoryApproval::Guarded if state.outside_content => {
+                Some("skill change after reading web pages, connected tools or the screen")
+            }
+            MemoryApproval::Guarded => None,
+        };
+        if let Some(reason) = reason {
+            let request = ApprovalRequest {
+                action: format!("Skill: {preview}"),
+                reasons: vec![reason.to_owned()],
+            };
+            if !ctx.host.approve(&request).await {
+                return Err(declined());
+            }
+        }
+    }
+    let mut store = skills::Skills::new(root.clone());
+    if let Some(dir) = skills::history_dir(root) {
+        store = store.with_history(memory::History {
+            dir,
+            time: chrono::Local::now().to_rfc3339(),
+            task: Some(ctx.task_id.to_owned()),
+        });
+    }
+    store.execute(input)
 }
 
 async fn run_mcp<H: Host>(

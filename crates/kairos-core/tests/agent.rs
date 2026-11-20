@@ -651,3 +651,115 @@ async fn pending_tool_calls_are_answered_when_resuming() {
     }
     assert_eq!(results[2]["type"], "text");
 }
+
+fn skill_call(id: &str, input: Value) -> Value {
+    tool_use(id, "skill", input)
+}
+
+fn save_skill(id: &str, content: &str) -> Value {
+    skill_call(
+        id,
+        json!({
+            "command": "save", "name": "weekly-report",
+            "description": "Build the weekly report. Use when asked for a weekly summary.",
+            "content": content,
+        }),
+    )
+}
+
+fn system_text(request: &Value) -> String {
+    request["system"][0]["text"].as_str().expect("system").to_owned()
+}
+
+#[tokio::test]
+async fn a_saved_skill_is_listed_and_viewable_in_later_tasks() {
+    let mut fixture = fixture();
+    fixture.toolbox.skills = Some(fixture.dirs.skills.clone());
+
+    let server = MockServer::start(vec![
+        MockReply::Stream(message_stream(
+            vec![save_skill("s1", "1. Collect notes\n2. Write the summary")],
+            "tool_use",
+        )),
+        MockReply::Stream(message_stream(
+            vec![save_skill("s2", "1. Collect notes\n2. Write the summary\n3. Check totals")],
+            "tool_use",
+        )),
+        MockReply::Stream(message_stream(vec![text("Saved.")], "end_turn")),
+    ])
+    .await;
+    let host = TestHost::allowing();
+    run(&fixture, &server, &host, "Make the weekly report").await;
+
+    let requests = server.requests();
+    let tools = requests[0].body["tools"].as_array().expect("tools").clone();
+    assert!(
+        tools.iter().any(|t| t["name"] == "skill" && t["input_schema"]["required"][0] == "command")
+    );
+    let first_system = system_text(&requests[0].body);
+    assert!(first_system.contains("# Skills") && first_system.contains("no skills saved yet"));
+    assert_eq!(tool_results(&requests[1].body)[0]["content"], "Saved skill `weekly-report`.");
+    assert!(host.approvals().is_empty(), "nothing outside was read, so no approval");
+    assert!(host.events().iter().any(|e| e.contains("ToolStarted { name: \"skill\", summary: \"save weekly-report\" }")));
+
+    let file = fixture.dirs.skills.join("weekly-report/SKILL.md");
+    let saved = fs::read_to_string(&file).expect("skill file");
+    assert!(saved.starts_with("---\nname: weekly-report\ndescription: Build the weekly report."));
+    assert!(saved.contains("3. Check totals"));
+
+    // The first version is kept next to the skills directory, with a log.
+    let history = fixture.dirs.root.join("skills-history");
+    let versions: Vec<String> = fs::read_dir(history.join("versions"))
+        .expect("versions")
+        .map(|e| fs::read_to_string(e.expect("entry").path()).expect("read"))
+        .collect();
+    assert_eq!(versions.len(), 1);
+    assert!(versions[0].contains("2. Write the summary") && !versions[0].contains("3. Check"));
+    assert_eq!(fs::read_to_string(history.join("log.jsonl")).expect("log").lines().count(), 2);
+
+    // A later task sees the skill in its prompt and can open it.
+    let later = MockServer::start(vec![
+        MockReply::Stream(message_stream(
+            vec![skill_call("v1", json!({"command": "view", "name": "weekly-report"}))],
+            "tool_use",
+        )),
+        MockReply::Stream(message_stream(
+            vec![skill_call("v2", json!({"command": "view", "name": "missing"}))],
+            "tool_use",
+        )),
+        MockReply::Stream(message_stream(vec![text("Done.")], "end_turn")),
+    ])
+    .await;
+    let host = TestHost::default();
+    run(&fixture, &later, &host, "Weekly report again").await;
+    let requests = later.requests();
+    let system = system_text(&requests[0].body);
+    assert!(system.contains(
+        "- weekly-report: Build the weekly report. Use when asked for a weekly summary."
+    ));
+    assert!(!system.contains("no skills saved yet"));
+    assert_eq!(system_text(&requests[2].body), system, "the prompt is stable within a task");
+    let viewed = tool_results(&requests[1].body)[0]["content"].as_str().expect("text").to_owned();
+    assert_eq!(viewed, saved);
+    let missing = &requests[2].body["messages"][4]["content"][0];
+    assert_eq!(missing["is_error"], true);
+    assert!(missing["content"].as_str().expect("text").contains("no skill named `missing`"));
+    assert!(host.approvals().is_empty(), "viewing never asks");
+}
+
+#[tokio::test]
+async fn skills_are_absent_when_turned_off() {
+    let fixture = fixture();
+    let server = MockServer::start(vec![
+        MockReply::Stream(message_stream(vec![save_skill("s1", "steps")], "tool_use")),
+        MockReply::Stream(message_stream(vec![text("Done.")], "end_turn")),
+    ])
+    .await;
+    run(&fixture, &server, &TestHost::allowing(), "Hi").await;
+    let requests = server.requests();
+    let tools = requests[0].body["tools"].as_array().expect("tools").clone();
+    assert!(tools.iter().all(|t| t["name"] != "skill"));
+    assert!(!system_text(&requests[0].body).contains("# Skills"));
+    assert_eq!(tool_results(&requests[1].body)[0]["is_error"], true);
+    assert!(!fixture.dirs.skills.join("weekly-report").exists());
+}

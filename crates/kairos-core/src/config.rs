@@ -154,6 +154,8 @@ pub struct ToolsConfig {
     pub desktop: bool,
     /// Keep notes (preferences, working procedures) across tasks.
     pub memory: bool,
+    /// Save working procedures as skills and reuse them in later tasks.
+    pub skills: bool,
     /// Time limit for one MCP tool call.
     pub mcp_timeout_secs: u64,
     /// Most images (screenshots and the like) a task keeps in its history.
@@ -168,6 +170,7 @@ impl Default for ToolsConfig {
             web: true,
             desktop: true,
             memory: true,
+            skills: true,
             mcp_timeout_secs: 300,
             max_images: 20,
         }
@@ -578,6 +581,8 @@ mod tests {
         assert_eq!(config.tools.shell_timeout_secs, 120);
         assert_eq!(config.tools.max_images, 20);
         assert_eq!(config.policy.memory, MemoryApproval::Guarded);
+        assert!(config.tools.skills && config.tools.memory);
+        assert!(!parse("[tools]\nskills = false").expect("parses").tools.skills);
     }
 
     #[test]

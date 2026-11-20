@@ -105,11 +105,17 @@ kairos serve --open
   반복 횟수와 업무당 예산은 이어서 진행할 때마다 새로 주어지고, 하루 예산은 그대로 적용된다.
   같은 업무를 웹과 터미널에서 동시에 실행할 수는 없다.
 - `kairos delete <ID>...` / `kairos delete --older-than <일수>`: 업무 기록(대화 기록, 백업)을 지운다. 실행 중인 업무는 건너뛴다.
-- **기억**: 비서는 `<데이터 디렉터리>/memories/`에 사용자 선호(`preferences.md`)와 알아낸 작업 절차(`procedures/`)를
-  기록해 다음 업무에 활용한다. 비밀번호·키 같은 비밀은 저장하지 않는다. `tools.memory = false`로 끈다.
+- **기억**: 비서는 `<데이터 디렉터리>/memories/`에 사용자 선호와 사용자에 관한 사실(`preferences.md`)을
+  기록해 다음 업무에 활용한다. (예전 `procedures/` 노트는 그대로 두며, 새 절차는 아래 스킬로 저장한다.) 비밀번호·키 같은 비밀은 저장하지 않는다. `tools.memory = false`로 끈다.
   - 기억은 이후 모든 업무가 읽으므로, 웹 페이지·연결 도구 결과·화면을 본 뒤에 기억을 고치려 하면 먼저 묻는다
     (`policy.memory`: `guarded` | `ask` | `auto`). 셸 출력과 파일 내용은 이 판단에 포함되지 않는다.
   - 바뀌거나 지워진 내용의 이전 본과 변경 기록(`log.jsonl`)은 `<데이터 디렉터리>/memory-history/`에 남아 직접 되돌릴 수 있다.
+- **스킬(배운 절차)**: 힘들게 해결한 업무의 절차는 `<데이터 디렉터리>/skills/<이름>/SKILL.md`에 스킬로 저장된다
+  (`name`·`description` 머리말 + 마크다운 지침). 새 업무의 시스템 프롬프트에는 스킬 이름과 한 줄 설명 목록이 들어가고,
+  비서는 맞는 스킬을 `skill` 도구로 열어 따르며 더 나은 방법을 찾으면 고쳐 저장한다. `tools.skills = false`로 끈다.
+  - 스킬도 이후 업무가 읽으므로 기억과 같은 보호(`policy.memory`)와 승인 흐름을 쓴다. 열람은 묻지 않는다.
+  - 바뀌거나 지워진 스킬의 이전 본과 변경 기록은 `<데이터 디렉터리>/skills-history/`에 남는다.
+  - 웹 UI 설정 창에서 저장된 스킬 목록을 볼 수 있다(읽기 전용, `GET /api/skills`).
 - **화면 이미지**: 대화에 쌓인 스크린샷이 20장(`tools.max_images`)을 넘으면 오래된 것부터 안내 문구로 바꿔 10장만 남긴다.
 - **긴 업무**: 대화가 길어지면(`llm.compact_at_tokens`, 기본 15만 토큰) 앞부분을 요약해 계속 진행한다.
 
@@ -202,7 +208,8 @@ max_running_tasks = 3      # 동시에 진행할 수 있는 업무 수
 shell_timeout_secs = 120   # 셸 명령 1회 시간 제한
 web = true                 # 웹 검색·웹 페이지 읽기
 desktop = true             # 화면 조작 (Windows)
-memory = true              # 업무 사이에 선호·절차를 기억
+memory = true              # 업무 사이에 선호·사용자 관련 사실을 기억
+skills = true              # 힘들게 해결한 절차를 스킬로 저장해 재사용
 max_images = 20            # 대화에 남겨 둘 이미지 수 (넘으면 절반으로 줄임)
 mcp_timeout_secs = 300     # MCP 도구 호출 1회 시간 제한
 
@@ -211,7 +218,7 @@ mcp_timeout_secs = 300     # MCP 도구 호출 1회 시간 제한
 require_approval = ["delete", "send", "payment", "publish", "system_settings"]
 shell = "auto"             # auto: 위 행동으로 보이는 명령만 확인 | ask: 모든 명령 확인
 desktop = "ask_once"       # ask_once: 업무당 한 번 | ask: 클릭·입력마다 | auto: 묻지 않음
-memory = "guarded"         # guarded: 외부 내용을 본 뒤의 기억 쓰기만 확인 | ask: 항상 | auto: 묻지 않음
+memory = "guarded"         # 기억·스킬 쓰기. guarded: 외부 내용을 본 뒤의 쓰기만 확인 | ask: 항상 | auto: 묻지 않음
 # sensitive_windows = ["Bitwarden", "뱅킹", ...]  # 클릭·입력마다 확인할 창 제목
 
 [mcp]

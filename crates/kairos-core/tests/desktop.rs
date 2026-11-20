@@ -148,6 +148,7 @@ struct Fixture {
     desktop: Arc<FakeDesktop>,
     web: bool,
     memory: bool,
+    skills: bool,
 }
 
 fn fixture_with(desktop: FakeDesktop) -> Fixture {
@@ -184,6 +185,7 @@ fn fixture_with(desktop: FakeDesktop) -> Fixture {
         desktop: Arc::new(desktop),
         web: false,
         memory: false,
+        skills: false,
     }
 }
 
@@ -213,6 +215,7 @@ async fn run_task(
         mcp: None,
         web: fixture.web,
         memory: fixture.memory.then(|| fixture.dirs.memories.clone()),
+        skills: fixture.skills.then(|| fixture.dirs.skills.clone()),
     };
     agent::run(&client, &fixture.settings, &toolbox, host, &fixture.dirs, task)
         .await
@@ -788,4 +791,101 @@ async fn web_results_and_resumed_history_count_as_outside_content() {
     )
     .await;
     assert_eq!(host.approvals().len(), 1);
+}
+
+fn skill_save(id: &str, content: &str) -> Value {
+    json!({"type": "tool_use", "id": id, "name": "skill", "input": {
+        "command": "save", "name": "open-report", "description": "Open the report app",
+        "content": content,
+    }})
+}
+
+fn skill_file(fixture: &Fixture) -> Option<String> {
+    fs::read_to_string(fixture.dirs.skills.join("open-report/SKILL.md")).ok()
+}
+
+fn skill_fixture(approval: MemoryApproval) -> Fixture {
+    let mut fixture = memory_fixture(approval);
+    fixture.skills = true;
+    fixture
+}
+
+fn look_then_save_skill() -> Vec<MockReply> {
+    vec![
+        MockReply::Stream(message_stream(
+            vec![skill_save("k1", "1. Press Win\n2. Type report")],
+            "tool_use",
+        )),
+        MockReply::Stream(message_stream(
+            vec![computer("c1", "screenshot", json!({})), skill_save("k2", &"x".repeat(2000))],
+            "tool_use",
+        )),
+        done(),
+    ]
+}
+
+#[tokio::test]
+async fn guarded_skill_changes_ask_only_after_outside_content() {
+    let fixture = skill_fixture(MemoryApproval::Guarded);
+    let server = MockServer::start(look_then_save_skill()).await;
+    let host = TestHost { deny: true, ..TestHost::default() };
+    run(&fixture, &server, &host).await;
+
+    let approvals = host.approvals();
+    assert_eq!(approvals.len(), 1, "{approvals:?}");
+    assert_eq!(
+        approvals[0].reasons,
+        ["skill change after reading web pages, connected tools or the screen"]
+    );
+    let action = &approvals[0].action;
+    assert!(
+        action.starts_with("Skill: save skill `open-report`\ndescription: Open the report app")
+    );
+    assert!(action.contains("more characters") && action.chars().count() < 800, "{action}");
+    // The declined second save left the first version alone.
+    assert_eq!(
+        skill_file(&fixture).expect("first save").split("---\n\n").nth(1),
+        Some("1. Press Win\n2. Type report\n")
+    );
+    let result = &results(&server, 2)[1];
+    assert_eq!(result["is_error"], true);
+    assert!(result["content"].as_str().expect("text").contains("declined"));
+    let log = fs::read_to_string(fixture.dirs.root.join("skills-history/log.jsonl")).expect("log");
+    assert_eq!(log.lines().count(), 1, "the declined save is not logged");
+    assert!(!fixture.dirs.root.join("skills-history/versions").exists());
+}
+
+#[tokio::test]
+async fn ask_mode_asks_for_every_skill_change_and_auto_never() {
+    let fixture = skill_fixture(MemoryApproval::Ask);
+    let server = MockServer::start(look_then_save_skill()).await;
+    let host = TestHost::default();
+    run(&fixture, &server, &host).await;
+    let approvals = host.approvals();
+    assert_eq!(approvals.len(), 2, "{approvals:?}");
+    assert_eq!(approvals[0].reasons, ["every skill change needs approval"]);
+    assert!(skill_file(&fixture).expect("saved").contains("xxxx"));
+
+    let fixture = skill_fixture(MemoryApproval::Auto);
+    let server = MockServer::start(look_then_save_skill()).await;
+    let host = TestHost::default();
+    run(&fixture, &server, &host).await;
+    assert!(host.approvals().is_empty());
+    assert!(skill_file(&fixture).expect("saved").contains("xxxx"));
+}
+
+#[tokio::test]
+async fn a_declined_first_skill_save_writes_nothing() {
+    let fixture = skill_fixture(MemoryApproval::Ask);
+    let server = MockServer::start(vec![
+        MockReply::Stream(message_stream(vec![skill_save("k1", "steps")], "tool_use")),
+        done(),
+    ])
+    .await;
+    let host = TestHost { deny: true, ..TestHost::default() };
+    run(&fixture, &server, &host).await;
+    assert_eq!(host.approvals().len(), 1);
+    assert!(skill_file(&fixture).is_none());
+    assert!(!fixture.dirs.root.join("skills-history").exists());
+    assert_eq!(results(&server, 1)[0]["is_error"], true);
 }
