@@ -106,3 +106,52 @@ const REASON_LABEL: Record<string, string> = {
 export function reasonLabel(reason: string): string {
   return REASON_LABEL[reason] ?? reason;
 }
+
+/** The first non-empty line of a prompt: the conversation's title. */
+export function titleOf(prompt: string): string {
+  const line = prompt.split("\n").find((l) => l.trim() !== "");
+  return (line ?? "").trim() || "제목 없음";
+}
+
+export type DateGroup = "오늘" | "어제" | "지난 7일" | "이전";
+
+export const DATE_GROUPS: readonly DateGroup[] = ["오늘", "어제", "지난 7일", "이전"];
+
+function startOfDay(date: Date): number {
+  return new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
+}
+
+/** Which sidebar group a conversation started at `iso` belongs to. */
+export function dateGroup(iso: string, now: Date = new Date()): DateGroup {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return "이전";
+  const days = Math.round((startOfDay(now) - startOfDay(date)) / 86_400_000);
+  if (days <= 0) return "오늘";
+  if (days === 1) return "어제";
+  if (days <= 7) return "지난 7일";
+  return "이전";
+}
+
+/** Last path segment, for showing a folder compactly. Handles both separators. */
+export function folderName(path: string): string {
+  const parts = path.split(/[\\/]/).filter(Boolean);
+  return parts[parts.length - 1] ?? path;
+}
+
+/** How a task shows in the sidebar: nothing for finished work, a dot otherwise. */
+export function sidebarMark(status: Status): { tone: Tone; label: string; pulse: boolean } | null {
+  switch (status) {
+    case "running":
+      return { tone: "active", label: STATUS_LABEL[status], pulse: true };
+    case "waiting_approval":
+    case "waiting_answer":
+      return { tone: "attention", label: STATUS_LABEL[status], pulse: true };
+    case "completed":
+      return null;
+    case "stopped":
+    case "interrupted":
+      return { tone: "muted", label: STATUS_LABEL[status], pulse: false };
+    default:
+      return { tone: "bad", label: STATUS_LABEL[status], pulse: false };
+  }
+}

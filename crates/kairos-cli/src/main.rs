@@ -50,7 +50,7 @@ enum Command {
         #[arg(long, short = 'n', default_value_t = 20)]
         limit: usize,
     },
-    /// Continue a task that stopped before finishing.
+    /// Continue a task that stopped before finishing, or follow up on a finished one.
     Resume(run::ResumeArgs),
     /// Delete task records (transcripts and backups).
     Delete(delete::DeleteArgs),

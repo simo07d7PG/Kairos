@@ -112,7 +112,7 @@ export function KeyForm({ info, onChanged, compact = false }: Props) {
 /** Shown in place of the composer while there is no API key. */
 export function KeyGate({ info, onChanged }: Omit<Props, "compact">) {
   return (
-    <div className="composer key-gate">
+    <div className="key-gate">
       <h1>API 키를 입력하세요</h1>
       <p className="hint">
         Kairos는 Claude API로 일합니다. <a href={CONSOLE_URL} target="_blank" rel="noreferrer">Anthropic 콘솔</a>(console.anthropic.com)에서 API 키(<code>sk-ant-</code>로 시작)를 만들어 {info.can_save_key ? "아래에 붙여 넣으세요." : "환경 변수로 설정하세요."}

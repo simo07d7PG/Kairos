@@ -127,6 +127,10 @@ pub enum TaskEvent {
     },
     /// The task was continued after it had ended.
     Resumed,
+    /// The user sent a new message to a task that had ended.
+    UserMessage {
+        text: String,
+    },
     Finished {
         status: Status,
         message: String,
@@ -231,7 +235,8 @@ impl TaskEntry {
             TaskEvent::QuestionAsked { .. } => summary.status = Status::WaitingAnswer,
             TaskEvent::ApprovalResolved { .. }
             | TaskEvent::QuestionAnswered { .. }
-            | TaskEvent::Resumed => summary.status = Status::Running,
+            | TaskEvent::Resumed
+            | TaskEvent::UserMessage { .. } => summary.status = Status::Running,
             TaskEvent::Finished { status, .. } => summary.status = *status,
             _ => {}
         }
@@ -373,6 +378,10 @@ impl TaskManager {
         self.max_running
     }
 
+    pub fn data_dir(&self) -> &Path {
+        &self.dirs.root
+    }
+
     pub fn default_workdir(&self) -> &PathBuf {
         &self.default_workdir
     }
@@ -486,9 +495,32 @@ impl TaskManager {
 
     /// Continues a task that ended before finishing, from its transcript.
     pub fn resume(&self, id: &str) -> Result<TaskSummary, TaskError> {
+        self.continue_task(id, None)
+    }
+
+    /// Adds a user message to a task that has ended and runs it again.
+    pub fn send_message(&self, id: &str, text: &str) -> Result<TaskSummary, TaskError> {
+        let text = text.trim();
+        if text.is_empty() {
+            return Err(TaskError::BadRequest("메시지를 입력하세요.".to_owned()));
+        }
+        if text.chars().count() > MAX_PROMPT_CHARS {
+            return Err(TaskError::BadRequest(format!(
+                "메시지가 {MAX_PROMPT_CHARS}자를 넘습니다."
+            )));
+        }
+        self.continue_task(id, Some(text.to_owned()))
+    }
+
+    fn continue_task(&self, id: &str, follow_up: Option<String>) -> Result<TaskSummary, TaskError> {
         let entry = self.find(id)?;
         let summary = entry.lock().summary.clone();
-        if !summary.status.is_resumable() {
+        if summary.status.is_active() {
+            return Err(TaskError::Conflict("업무가 아직 진행 중입니다.".to_owned()));
+        }
+        // Without a follow-up only an unfinished task can go on.
+        let allowed = follow_up.is_some() || summary.status.is_resumable();
+        if !allowed {
             return Err(TaskError::Conflict("이어서 진행할 수 없는 업무입니다.".to_owned()));
         }
         let workdir = PathBuf::from(&summary.workdir);
@@ -507,6 +539,22 @@ impl TaskManager {
         } else {
             None
         };
+        let resume = match (resume, &follow_up) {
+            (Some(resume), Some(text)) => Some(resume.with_follow_up(text)),
+            // The first prompt is the conversation so far.
+            (None, Some(text)) => Some(
+                Resume {
+                    messages: vec![kairos_llm::Message::user_text(&summary.prompt)],
+                    system: None,
+                    turns: 0,
+                    cost_usd: 0.0,
+                    started_at: None,
+                    follow_up: None,
+                }
+                .with_follow_up(text),
+            ),
+            (resume, None) => resume,
+        };
         let client = (self.client)().map_err(TaskError::Unavailable)?;
         {
             // Held so the capacity check and the status change are one step.
@@ -516,13 +564,18 @@ impl TaskManager {
             }
             self.check_capacity(&tasks)?;
             let mut state = entry.lock();
-            if !state.summary.status.is_resumable() {
+            if state.summary.status.is_active()
+                || (follow_up.is_none() && !state.summary.status.is_resumable())
+            {
                 return Err(TaskError::Conflict("이미 다시 시작한 업무입니다.".to_owned()));
             }
             state.run_lock = Some(acquire_lock(&entry.dir)?);
             state.summary.status = Status::Running;
         }
-        entry.push(TaskEvent::Resumed);
+        entry.push(match follow_up {
+            Some(text) => TaskEvent::UserMessage { text },
+            None => TaskEvent::Resumed,
+        });
         self.spawn(&entry, client, summary.ask_every_command, summary.prompt, workdir, resume);
         tracing::info!(%id, "task resumed");
         Ok(entry.lock().summary.clone())

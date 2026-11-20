@@ -1,8 +1,12 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { AuthError, api, followTask } from "./api";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { ApprovalCard, QuestionCard, ResultLine } from "./Cards";
+import { ChatComposer } from "./ChatComposer";
 import { Markdown } from "./Markdown";
-import { STATUS_LABEL, TOOL_LABEL, actionLabel, formatCost, reasonLabel, statusTone } from "./format";
-import { apply, build, emptyTimeline, type Item, type Timeline } from "./timeline";
+import { StepGroup } from "./Steps";
+import { AuthError, api, followTask } from "./api";
+import { STATUS_LABEL, formatCost, statusTone, titleOf } from "./format";
+import { Icon } from "./icons";
+import { apply, build, emptyTimeline, toBlocks, type Block, type Timeline } from "./timeline";
 import { ACTIVE, RESUMABLE, type TaskSummary } from "./types";
 
 interface Props {
@@ -16,6 +20,8 @@ export function TaskView({ taskId, onAuthError, onSummary, onDeleted }: Props) {
   const [summary, setSummary] = useState<TaskSummary | null>(null);
   const [timeline, setTimeline] = useState<Timeline>(emptyTimeline);
   const [error, setError] = useState<string | null>(null);
+  const [sending, setSending] = useState(false);
+  const [showJump, setShowJump] = useState(false);
   const scroller = useRef<HTMLDivElement>(null);
   const stickToBottom = useRef(true);
 
@@ -44,7 +50,8 @@ export function TaskView({ taskId, onAuthError, onSummary, onDeleted }: Props) {
             if (
               event.type === "approval_resolved" ||
               event.type === "question_answered" ||
-              event.type === "resumed"
+              event.type === "resumed" ||
+              event.type === "user_message"
             )
               next.status = "running";
             if (event.type === "finished") next.status = event.status;
@@ -71,268 +78,285 @@ export function TaskView({ taskId, onAuthError, onSummary, onDeleted }: Props) {
 
   function onScroll() {
     const element = scroller.current;
-    if (element) stickToBottom.current = element.scrollHeight - element.scrollTop - element.clientHeight < 80;
+    if (!element) return;
+    const near = element.scrollHeight - element.scrollTop - element.clientHeight < 80;
+    stickToBottom.current = near;
+    setShowJump((current) => (current === !near ? current : !near));
   }
+
+  function jumpToBottom() {
+    const element = scroller.current;
+    if (!element) return;
+    stickToBottom.current = true;
+    element.scrollTo({ top: element.scrollHeight, behavior: "smooth" });
+  }
+
+  const fail = useCallback(
+    (err: unknown) => {
+      if (err instanceof AuthError) onAuthError();
+      else setError(err instanceof Error ? err.message : String(err));
+    },
+    [onAuthError],
+  );
 
   async function run(action: () => Promise<unknown>) {
     setError(null);
     try {
       await action();
     } catch (err) {
-      if (err instanceof AuthError) onAuthError();
-      else setError(err instanceof Error ? err.message : String(err));
+      fail(err);
     }
   }
 
   async function remove() {
-    if (!window.confirm("이 업무와 기록(대화 내용, 백업 파일)을 삭제할까요? 되돌릴 수 없습니다.")) return;
+    if (!window.confirm("이 대화와 기록(대화 내용, 백업 파일)을 삭제할까요? 되돌릴 수 없습니다.")) return;
     setError(null);
     try {
       await api.remove(taskId);
       onDeleted();
     } catch (err) {
-      if (err instanceof AuthError) onAuthError();
-      else setError(err instanceof Error ? err.message : String(err));
+      fail(err);
     }
   }
 
+  async function send(text: string): Promise<boolean> {
+    setSending(true);
+    setError(null);
+    try {
+      const next = await api.sendMessage(taskId, text);
+      stickToBottom.current = true;
+      setSummary((current) => (current ? { ...current, status: next.status } : current));
+      return true;
+    } catch (err) {
+      fail(err);
+      return false;
+    } finally {
+      setSending(false);
+    }
+  }
+
+  const active = summary ? ACTIVE.has(summary.status) : false;
+  const blocks = useMemo(() => toBlocks(timeline.items, active), [timeline.items, active]);
+
   if (!summary) {
     return (
-      <div className="task-view loading" aria-busy="true">
+      <div className="conv loading" aria-busy="true">
         {error ? <p className="banner bad">{error}</p> : <p className="hint">불러오는 중…</p>}
       </div>
     );
   }
 
-  const active = ACTIVE.has(summary.status);
+  const waiting = summary.status === "waiting_approval" || summary.status === "waiting_answer";
+  const resumable = RESUMABLE.has(summary.status);
+  const approve = (id: number, approved: boolean) => void run(() => api.approve(taskId, id, approved));
+  const answer = (id: number, text: string) => void run(() => api.answer(taskId, id, text));
+
   return (
-    <div className="task-view">
-      <header className="task-header">
-        <div className="task-heading">
-          <span className={`chip ${statusTone(summary.status)}`}>{STATUS_LABEL[summary.status]}</span>
-          <span className="meta">
-            {summary.turns}회 · {formatCost(timeline.costUsd || summary.cost_usd)}
-            {summary.ask_every_command ? " · 모든 명령 확인" : ""}
-          </span>
-          {active && (
-            <button type="button" className="danger" onClick={() => void run(() => api.stop(taskId))}>
-              중단
-            </button>
-          )}
-          {RESUMABLE.has(summary.status) && (
-            <button type="button" className="secondary compact" onClick={() => void run(() => api.resume(taskId))}>
-              이어서 진행
-            </button>
-          )}
-          {!active && (
-            <button type="button" className="danger" onClick={() => void remove()}>
-              삭제
-            </button>
-          )}
-        </div>
-        <p className="workdir" title="작업 폴더">
-          {summary.workdir}
-        </p>
+    <div className="conv">
+      <header className="conv-header">
+        <h1 className="conv-name" title={summary.prompt}>
+          {titleOf(summary.prompt)}
+        </h1>
+        <span className={`chip ${statusTone(summary.status)}`}>{STATUS_LABEL[summary.status]}</span>
+        <span className="meta">
+          {summary.turns}회 · {formatCost(timeline.costUsd || summary.cost_usd)}
+        </span>
+        <TaskMenu
+          workdir={summary.workdir}
+          askEveryCommand={summary.ask_every_command}
+          canResume={resumable}
+          canDelete={!active}
+          onResume={() => void run(() => api.resume(taskId))}
+          onDelete={() => void remove()}
+        />
       </header>
-      <div className="timeline" ref={scroller} onScroll={onScroll}>
-        <div className="bubble user">
-          <Markdown text={summary.prompt} />
+
+      <div className="conv-body">
+      <div className="conv-scroll" ref={scroller} onScroll={onScroll}>
+        <div className="conv-column">
+          <div className="user-turn">
+            <div className="user-bubble">{summary.prompt}</div>
+          </div>
+          {blocks.map((block, index) => (
+            <BlockView
+              key={index}
+              block={block}
+              active={active}
+              waiting={waiting}
+              onApprove={approve}
+              onAnswer={answer}
+            />
+          ))}
+          {summary.status === "running" && (
+            <p className="working" role="status" aria-live="polite">
+              <span className="pulse" aria-hidden="true" /> 작업 중
+            </p>
+          )}
+          {waiting && (
+            <p className="working attention" role="status" aria-live="polite">
+              {summary.status === "waiting_approval" ? "승인을 기다리는 중입니다" : "답변을 기다리는 중입니다"}
+            </p>
+          )}
+          {error && (
+            <p className="banner bad" role="alert">
+              {error}
+            </p>
+          )}
         </div>
-        {timeline.items.map((item, index) => (
-          <TimelineItem
-            key={index}
-            item={item}
+      </div>
+      {showJump && (
+        <button type="button" className="jump" onClick={jumpToBottom} aria-label="맨 아래로" title="맨 아래로">
+          <Icon name="arrowDown" size={16} />
+        </button>
+      )}
+      </div>
+
+      <div className="conv-dock">
+        <div className="dock-inner">
+          {resumable && (
+            <div className="resume-bar">
+              <span>작업이 끝나기 전에 멈췄습니다.</span>
+              <button type="button" className="secondary compact" onClick={() => void run(() => api.resume(taskId))}>
+                <Icon name="refresh" size={15} /> 이어서 진행
+              </button>
+            </div>
+          )}
+          <ChatComposer
+            key={taskId}
+            status={summary.status}
             active={active}
-            onApprove={(id, approved) => void run(() => api.approve(taskId, id, approved))}
-            onAnswer={(id, answer) => void run(() => api.answer(taskId, id, answer))}
+            busy={sending}
+            onSend={send}
+            onStop={() => void run(() => api.stop(taskId))}
           />
-        ))}
-        {active && summary.status === "running" && (
-          <p className="working" aria-live="polite">
-            <span className="pulse" aria-hidden="true" /> 작업 중
-          </p>
-        )}
-        {error && (
-          <p className="banner bad" role="alert">
-            {error}
-          </p>
-        )}
+        </div>
       </div>
     </div>
   );
 }
 
-interface ItemProps {
-  item: Item;
+interface BlockProps {
+  block: Block;
   active: boolean;
+  waiting: boolean;
   onApprove: (id: number, approved: boolean) => void;
   onAnswer: (id: number, answer: string) => void;
 }
 
-function TimelineItem({ item, active, onApprove, onAnswer }: ItemProps) {
-  switch (item.kind) {
-    case "text":
-      return item.text.trim() ? (
-        <div className="bubble assistant">
-          <Markdown text={item.text} />
-        </div>
-      ) : null;
-    case "thinking":
-      return item.text.trim() ? (
-        <details className="thinking">
-          <summary>생각 요약</summary>
-          <p>{item.text}</p>
-        </details>
-      ) : null;
-    case "tool":
+function BlockView({ block, active, waiting, onApprove, onAnswer }: BlockProps) {
+  switch (block.kind) {
+    case "user":
       return (
-        <div className={`tool ${item.ok === null ? "running" : item.ok ? "ok" : "failed"}`}>
-          <div className="tool-line">
-            <span className="tool-icon" aria-hidden="true">
-              {item.ok === null ? "…" : item.ok ? "✓" : "✕"}
-            </span>
-            <span className="tool-name">{TOOL_LABEL[item.name] ?? item.name}</span>
-            <code className="tool-summary">{item.summary}</code>
+        <div className="user-turn">
+          <div className="user-bubble">{block.text}</div>
+        </div>
+      );
+    case "text":
+      return (
+        <div className="assistant-text">
+          <Markdown text={block.text} />
+        </div>
+      );
+    case "steps":
+      return <StepGroup steps={block.steps} running={block.running} active={active} waiting={waiting} />;
+    case "approval":
+      return <ApprovalCard item={block} active={active} onApprove={onApprove} />;
+    case "question":
+      return <QuestionCard item={block} active={active} onAnswer={onAnswer} />;
+    case "notice":
+      return <p className="notice">{block.text}</p>;
+    case "result":
+      return <ResultLine item={block} />;
+  }
+}
+
+function TaskMenu({
+  workdir,
+  askEveryCommand,
+  canResume,
+  canDelete,
+  onResume,
+  onDelete,
+}: {
+  workdir: string;
+  askEveryCommand: boolean;
+  canResume: boolean;
+  canDelete: boolean;
+  onResume: () => void;
+  onDelete: () => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const root = useRef<HTMLDivElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    function onKey(event: KeyboardEvent) {
+      if (event.key === "Escape") {
+        event.stopPropagation();
+        setOpen(false);
+        trigger.current?.focus();
+      }
+    }
+    function onDown(event: MouseEvent) {
+      if (root.current && !root.current.contains(event.target as Node)) setOpen(false);
+    }
+    window.addEventListener("keydown", onKey, true);
+    window.addEventListener("mousedown", onDown);
+    return () => {
+      window.removeEventListener("keydown", onKey, true);
+      window.removeEventListener("mousedown", onDown);
+    };
+  }, [open]);
+
+  return (
+    <div className="menu-root" ref={root}>
+      <button
+        ref={trigger}
+        type="button"
+        className="icon-button"
+        aria-haspopup="menu"
+        aria-expanded={open}
+        aria-label="대화 메뉴"
+        title="대화 메뉴"
+        onClick={() => setOpen((value) => !value)}
+      >
+        <Icon name="more" />
+      </button>
+      {open && (
+        <div className="menu" role="menu">
+          <div className="menu-info">
+            <span className="menu-info-label">작업 폴더</span>
+            <code>{workdir}</code>
+            {askEveryCommand && <span className="menu-info-label">모든 명령을 실행 전에 확인합니다</span>}
           </div>
-          {item.output && (
-            <details>
-              <summary>결과</summary>
-              <pre>{item.output}</pre>
-            </details>
+          {canResume && (
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                setOpen(false);
+                onResume();
+              }}
+            >
+              <Icon name="refresh" size={16} /> 이어서 진행
+            </button>
+          )}
+          {canDelete && (
+            <button
+              type="button"
+              role="menuitem"
+              className="danger-item"
+              onClick={() => {
+                setOpen(false);
+                onDelete();
+              }}
+            >
+              <Icon name="trash" size={16} /> 삭제
+            </button>
           )}
         </div>
-      );
-    case "approval":
-      return <ApprovalCard item={item} active={active} onApprove={onApprove} />;
-    case "question":
-      return <QuestionCard item={item} active={active} onAnswer={onAnswer} />;
-    case "notice":
-      return <p className="notice">{item.text}</p>;
-    case "server":
-      return (
-        <div className="tool ok">
-          <div className="tool-line">
-            <span className="tool-icon" aria-hidden="true">
-              ↗
-            </span>
-            <span className="tool-name">{item.name}</span>
-            <span className="hint">Anthropic 서버에서 실행</span>
-          </div>
-        </div>
-      );
-    case "result":
-      return <ResultCard item={item} />;
-  }
-}
-
-function ApprovalCard({
-  item,
-  active,
-  onApprove,
-}: {
-  item: Extract<Item, { kind: "approval" }>;
-  active: boolean;
-  onApprove: (id: number, approved: boolean) => void;
-}) {
-  const waiting = item.approved === null && active;
-  return (
-    <section className={`card approval ${waiting ? "waiting" : ""}`} aria-label="승인 요청">
-      <h2>{waiting ? "승인이 필요합니다" : "승인 요청"}</h2>
-      <div className="reasons">
-        {item.reasons.map((reason) => (
-          <span key={reason} className="chip attention">
-            {reasonLabel(reason)}
-          </span>
-        ))}
-      </div>
-      <pre className="action">{actionLabel(item.action)}</pre>
-      {waiting ? (
-        <div className="card-actions">
-          <button type="button" className="secondary" onClick={() => onApprove(item.id, false)}>
-            거절
-          </button>
-          <button type="button" className="primary" onClick={() => onApprove(item.id, true)}>
-            허용
-          </button>
-        </div>
-      ) : (
-        <p className="resolution">
-          {item.approved === true ? "허용함" : item.approved === false ? "거절함" : "응답 없이 종료됨"}
-        </p>
       )}
-    </section>
-  );
-}
-
-function QuestionCard({
-  item,
-  active,
-  onAnswer,
-}: {
-  item: Extract<Item, { kind: "question" }>;
-  active: boolean;
-  onAnswer: (id: number, answer: string) => void;
-}) {
-  const [answer, setAnswer] = useState("");
-  const waiting = !item.answered && active;
-  return (
-    <section className={`card question ${waiting ? "waiting" : ""}`} aria-label="질문">
-      <h2>Kairos의 질문</h2>
-      <p>{item.question}</p>
-      {waiting ? (
-        <form
-          className="answer"
-          onSubmit={(event) => {
-            event.preventDefault();
-            onAnswer(item.id, answer);
-          }}
-        >
-          <input
-            id={`answer-${item.id}`}
-            value={answer}
-            onChange={(event) => setAnswer(event.target.value)}
-            placeholder="답변을 입력하세요"
-            autoFocus
-          />
-          <button type="button" className="secondary" onClick={() => onAnswer(item.id, "")}>
-            건너뛰기
-          </button>
-          <button type="submit" className="primary" disabled={!answer.trim()}>
-            답변
-          </button>
-        </form>
-      ) : (
-        <p className="resolution">{item.answer ? `답변: ${item.answer}` : "답변 없이 진행함"}</p>
-      )}
-    </section>
-  );
-}
-
-function ResultCard({ item }: { item: Extract<Item, { kind: "result" }> }) {
-  const [copied, setCopied] = useState(false);
-  async function copy() {
-    if (!item.transcript) return;
-    try {
-      await navigator.clipboard.writeText(item.transcript);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1500);
-    } catch {
-      setCopied(false);
-    }
-  }
-  return (
-    <section className={`card result ${statusTone(item.status)}`} aria-label="결과">
-      <h2>{STATUS_LABEL[item.status]}</h2>
-      <p>{item.message}</p>
-      {item.transcript && (
-        <p className="transcript">
-          <span>기록</span>
-          <code>{item.transcript}</code>
-          <button type="button" className="link" onClick={() => void copy()}>
-            {copied ? "복사됨" : "경로 복사"}
-          </button>
-        </p>
-      )}
-    </section>
+    </div>
   );
 }

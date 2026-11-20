@@ -89,3 +89,26 @@ async fn run_until_stops_when_the_signal_fires() {
     server.run_until(async {}).await.expect("stopped");
     assert!(TcpStream::connect(addr).await.is_err());
 }
+
+#[tokio::test]
+async fn a_taken_preferred_port_falls_back_to_a_free_one() {
+    let first_dir = tempfile::tempdir().expect("temp dir");
+    let second_dir = tempfile::tempdir().expect("temp dir");
+    let first = start(&config(first_dir.path()), Listen::FreeLocalPort).await.expect("first");
+    let taken = first.addr().port();
+    let second = start(&config(second_dir.path()), Listen::PreferredLocalPort(taken))
+        .await
+        .expect("falls back");
+    assert_ne!(second.addr().port(), taken);
+    assert!(second.addr().ip().is_loopback());
+    first.shutdown().await.expect("stop first");
+
+    // Free again, so it is used as asked.
+    let third_dir = tempfile::tempdir().expect("temp dir");
+    let third = start(&config(third_dir.path()), Listen::PreferredLocalPort(taken))
+        .await
+        .expect("preferred");
+    assert_eq!(third.addr().port(), taken);
+    third.shutdown().await.expect("stop third");
+    second.shutdown().await.expect("stop second");
+}

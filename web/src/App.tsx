@@ -1,39 +1,38 @@
 import { useCallback, useEffect, useState } from "react";
 import { AuthError, api, clearToken, initToken } from "./api";
-import { Composer } from "./Composer";
+import { Home } from "./Home";
+import { Icon } from "./icons";
 import { KeyGate } from "./KeyForm";
 import { Settings } from "./Settings";
 import { Sidebar } from "./Sidebar";
+import { KEYS, readStored, writeStored } from "./storage";
 import { TaskView } from "./TaskView";
 import type { Info, TaskSummary } from "./types";
 
-const SELECTED_KEY = "kairos.selected";
+const NARROW = "(max-width: 760px)";
 
-function readSelected(): string | null {
-  try {
-    return localStorage.getItem(SELECTED_KEY);
-  } catch {
-    return null;
-  }
-}
-
-function writeSelected(id: string | null): void {
-  try {
-    if (id) localStorage.setItem(SELECTED_KEY, id);
-    else localStorage.removeItem(SELECTED_KEY);
-  } catch {
-    // Not essential.
-  }
+function useNarrow(): boolean {
+  const [narrow, setNarrow] = useState(() => window.matchMedia(NARROW).matches);
+  useEffect(() => {
+    const query = window.matchMedia(NARROW);
+    const onChange = () => setNarrow(query.matches);
+    query.addEventListener("change", onChange);
+    return () => query.removeEventListener("change", onChange);
+  }, []);
+  return narrow;
 }
 
 export function App() {
   const [token, setToken] = useState<string | null>(() => initToken());
   const [info, setInfo] = useState<Info | null>(null);
   const [tasks, setTasks] = useState<TaskSummary[]>([]);
-  const [selected, setSelected] = useState<string | null>(() => readSelected());
-  const [menuOpen, setMenuOpen] = useState(false);
+  const [selected, setSelected] = useState<string | null>(() => readStored(KEYS.selected));
+  const [collapsed, setCollapsed] = useState(() => readStored(KEYS.sidebarCollapsed) === "1");
+  const [drawerOpen, setDrawerOpen] = useState(false);
   const [offline, setOffline] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [focusSignal, setFocusSignal] = useState(0);
+  const narrow = useNarrow();
 
   const onAuthError = useCallback(() => {
     clearToken();
@@ -59,19 +58,56 @@ export function App() {
     return () => clearInterval(timer);
   }, [token, refresh]);
 
-  // Forget a selected task the server no longer knows (e.g. after a restart).
+  // Forget a remembered conversation the server no longer has (deleted, or another data folder).
   useEffect(() => {
     if (info && selected && !tasks.some((task) => task.id === selected)) {
       setSelected(null);
-      writeSelected(null);
+      writeStored(KEYS.selected, null);
     }
   }, [info, tasks, selected]);
 
+  // A task that needs the user shows in the window title, so it is noticed from other windows.
+  const needsUser = tasks.some((task) => task.status === "waiting_approval" || task.status === "waiting_answer");
+  useEffect(() => {
+    document.title = needsUser ? "● 확인 필요 - Kairos" : "Kairos";
+  }, [needsUser]);
+
   const select = useCallback((id: string | null) => {
     setSelected(id);
-    writeSelected(id);
-    setMenuOpen(false);
+    writeStored(KEYS.selected, id);
+    setDrawerOpen(false);
   }, []);
+
+  const newConversation = useCallback(() => {
+    select(null);
+    setFocusSignal((value) => value + 1);
+  }, [select]);
+
+  const toggleSidebar = useCallback(() => {
+    if (narrow) {
+      setDrawerOpen((open) => !open);
+      return;
+    }
+    setCollapsed((current) => {
+      writeStored(KEYS.sidebarCollapsed, current ? null : "1");
+      return !current;
+    });
+  }, [narrow]);
+
+  useEffect(() => {
+    function onKey(event: KeyboardEvent) {
+      const mod = event.ctrlKey || event.metaKey;
+      const key = event.key.toLowerCase();
+      if (mod && ((event.shiftKey && key === "o") || (!event.shiftKey && !event.altKey && key === "n"))) {
+        event.preventDefault();
+        newConversation();
+      } else if (event.key === "Escape" && drawerOpen) {
+        setDrawerOpen(false);
+      }
+    }
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [newConversation, drawerOpen]);
 
   const onSummary = useCallback((summary: TaskSummary) => {
     setTasks((current) => current.map((task) => (task.id === summary.id ? summary : task)));
@@ -95,45 +131,41 @@ export function App() {
     );
   }
 
+  const sidebarHidden = narrow ? !drawerOpen : collapsed;
   return (
-    <div className={`app ${menuOpen ? "menu-open" : ""}`}>
-      <header className="topbar">
-        <button
-          type="button"
-          className="menu-button"
-          aria-expanded={menuOpen}
-          aria-controls="sidebar"
-          onClick={() => setMenuOpen((open) => !open)}
-        >
-          업무 목록
-        </button>
-        <span className="brand">
-          <span className="mark" aria-hidden="true" />
-          Kairos
-        </span>
-        <span className="topbar-meta">
-          {offline ? (
-            <span className="chip bad">서버 연결 끊김</span>
-          ) : info ? (
-            <>
-              <span>{info.model}</span>
-              <span className={`chip ${info.api_key ? "good" : "attention"}`}>
-                {info.api_key ? "API 키 있음" : "API 키 없음"}
-              </span>
-            </>
-          ) : null}
-          {info && (
-            <button type="button" className="secondary small" onClick={() => setSettingsOpen(true)}>
-              설정
-            </button>
-          )}
-        </span>
-      </header>
-      <div id="sidebar" className="sidebar-wrap">
-        <Sidebar tasks={tasks} selected={selected} onSelect={select} />
-      </div>
+    <div className={`app ${collapsed ? "side-collapsed" : ""} ${drawerOpen ? "drawer-open" : ""}`}>
+      <aside className="sidebar-wrap" aria-hidden={sidebarHidden} inert={sidebarHidden}>
+        <Sidebar
+          tasks={tasks}
+          selected={selected}
+          info={info}
+          offline={offline}
+          onSelect={select}
+          onNew={newConversation}
+          onToggle={toggleSidebar}
+          onSettings={() => {
+            setDrawerOpen(false);
+            setSettingsOpen(true);
+          }}
+        />
+      </aside>
+      {narrow && drawerOpen && <div className="backdrop" onClick={() => setDrawerOpen(false)} aria-hidden="true" />}
       <main className="main">
-        {selected ? (
+        {sidebarHidden && (
+          <button
+            type="button"
+            className="icon-button side-open"
+            onClick={toggleSidebar}
+            aria-label="사이드바 열기"
+            title="사이드바 열기"
+            aria-expanded={false}
+          >
+            <Icon name="sidebar" />
+          </button>
+        )}
+        {selected && !info ? (
+          <p className="hint pad">불러오는 중…</p>
+        ) : selected ? (
           <TaskView
             key={selected}
             taskId={selected}
@@ -142,10 +174,15 @@ export function App() {
             onDeleted={onDeleted}
           />
         ) : info && !info.api_key ? (
-          <KeyGate info={info} onChanged={() => void refresh()} />
+          <div className="home">
+            <div className="home-inner">
+              <KeyGate info={info} onChanged={() => void refresh()} />
+            </div>
+          </div>
         ) : (
-          <Composer
+          <Home
             info={info}
+            focusSignal={focusSignal}
             onStarted={(task) => {
               setTasks((current) => [task, ...current.filter((t) => t.id !== task.id)]);
               select(task.id);

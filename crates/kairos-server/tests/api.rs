@@ -813,3 +813,152 @@ async fn skills_list_is_empty_when_skills_are_off() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(list, json!([]));
 }
+
+#[tokio::test]
+async fn a_completed_task_continues_with_a_follow_up_message() {
+    let server = MockServer::start(vec![
+        MockReply::Stream(message_stream(vec![text("First answer.")], "end_turn")),
+        MockReply::Stream(message_stream(vec![text("Second answer.")], "end_turn")),
+        MockReply::Stream(message_stream(vec![text("Third answer.")], "end_turn")),
+    ])
+    .await;
+    let fixture = fixture(&server);
+    let id = start(&fixture, "write a note").await;
+    wait_for(&fixture.app, &id, status_is("completed")).await;
+
+    let path = format!("/api/tasks/{id}/messages");
+    let (status, summary) =
+        api(&fixture.app, "POST", &path, Some(json!({"text": "  make it longer  "}))).await;
+    assert_eq!(status, StatusCode::OK, "{summary}");
+    assert_eq!(summary["status"], "running");
+    let done = wait_for(&fixture.app, &id, |s| {
+        s["task"]["status"] == "completed" && events_of(s, "finished").len() == 2
+    })
+    .await;
+    let messages = events_of(&done, "user_message");
+    assert_eq!(messages.len(), 1);
+    assert_eq!(messages[0]["text"], "make it longer");
+    assert_eq!(done["task"]["turns"], 2);
+    assert_eq!(events_of(&done, "finished").last().expect("finished")["answer"], "Second answer.");
+
+    let request = server.requests()[1].body["messages"].clone();
+    assert_eq!(request.as_array().expect("messages").len(), 3);
+    assert_eq!(request[2]["role"], "user");
+    assert_eq!(request[2]["content"][0]["text"], "make it longer");
+    assert_eq!(request[2]["content"].as_array().expect("content").len(), 1);
+
+    // The conversation survives a restart and can be continued again.
+    let (app, _state) = fixture.restart();
+    let (_, loaded) = api(&app, "GET", &format!("/api/tasks/{id}"), None).await;
+    assert_eq!(events_of(&loaded, "user_message").len(), 1);
+    let (status, _) = api(&app, "POST", &path, Some(json!({"text": "and a title"}))).await;
+    assert_eq!(status, StatusCode::OK);
+    let again =
+        wait_for(&app, &id, |s| events_of(s, "finished").len() == 3 && status_is("completed")(s))
+            .await;
+    assert_eq!(events_of(&again, "user_message").len(), 2);
+    assert_eq!(server.requests()[2].body["messages"].as_array().expect("messages").len(), 5);
+}
+
+#[tokio::test]
+async fn follow_ups_are_validated_and_refused_while_the_task_is_active() {
+    let server = MockServer::start(vec![ask_user_reply()]).await;
+    let fixture = fixture(&server);
+    let id = start(&fixture, "make a report").await;
+    wait_for(&fixture.app, &id, status_is("waiting_answer")).await;
+
+    let path = format!("/api/tasks/{id}/messages");
+    let (status, _) = api(&fixture.app, "POST", &path, Some(json!({"text": "more"}))).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let (_, after) = api(&fixture.app, "GET", &format!("/api/tasks/{id}"), None).await;
+    assert!(events_of(&after, "user_message").is_empty());
+
+    api(&fixture.app, "POST", &format!("/api/tasks/{id}/stop"), None).await;
+    for text in ["   ".to_owned(), "가".repeat(50_001)] {
+        let (status, _) = api(&fixture.app, "POST", &path, Some(json!({ "text": text }))).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+    }
+    let (status, _) =
+        api(&fixture.app, "POST", "/api/tasks/nope/messages", Some(json!({"text": "x"}))).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (_, after) = api(&fixture.app, "GET", &format!("/api/tasks/{id}"), None).await;
+    assert_eq!(after["task"]["status"], "stopped");
+}
+
+#[tokio::test]
+async fn follow_ups_need_a_key_a_free_slot_and_a_free_task() {
+    let fixture = fixture_with(Arc::new(|| Err("no key".to_owned())));
+    let id = "20261118-090000-0001";
+    write_task(&fixture, id, "completed");
+    let (app, _state) = fixture.restart();
+    let path = format!("/api/tasks/{id}/messages");
+    let (status, _) = api(&app, "POST", &path, Some(json!({"text": "more"}))).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+
+    let fixture = fixture_with(Arc::new(|| {
+        Client::new("test-key", ClientOptions::default()).map_err(|e| e.to_string())
+    }));
+    write_task(&fixture, id, "completed");
+    let (app, _state) = fixture.restart();
+    let lock = kairos_core::task_lock::TaskLock::try_acquire(&fixture.task_dir(id))
+        .expect("io")
+        .expect("free");
+    let (status, _) = api(&app, "POST", &path, Some(json!({"text": "more"}))).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let (_, after) = api(&app, "GET", &format!("/api/tasks/{id}"), None).await;
+    assert_eq!(after["task"]["status"], "completed", "must not be left running");
+    drop(lock);
+
+    // Without a transcript the first prompt and the message start the conversation.
+    let server =
+        MockServer::start(vec![MockReply::Stream(message_stream(vec![text("ok")], "end_turn"))])
+            .await;
+    let second = self::fixture(&server);
+    write_task(&second, id, "failed");
+    let (app, _state) = second.restart();
+    let (status, _) = api(&app, "POST", &path, Some(json!({"text": "try again"}))).await;
+    assert_eq!(status, StatusCode::OK);
+    wait_for(&app, id, status_is("completed")).await;
+    let sent = server.requests()[0].body["messages"].clone();
+    assert_eq!(sent[0]["content"][0]["text"], "tidy up");
+    assert_eq!(sent[0]["content"][1]["text"], "try again");
+}
+
+#[tokio::test]
+async fn follow_ups_respect_the_running_task_limit() {
+    let server = MockServer::start(vec![ask_user_reply()]).await;
+    let fixture = {
+        let base_url = server.base_url.clone();
+        fixture_limited(
+            Arc::new(move || {
+                let options = ClientOptions {
+                    base_url: base_url.clone(),
+                    max_retries: 0,
+                    initial_backoff: Duration::ZERO,
+                };
+                Client::new("test-key", options).map_err(|e| e.to_string())
+            }),
+            1,
+        )
+    };
+    write_task(&fixture, "20261118-090000-0001", "completed");
+    let state =
+        AppState::new(manager(fixture.temp.path(), fixture.factory.clone(), 1), TOKEN.to_owned())
+            .with_key_store(fixture.keys.clone());
+    let app = router(state);
+    let busy = {
+        let body = json!({"prompt": "busy", "workdir": fixture.workdir.display().to_string()});
+        let (_, summary) = api(&app, "POST", "/api/tasks", Some(body)).await;
+        summary["id"].as_str().expect("id").to_owned()
+    };
+    wait_for(&app, &busy, status_is("waiting_answer")).await;
+    let (status, error) = api(
+        &app,
+        "POST",
+        "/api/tasks/20261118-090000-0001/messages",
+        Some(json!({"text": "more"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{error}");
+    assert!(error["error"].as_str().expect("message").contains("동시에"));
+}

@@ -83,6 +83,7 @@ pub fn router(state: AppState) -> Router {
         .route("/tasks/{id}/events", get(task_events))
         .route("/tasks/{id}/stop", post(stop_task))
         .route("/tasks/{id}/resume", post(resume_task))
+        .route("/tasks/{id}/messages", post(send_message))
         .route("/tasks/{id}/approvals/{request}", post(approve))
         .route("/tasks/{id}/answers/{request}", post(answer))
         .route_layer(middleware::from_fn_with_state(state.clone(), require_token))
@@ -176,6 +177,7 @@ struct Info {
     model: String,
     effort: &'static str,
     default_workdir: String,
+    data_dir: String,
     api_key: bool,
     /// `"env"` or `"store"`; the environment variable wins over the store.
     key_source: Option<&'static str>,
@@ -204,6 +206,7 @@ async fn info(State(state): State<AppState>) -> Json<Info> {
         model: settings.model.clone(),
         effort: settings.effort.as_str(),
         default_workdir: tasks.default_workdir().display().to_string(),
+        data_dir: tasks.data_dir().display().to_string(),
         api_key: tasks.client_available(),
         key_source: state.keys.active_source().map(|source| match source {
             KeySource::Environment => "env",
@@ -374,6 +377,22 @@ async fn delete_task(State(state): State<AppState>, UrlPath(id): UrlPath<String>
 
 async fn resume_task(State(state): State<AppState>, UrlPath(id): UrlPath<String>) -> Response {
     match state.tasks().resume(&id) {
+        Ok(summary) => Json(summary).into_response(),
+        Err(error) => task_error(error),
+    }
+}
+
+#[derive(Deserialize)]
+struct MessageBody {
+    text: String,
+}
+
+async fn send_message(
+    State(state): State<AppState>,
+    UrlPath(id): UrlPath<String>,
+    Json(body): Json<MessageBody>,
+) -> Response {
+    match state.tasks().send_message(&id, &body.text) {
         Ok(summary) => Json(summary).into_response(),
         Err(error) => task_error(error),
     }

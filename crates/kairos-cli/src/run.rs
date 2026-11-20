@@ -58,6 +58,10 @@ pub struct ResumeArgs {
     #[arg(value_name = "ID")]
     pub id: String,
 
+    /// A follow-up instruction. With one, a finished task can be continued too.
+    #[arg(value_name = "MESSAGE")]
+    pub message: Vec<String>,
+
     /// Most further model turns the task may take.
     #[arg(long, value_name = "N")]
     pub max_turns: Option<u32>,
@@ -131,12 +135,19 @@ pub fn resume(args: ResumeArgs, config: Config) -> anyhow::Result<ExitCode> {
         bail!("no task {} (see `kairos tasks`)", args.id);
     }
     let transcript = Transcript::load(&task_dir).map_err(anyhow::Error::msg)?;
-    match &transcript.outcome {
-        Some(Outcome::Completed { .. }) => {
-            bail!("task {} is already done; start a new task for follow-up work", args.id)
+    let message = args.message.join(" ");
+    let message = Some(message.trim()).filter(|text| !text.is_empty());
+    if message.is_none() {
+        match &transcript.outcome {
+            Some(Outcome::Completed { .. }) => bail!(
+                "task {id} is already done; add a message to continue it: `kairos resume {id} \"...\"`",
+                id = args.id
+            ),
+            Some(Outcome::Refused { .. }) => {
+                bail!("Claude declined task {}; add a message to try again", args.id)
+            }
+            _ => {}
         }
-        Some(Outcome::Refused { .. }) => bail!("Claude declined task {}", args.id),
-        _ => {}
     }
     let workdir = PathBuf::from(&transcript.workdir);
     if !workdir.is_dir() {
@@ -146,12 +157,10 @@ pub fn resume(args: ResumeArgs, config: Config) -> anyhow::Result<ExitCode> {
         // Preserved thinking and the prompt cache are tied to the model.
         settings.model = transcript.model.clone();
     }
-    let job = Job {
-        prompt: transcript.task.clone(),
-        workdir,
-        id: args.id,
-        resume: Some(transcript.into_resume()),
-    };
+    let prompt = transcript.task.clone();
+    let mut resume = transcript.into_resume();
+    resume.follow_up = message.map(str::to_owned);
+    let job = Job { prompt, workdir, id: args.id, resume: Some(resume) };
     execute(&config, settings, job, args.approve_all)
 }
 

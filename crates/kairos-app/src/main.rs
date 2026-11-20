@@ -18,6 +18,9 @@ use kairos_server::{Listen, Server};
 use tauri::{Manager, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 
 const WINDOW: &str = "main";
+/// Fixed so the page keeps its origin, and with it the saved UI state, between launches.
+/// `kairos serve` uses 7878.
+const APP_PORT: u16 = 47_831;
 
 type SharedServer = Arc<Mutex<Option<Server>>>;
 
@@ -76,7 +79,7 @@ fn run_app(runtime: Option<tokio::runtime::Runtime>, boot: Result<Boot, String>)
             let window = open_window(app, failure.as_deref())?;
             if let (Some(config), Some(handle)) = (config, handle) {
                 handle.spawn(async move {
-                    match kairos_server::start(&config, Listen::FreeLocalPort).await {
+                    match kairos_server::start(&config, Listen::PreferredLocalPort(APP_PORT)).await {
                         Ok(started) => {
                             let url = started.url().to_owned();
                             *setup_server.lock().unwrap_or_else(|e| e.into_inner()) = Some(started);

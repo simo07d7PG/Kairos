@@ -50,6 +50,7 @@ export type TaskEvent =
   | { type: "question_asked"; id: number; question: string }
   | { type: "question_answered"; id: number; answer: string | null }
   | { type: "resumed" }
+  | { type: "user_message"; text: string }
   | {
       type: "finished";
       status: Status;
@@ -76,6 +77,7 @@ export interface Info {
   model: string;
   effort: string;
   default_workdir: string;
+  data_dir: string;
   api_key: boolean;
   /** Where the active key comes from. The environment variable wins over the stored key. */
   key_source: "env" | "store" | null;

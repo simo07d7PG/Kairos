@@ -251,6 +251,18 @@ pub struct Resume {
     pub turns: u32,
     pub cost_usd: f64,
     pub started_at: Option<String>,
+    /// A new instruction from the user. It continues the conversation as
+    /// a new user turn, in place of the note that the task was interrupted.
+    pub follow_up: Option<String>,
+}
+
+impl Resume {
+    /// Continues with a new user message, which works for any ended task.
+    #[must_use]
+    pub fn with_follow_up(mut self, text: impl Into<String>) -> Self {
+        self.follow_up = Some(text.into());
+        self
+    }
 }
 
 /// Stored record of a task: `transcript.json` in its directory.
@@ -282,12 +294,21 @@ impl Transcript {
 
     /// Input for continuing this task.
     pub fn into_resume(self) -> Resume {
+        let mut messages = self.messages;
+        // A refused turn holds only what the model declined to say; the
+        // follow-up replaces it, so the refusal is not sent back.
+        if matches!(self.outcome, Some(Outcome::Refused { .. }))
+            && messages.last().is_some_and(|m| m.role == kairos_llm::Role::Assistant)
+        {
+            messages.pop();
+        }
         Resume {
-            messages: self.messages,
+            messages,
             system: self.system,
             turns: self.turns,
             cost_usd: self.cost_usd,
             started_at: Some(self.started_at),
+            follow_up: None,
         }
     }
 }
@@ -318,8 +339,10 @@ const RESUMED_NOTE: &str = "This task was interrupted (for example by a restart)
 Things may have changed in the meantime, so check the current state before you continue.";
 
 /// Makes a stored conversation ready to continue: answers tool calls that
-/// never ran and tells Claude the task was interrupted.
-fn prepare_resume(mut messages: Vec<Message>) -> Vec<Message> {
+/// never ran, then adds the user's follow-up, or a note that the task was
+/// interrupted when there is none.
+fn prepare_resume(mut messages: Vec<Message>, follow_up: Option<&str>) -> Vec<Message> {
+    let closing = follow_up.unwrap_or(RESUMED_NOTE);
     let pending: Option<Vec<Block>> =
         messages.last().filter(|m| m.role == kairos_llm::Role::Assistant).map(|last| {
             last.content
@@ -340,12 +363,14 @@ fn prepare_resume(mut messages: Vec<Message>) -> Vec<Message> {
         });
     match pending {
         Some(mut content) => {
-            content.push(Block::text(RESUMED_NOTE));
+            content.push(Block::text(closing));
             messages.push(Message::user(content));
         }
         None => match messages.last_mut() {
-            Some(last) => last.content.push(Block::text(RESUMED_NOTE)),
-            None => messages.push(Message::user_text(RESUMED_NOTE)),
+            Some(last) if last.role == kairos_llm::Role::User => {
+                last.content.push(Block::text(closing))
+            }
+            _ => messages.push(Message::user_text(closing)),
         },
     }
     messages
@@ -396,7 +421,8 @@ pub async fn run<H: Host>(
     let date = started.format("%Y-%m-%d (%A)").to_string();
     let (stored_system, mut messages, prior_turns, mut cost_usd) = match resume {
         Some(resume) => {
-            (resume.system, prepare_resume(resume.messages), resume.turns, resume.cost_usd)
+            let messages = prepare_resume(resume.messages, resume.follow_up.as_deref());
+            (resume.system, messages, resume.turns, resume.cost_usd)
         }
         None => (None, vec![Message::user_text(task.prompt)], 0, 0.0),
     };

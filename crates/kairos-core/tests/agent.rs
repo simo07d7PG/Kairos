@@ -652,6 +652,152 @@ async fn pending_tool_calls_are_answered_when_resuming() {
     assert_eq!(results[2]["type"], "text");
 }
 
+#[tokio::test]
+async fn a_completed_task_continues_with_a_follow_up_message() {
+    let fixture = fixture();
+    let host = TestHost::allowing();
+    let first = MockServer::start(vec![MockReply::Stream(message_stream(
+        vec![text("The report is ready.")],
+        "end_turn",
+    ))])
+    .await;
+    let report = agent::run(
+        &client(&first),
+        &fixture.settings,
+        &fixture.toolbox,
+        &host,
+        &fixture.dirs,
+        Task { id: Some("task-1"), ..Task::new("Write a report", &fixture.workdir) },
+    )
+    .await
+    .expect("first run");
+    assert!(matches!(report.outcome, Outcome::Completed { .. }));
+    let transcript = Transcript::load(&report.task_dir).expect("transcript");
+
+    let second = MockServer::start(vec![MockReply::Stream(message_stream(
+        vec![text("Shortened.")],
+        "end_turn",
+    ))])
+    .await;
+    let report = agent::run(
+        &client(&second),
+        &fixture.settings,
+        &fixture.toolbox,
+        &host,
+        &fixture.dirs,
+        Task {
+            id: Some("task-1"),
+            resume: Some(transcript.into_resume().with_follow_up("Make it shorter")),
+            ..Task::new("Write a report", &fixture.workdir)
+        },
+    )
+    .await
+    .expect("follow-up run");
+    assert_eq!(report.outcome, Outcome::Completed { answer: "Shortened.".to_owned() });
+    assert_eq!(report.turns, 2);
+
+    let messages = second.requests()[0].body["messages"].as_array().expect("messages").clone();
+    assert_eq!(messages.len(), 3);
+    assert_eq!(messages[0]["content"][0]["text"], "Write a report");
+    assert_eq!(messages[1]["content"][0]["text"], "The report is ready.");
+    assert_eq!(messages[2]["role"], "user");
+    let last = messages[2]["content"].as_array().expect("content");
+    assert_eq!(last.len(), 1, "no interruption note");
+    assert_eq!(last[0]["text"], "Make it shorter");
+
+    let transcript = Transcript::load(&report.task_dir).expect("transcript");
+    assert_eq!(transcript.task, "Write a report");
+    assert_eq!(transcript.messages.len(), 4);
+    assert_eq!(transcript.turns, 2);
+}
+
+#[tokio::test]
+async fn a_follow_up_answers_pending_tool_calls_in_the_same_message() {
+    let fixture = fixture();
+    let transcript: Transcript = serde_json::from_value(json!({
+        "task": "Look around",
+        "model": "claude-opus-5-5",
+        "workdir": fixture.workdir.display().to_string(),
+        "started_at": "2026-11-18T09:00:00+09:00",
+        "turns": 1,
+        "cost_usd": 0.1,
+        "messages": [
+            {"role": "user", "content": [{"type": "text", "text": "Look around"}]},
+            {"role": "assistant", "content": [shell("toolu_a", "echo a")]},
+        ],
+    }))
+    .expect("transcript");
+    let server =
+        MockServer::start(vec![MockReply::Stream(message_stream(vec![text("ok")], "end_turn"))])
+            .await;
+    let host = TestHost::allowing();
+    agent::run(
+        &client(&server),
+        &fixture.settings,
+        &fixture.toolbox,
+        &host,
+        &fixture.dirs,
+        Task {
+            resume: Some(transcript.into_resume().with_follow_up("Skip that, do b")),
+            ..Task::new("Look around", &fixture.workdir)
+        },
+    )
+    .await
+    .expect("run");
+    let last =
+        server.requests()[0].body["messages"][2]["content"].as_array().expect("content").clone();
+    assert_eq!(last.len(), 2);
+    assert_eq!(last[0]["type"], "tool_result");
+    assert_eq!(last[0]["is_error"], true);
+    assert_eq!(last[1]["text"], "Skip that, do b");
+}
+
+#[tokio::test]
+async fn a_refused_turn_is_not_sent_back_with_the_follow_up() {
+    let fixture = fixture();
+    let host = TestHost::allowing();
+    let first = MockServer::start(vec![MockReply::Stream(message_stream(
+        vec![text("I cannot help with that.")],
+        "refusal",
+    ))])
+    .await;
+    let report = agent::run(
+        &client(&first),
+        &fixture.settings,
+        &fixture.toolbox,
+        &host,
+        &fixture.dirs,
+        Task { id: Some("task-1"), ..Task::new("Do the thing", &fixture.workdir) },
+    )
+    .await
+    .expect("first run");
+    assert!(matches!(report.outcome, Outcome::Refused { .. }));
+    let transcript = Transcript::load(&report.task_dir).expect("transcript");
+
+    let second =
+        MockServer::start(vec![MockReply::Stream(message_stream(vec![text("Done.")], "end_turn"))])
+            .await;
+    agent::run(
+        &client(&second),
+        &fixture.settings,
+        &fixture.toolbox,
+        &host,
+        &fixture.dirs,
+        Task {
+            id: Some("task-1"),
+            resume: Some(transcript.into_resume().with_follow_up("It is for a school project")),
+            ..Task::new("Do the thing", &fixture.workdir)
+        },
+    )
+    .await
+    .expect("follow-up run");
+    let messages = second.requests()[0].body["messages"].as_array().expect("messages").clone();
+    assert_eq!(messages.len(), 1, "the refusal is dropped");
+    let content = messages[0]["content"].as_array().expect("content");
+    assert_eq!(content[0]["text"], "Do the thing");
+    assert_eq!(content[1]["text"], "It is for a school project");
+}
+
 fn skill_call(id: &str, input: Value) -> Value {
     tool_use(id, "skill", input)
 }

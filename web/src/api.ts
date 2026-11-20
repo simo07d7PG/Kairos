@@ -83,6 +83,8 @@ export const api = {
   stop: (id: string) => request<void>("POST", `/api/tasks/${encodeURIComponent(id)}/stop`),
   remove: (id: string) => request<void>("DELETE", `/api/tasks/${encodeURIComponent(id)}`),
   resume: (id: string) => request<TaskSummary>("POST", `/api/tasks/${encodeURIComponent(id)}/resume`),
+  sendMessage: (id: string, text: string) =>
+    request<TaskSummary>("POST", `/api/tasks/${encodeURIComponent(id)}/messages`, { text }),
   approve: (id: string, requestId: number, approved: boolean) =>
     request<void>("POST", `/api/tasks/${encodeURIComponent(id)}/approvals/${requestId}`, { approved }),
   answer: (id: string, requestId: number, answer: string) =>

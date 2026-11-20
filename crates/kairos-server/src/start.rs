@@ -26,6 +26,9 @@ pub enum Listen {
     Address(SocketAddr),
     /// An OS-assigned port on 127.0.0.1, so it never clashes with another server.
     FreeLocalPort,
+    /// This port on 127.0.0.1 if it is free, otherwise any free port. A
+    /// stable port keeps the page's origin, and so its saved UI state, the same between runs.
+    PreferredLocalPort(u16),
 }
 
 impl Listen {
@@ -33,7 +36,21 @@ impl Listen {
         match self {
             Self::Address(addr) => addr,
             Self::FreeLocalPort => SocketAddr::from(([127, 0, 0, 1], 0)),
+            Self::PreferredLocalPort(port) => SocketAddr::from(([127, 0, 0, 1], port)),
         }
+    }
+
+    async fn bind(self) -> anyhow::Result<TcpListener> {
+        let bind = self.address();
+        let first = TcpListener::bind(bind).await;
+        let listener = match (first, self) {
+            (Err(error), Self::PreferredLocalPort(_)) => {
+                tracing::info!(%bind, %error, "preferred port is taken; using a free one");
+                TcpListener::bind(Self::FreeLocalPort.address()).await
+            }
+            (result, _) => result,
+        };
+        listener.with_context(|| format!("cannot listen on {bind}; is Kairos already running?"))
     }
 }
 
@@ -48,7 +65,8 @@ pub async fn start(config: &Config, listen: Listen) -> anyhow::Result<Server> {
     let client = Arc::new(move || {
         let (key, _) = secrets::api_key().ok_or_else(|| {
             if secrets::store_supported() {
-                "API 키가 없습니다. 화면 위의 설정에서 키를 저장한 뒤 다시 시도하세요.".to_owned()
+                "API 키가 없습니다. 화면 왼쪽 아래의 설정에서 키를 저장한 뒤 다시 시도하세요."
+                    .to_owned()
             } else {
                 "API 키가 없습니다. ANTHROPIC_API_KEY를 설정하고 서버를 다시 시작하세요.".to_owned()
             }
@@ -58,10 +76,7 @@ pub async fn start(config: &Config, listen: Listen) -> anyhow::Result<Server> {
     });
 
     // Bind first, so a busy port fails before the slow toolbox start.
-    let bind = listen.address();
-    let listener = TcpListener::bind(bind)
-        .await
-        .with_context(|| format!("cannot listen on {bind}; is Kairos already running?"))?;
+    let listener = listen.bind().await?;
     let addr = listener.local_addr().context("cannot read the listening address")?;
 
     let toolbox = Toolbox::from_config(config).await;
