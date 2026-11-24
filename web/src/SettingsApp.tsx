@@ -313,6 +313,48 @@ export function SettingsApp({ info, onChanged, onAuthError }: { info: Info; onCh
         </div>
       </section>
 
+      <section className="setting-group" aria-labelledby="app-voice">
+        <h3 id="app-voice">음성 입력</h3>
+        {toggle(
+          "voice.enabled",
+          "입력창에 마이크 버튼 표시",
+          desktop
+            ? info.voice.windows
+              ? "마이크 버튼이나 Ctrl+Shift+M을 누르면 Windows 음성 입력(Win+H)이 열려 말한 내용이 입력창에 적힙니다. 보내기는 직접 Enter로 합니다."
+              : "이 PC에서는 Windows 음성 입력을 열 수 없습니다."
+            : "이 브라우저의 음성 인식을 씁니다. 지원하지 않는 브라우저에서는 버튼이 보이지 않습니다.",
+        )}
+        <div className="setting-row">
+          <div className="setting-head">
+            <label className="setting-label" htmlFor="voice-language">
+              인식 언어
+            </label>
+          </div>
+          <div className="setting-control">
+            <select
+              id="voice-language"
+              value={text("voice.language") || "auto"}
+              disabled={busy || !flag("voice.enabled") || desktop}
+              onChange={(event) => void save({ "voice.language": event.target.value })}
+            >
+              <option value="auto">자동 (시스템 언어)</option>
+              <option value="ko-KR">한국어</option>
+              <option value="en-US">English</option>
+            </select>
+          </div>
+          {fieldErrors["voice.language"] && <p className="field-error">{fieldErrors["voice.language"]}</p>}
+          <p className="hint">
+            {desktop
+              ? "앱에서는 Windows 음성 입력이 Windows의 입력 언어로 듣습니다. 언어는 음성 입력 창이나 작업 표시줄의 언어 전환으로 바꾸세요."
+              : "브라우저 음성 인식에만 적용됩니다."}
+          </p>
+        </div>
+        <p className="hint">
+          Kairos는 소리를 녹음하거나 저장하지 않습니다. Windows 음성 입력은 Windows 설정에 따라 Microsoft의 온라인 음성 서비스를 쓸 수 있고, 브라우저 음성 인식은 보통 브라우저 제공사로 소리를
+          보냅니다.
+        </p>
+      </section>
+
       <section className="setting-group" aria-labelledby="app-notify">
         <h3 id="app-notify">알림</h3>
         {toggle(

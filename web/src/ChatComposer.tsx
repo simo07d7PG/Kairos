@@ -8,10 +8,12 @@ import {
   useDropZone,
 } from "./Attachments";
 import { Icon } from "./icons";
+import { VoiceButton, VoiceStatus, useVoice } from "./Voice";
 import { isSendKey, useAutoGrow } from "./useAutoGrow";
-import type { Status } from "./types";
+import type { Info, Status } from "./types";
 
 interface Props {
+  info: Info | null;
   status: Status;
   active: boolean;
   busy: boolean;
@@ -27,12 +29,13 @@ export function placeholder(status: Status, active: boolean): string {
 }
 
 /** Sticky input under the conversation: follow-up messages, and stop while a task runs. */
-export function ChatComposer({ status, active, busy, onSend, onStop }: Props) {
+export function ChatComposer({ info, status, active, busy, onSend, onStop }: Props) {
   const [text, setText] = useState("");
   const input = useRef<HTMLTextAreaElement>(null);
   const attachments = useAttachments();
   const drop = useDropZone(attachments.add, true);
   useAutoGrow(input, text, 220);
+  const voice = useVoice({ info, input, setText });
 
   // Focus when the conversation opens, and again once it can take input.
   useEffect(() => {
@@ -44,6 +47,7 @@ export function ChatComposer({ status, active, busy, onSend, onStop }: Props) {
   async function submit(event?: FormEvent) {
     event?.preventDefault();
     if (!text.trim() || busy || attachments.uploading || attachments.failed) return;
+    voice.stop();
     if (await onSend(text, attachments.ids)) {
       setText("");
       attachments.clear();
@@ -51,6 +55,7 @@ export function ChatComposer({ status, active, busy, onSend, onStop }: Props) {
   }
 
   function onKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
+    if (voice.onKey(event)) return;
     if (isSendKey(event)) {
       event.preventDefault();
       void submit();
@@ -67,8 +72,10 @@ export function ChatComposer({ status, active, busy, onSend, onStop }: Props) {
         </div>
       )}
       <StagedChips attachments={attachments} />
+      <VoiceStatus voice={voice} />
       <div className="composer-row">
       <AttachButton onFiles={attachments.add} disabled={busy} />
+      <VoiceButton voice={voice} disabled={busy} />
       <label className="sr-only" htmlFor="follow-up">
         메시지
       </label>

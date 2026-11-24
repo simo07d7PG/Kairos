@@ -56,6 +56,7 @@ const PROACTIVE: &[&str] = &["off", "suggest", "act"];
 const CLASSIFIER: &[&str] = &["extended", "basic"];
 const ISOLATION: &[&str] = &["auto", "off"];
 const ISOLATION_NETWORK: &[&str] = &["allow", "listed", "deny"];
+const VOICE_LANGUAGES: &[&str] = kairos_core::config::VOICE_LANGUAGES;
 const CATEGORIES: &[&str] = &["delete", "send", "payment", "publish", "system_settings"];
 
 const fn field(key: &'static str, group: &'static str, kind: Kind, restart: bool) -> Field {
@@ -108,6 +109,8 @@ const FIELDS: &[Field] = &[
     field("app.autostart", "app", Kind::Bool, false),
     field("app.quick_shortcut", "app", Kind::Shortcut, false),
     field("app.update_url", "app", Kind::HttpsUrl, false),
+    field("voice.enabled", "voice", Kind::Bool, false),
+    field("voice.language", "voice", Kind::Choice(VOICE_LANGUAGES), false),
     field("notifications.enabled", "notifications", Kind::Bool, false),
     field("notifications.approvals", "notifications", Kind::Bool, false),
     field("notifications.finished", "notifications", Kind::Bool, false),
@@ -131,7 +134,7 @@ const FIELDS: &[Field] = &[
 pub struct ConfigField {
     /// `section.name`, as in the config file.
     pub key: String,
-    /// `model`, `budget`, `tools`, `policy`, `security`, `advanced`, `app`, `notifications` or `proactive`.
+    /// `model`, `budget`, `tools`, `policy`, `security`, `advanced`, `app`, `voice`, `notifications` or `proactive`.
     pub group: String,
     /// `text`, `model`, `choice`, `int`, `float`, `bool`, `multi`, `list`, `path`, `shortcut`, `hours` or `url`.
     pub kind: String,

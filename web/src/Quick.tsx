@@ -7,6 +7,7 @@ import { AuthError, api, clearToken, initToken } from "./api";
 import { AttachButton, StagedChips, blockedReason, pasteImages, useAttachments, useDropZone } from "./Attachments";
 import { FolderChip } from "./FolderChip";
 import { Icon } from "./icons";
+import { VoiceButton, VoiceStatus, useVoice } from "./Voice";
 import { KEYS, readStored, rememberFolder } from "./storage";
 import type { Info, Project } from "./types";
 import { isSendKey } from "./useAutoGrow";
@@ -37,12 +38,16 @@ export function Quick() {
     api.quickHold(value).catch(() => undefined);
   }, []);
 
+  const voice = useVoice({ info, input, setText: setPrompt, beforeStart: () => hold(true) });
+
   const close = useCallback(() => {
     hold(false);
     api.quickClose().catch(() => undefined);
   }, [hold]);
 
+  const stopVoice = voice.stop;
   const reset = useCallback(() => {
+    stopVoice();
     setPrompt("");
     setError(null);
     setBusy(false);
@@ -50,7 +55,7 @@ export function Quick() {
     setProject(readStored(KEYS.project) ?? "");
     setWorkdir(readStored(KEYS.workdir) ?? "");
     window.setTimeout(() => input.current?.focus(), 30);
-  }, [attachments]);
+  }, [attachments, stopVoice]);
 
   useEffect(() => {
     if (!token) return;
@@ -94,6 +99,7 @@ export function Quick() {
   async function submit(event?: FormEvent) {
     event?.preventDefault();
     if (!prompt.trim() || busy || attachments.uploading || attachments.failed) return;
+    voice.stop();
     setBusy(true);
     setError(null);
     try {
@@ -110,6 +116,7 @@ export function Quick() {
   }
 
   function onKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
+    if (voice.onKey(event)) return;
     if (isSendKey(event)) {
       event.preventDefault();
       void submit();
@@ -144,6 +151,7 @@ export function Quick() {
           autoFocus
         />
         <StagedChips attachments={attachments} />
+        <VoiceStatus voice={voice} />
         {noKey && (
           <p className="banner warn" role="alert">
             API 키가 없습니다. Kairos 창의 설정에서 키를 저장하세요.
@@ -156,6 +164,7 @@ export function Quick() {
         )}
         <div className="prompt-bar quick-bar">
           <AttachButton onFiles={attachments.add} disabled={busy} onPicking={hold} />
+          <VoiceButton voice={voice} disabled={busy} />
           <FolderChip
             info={info}
             workdir={workdir}

@@ -24,6 +24,43 @@ pub trait Opener: Send + Sync {
     fn reveal(&self, path: &Path) -> Result<(), String>;
 }
 
+/// Why voice typing could not be opened.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DictationError {
+    /// Another program's window is in front.
+    NotFocused,
+    /// Anything else, for the log.
+    Failed(String),
+}
+
+/// Opens the system's voice typing for the focused text field. Kairos handles no
+/// audio; it only presses the key chord that Windows documents for it.
+pub trait Dictation: Send + Sync {
+    /// Whether this PC can open voice typing at all.
+    fn available(&self) -> bool;
+
+    /// Opens voice typing. Blocks briefly.
+    fn start(&self) -> Result<(), DictationError>;
+}
+
+/// Windows voice typing (Win+H) through `kairos-desktop`; unavailable elsewhere.
+pub struct SystemDictation;
+
+impl Dictation for SystemDictation {
+    fn available(&self) -> bool {
+        cfg!(windows)
+    }
+
+    fn start(&self) -> Result<(), DictationError> {
+        use kairos_desktop::DesktopError;
+        match kairos_desktop::current().voice_typing() {
+            Ok(()) => Ok(()),
+            Err(DesktopError::Invalid(_)) => Err(DictationError::NotFocused),
+            Err(other) => Err(DictationError::Failed(other.to_string())),
+        }
+    }
+}
+
 /// The system folder dialog on Windows; unavailable elsewhere, where the
 /// server usually has no desktop to show it on.
 pub struct SystemFolderPicker;

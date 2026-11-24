@@ -94,6 +94,14 @@ pub trait Desktop: Send + Sync {
         false
     }
 
+    /// Opens Windows voice typing (Win+H) for the focused text field of this
+    /// process. It sends one key chord and records nothing. Refuses with
+    /// [`DesktopError::Invalid`] when a window of another program is in front, so the
+    /// panel never opens over somebody else's field.
+    fn voice_typing(&self) -> Result<(), DesktopError> {
+        Err(DesktopError::Unsupported)
+    }
+
     /// Counts presses of the emergency stop shortcut (Ctrl+Alt+Esc) since
     /// the program started.
     fn stop_presses(&self) -> u64 {

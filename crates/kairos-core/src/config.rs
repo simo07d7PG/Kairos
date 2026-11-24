@@ -33,6 +33,7 @@ pub struct Config {
     pub notifications: NotificationsConfig,
     pub proactive: ProactiveConfig,
     pub agents: AgentsConfig,
+    pub voice: VoiceConfig,
 }
 
 /// Helper agents: how many may work at once and what they may spend effort on.
@@ -122,6 +123,27 @@ impl Default for ProactiveConfig {
             act_max_per_day: 2,
             check_task_usd: 0.50,
         }
+    }
+}
+
+/// Languages voice input can be asked to listen in. `auto` follows the UI and the system.
+pub const VOICE_LANGUAGES: &[&str] = &["auto", "ko-KR", "en-US"];
+
+/// Voice input: speaking a task instead of typing it. Kairos itself handles no audio;
+/// Windows voice typing (app) or the browser's speech recognition (browser) does.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct VoiceConfig {
+    /// Show the microphone button in the input boxes.
+    pub enabled: bool,
+    /// `auto`, `ko-KR` or `en-US`. Windows voice typing uses the keyboard language of the
+    /// system, so this applies to the browser route only.
+    pub language: String,
+}
+
+impl Default for VoiceConfig {
+    fn default() -> Self {
+        Self { enabled: true, language: "auto".to_owned() }
     }
 }
 
@@ -867,6 +889,9 @@ impl Config {
                     .to_owned(),
             );
         }
+        if !VOICE_LANGUAGES.contains(&self.voice.language.as_str()) {
+            add("voice.language", "voice.language must be auto, ko-KR or en-US".to_owned());
+        }
         if let Err(message) = crate::notify::parse_shortcut(&self.app.quick_shortcut) {
             add("app.quick_shortcut", format!("app.quick_shortcut: {message}"));
         }
@@ -1052,6 +1077,18 @@ mod tests {
 
     fn parse(text: &str) -> Result<Config, ConfigTextError> {
         Config::from_toml_str(text)
+    }
+
+    #[test]
+    fn voice_input_is_on_by_default_and_checks_its_language() {
+        let config = Config::default();
+        assert!(config.voice.enabled);
+        assert_eq!(config.voice.language, "auto");
+        assert!(parse("[voice]\nenabled = false\nlanguage = \"ko-KR\"").is_ok());
+        let issues = Config::issues_in_toml_str("[voice]\nlanguage = \"fr-FR\"");
+        assert_eq!(issues.len(), 1);
+        assert_eq!(issues[0].key, "voice.language");
+        assert!(parse("[voice]\nlanguage = \"fr-FR\"").is_err());
     }
 
     #[test]

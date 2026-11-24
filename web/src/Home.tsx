@@ -11,6 +11,7 @@ import {
 import { OptionsControl, isCustomized } from "./ConversationOptions";
 import { FolderChip } from "./FolderChip";
 import { Icon } from "./icons";
+import { VoiceButton, VoiceStatus, useVoice } from "./Voice";
 import { KEYS, readStored, rememberFolder, writeStored } from "./storage";
 import type { Info, Project, TaskOptions, TaskSummary } from "./types";
 import { isSendKey, useAutoGrow } from "./useAutoGrow";
@@ -51,6 +52,7 @@ export function Home({ info, project, focusSignal, onStarted }: Props) {
   const attachments = useAttachments();
   const drop = useDropZone(attachments.add, !busy);
   useAutoGrow(input, prompt, 320);
+  const voice = useVoice({ info, input, setText: setPrompt });
 
   useEffect(() => {
     input.current?.focus();
@@ -77,6 +79,7 @@ export function Home({ info, project, focusSignal, onStarted }: Props) {
   async function submit(event?: FormEvent) {
     event?.preventDefault();
     if (!prompt.trim() || busy || attachments.uploading || attachments.failed) return;
+    voice.stop();
     setBusy(true);
     setError(null);
     try {
@@ -102,6 +105,7 @@ export function Home({ info, project, focusSignal, onStarted }: Props) {
   }
 
   function onKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
+    if (voice.onKey(event)) return;
     if (isSendKey(event)) {
       event.preventDefault();
       void submit();
@@ -154,8 +158,10 @@ export function Home({ info, project, focusSignal, onStarted }: Props) {
             rows={3}
             autoFocus
           />
+          <VoiceStatus voice={voice} />
           <div className="prompt-bar">
             <AttachButton onFiles={attachments.add} disabled={busy} />
+            <VoiceButton voice={voice} disabled={busy} />
             <FolderChip
               info={info}
               workdir={workdir}

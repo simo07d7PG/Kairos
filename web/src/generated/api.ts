@@ -262,6 +262,21 @@ screen_indicator: boolean,
  */
 quit: boolean, };
 
+export type VoiceInfo = { 
+/**
+ * `voice.enabled`.
+ */
+enabled: boolean, 
+/**
+ * `voice.language`: `auto`, `ko-KR` or `en-US`.
+ */
+language: string, 
+/**
+ * The app can open Windows voice typing for the page (`POST /api/app/dictation`).
+ * Without it the page falls back to the browser's own speech recognition, if any.
+ */
+windows: boolean, };
+
 export type UpdateOffer = { version: string, 
 /**
  * Plain text; never markup.
@@ -357,6 +372,10 @@ memory_max_bytes: number, skill_max_bytes: number, skill_max_description: number
  * What the desktop app around the server can do (all off in a browser).
  */
 app: AppInfo, 
+/**
+ * Voice input: the settings and which route this server offers.
+ */
+voice: VoiceInfo, 
 /**
  * Suggestions, questions and notes waiting for the user (the 할 일 badge).
  */
@@ -594,7 +613,7 @@ export type ConfigField = {
  */
 key: string, 
 /**
- * `model`, `budget`, `tools`, `policy`, `security`, `advanced`, `app`, `notifications` or `proactive`.
+ * `model`, `budget`, `tools`, `policy`, `security`, `advanced`, `app`, `voice`, `notifications` or `proactive`.
  */
 group: string, 
 /**

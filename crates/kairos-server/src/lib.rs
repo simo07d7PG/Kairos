@@ -71,7 +71,10 @@ use futures_util::{Stream, StreamExt, stream};
 use kairos_core::secrets::KeySource;
 use kairos_tools::mcp::ConnState;
 pub use keys::{KeyStore, SystemKeyStore};
-pub use native::{FolderPicker, Opener, SystemBrowser, SystemFolderPicker, SystemOpener};
+pub use native::{
+    Dictation, DictationError, FolderPicker, Opener, SystemBrowser, SystemDictation,
+    SystemFolderPicker, SystemOpener,
+};
 pub use proactive::spawn_loops;
 pub use projects::{Project, ProjectBody};
 pub use rules_api::Remember;
@@ -122,6 +125,8 @@ pub struct AppState {
     keys: Arc<dyn KeyStore>,
     picker: Arc<dyn FolderPicker>,
     opener: Arc<dyn Opener>,
+    /// Opens Windows voice typing on request.
+    dictation: Arc<dyn Dictation>,
     /// Opens sign-in pages for connected services.
     browser: Arc<dyn kairos_tools::mcp::oauth::BrowserOpener>,
     /// Looks for the programs recommended connections need.
@@ -150,6 +155,7 @@ impl AppState {
             keys: Arc::new(SystemKeyStore),
             picker: Arc::new(SystemFolderPicker),
             opener: Arc::new(SystemOpener),
+            dictation: Arc::new(SystemDictation),
             browser: Arc::new(SystemBrowser),
             checker: Arc::new(kairos_core::recommended::SystemChecker),
             dialog_open: Arc::default(),
@@ -216,6 +222,13 @@ impl AppState {
     #[must_use]
     pub fn with_opener(mut self, opener: Arc<dyn Opener>) -> Self {
         self.opener = opener;
+        self
+    }
+
+    /// Replaces how voice typing is opened.
+    #[must_use]
+    pub fn with_dictation(mut self, dictation: Arc<dyn Dictation>) -> Self {
+        self.dictation = dictation;
         self
     }
 
@@ -317,6 +330,7 @@ pub fn router(state: AppState) -> Router {
         .route("/app/quick/close", post(quick_close))
         .route("/app/quick/hold", post(quick_hold))
         .route("/app/test-notification", post(test_notification))
+        .route("/app/dictation", post(dictation))
         .route(
             "/schedules",
             get(proactive_api::list_schedules).post(proactive_api::create_schedule),
@@ -544,6 +558,8 @@ struct Info {
     mcp: Vec<McpInfo>,
     /// What the desktop app around the server can do (all off in a browser).
     app: AppInfo,
+    /// Voice input: the settings and which route this server offers.
+    voice: VoiceInfo,
     /// Suggestions, questions and notes waiting for the user (the 할 일 badge).
     backlog_suggested: usize,
     /// `off`, `suggest` or `act`.
@@ -551,6 +567,19 @@ struct Info {
     proactive_mode: &'static str,
     /// What protects Kairos itself: isolation, token handling, command review, tamper checks.
     security: security_api::SecurityInfo,
+}
+
+/// Voice input as the page needs it.
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(Serialize)]
+struct VoiceInfo {
+    /// `voice.enabled`.
+    enabled: bool,
+    /// `voice.language`: `auto`, `ko-KR` or `en-US`.
+    language: String,
+    /// The app can open Windows voice typing for the page (`POST /api/app/dictation`).
+    /// Without it the page falls back to the browser's own speech recognition, if any.
+    windows: bool,
 }
 
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -562,6 +591,15 @@ struct McpInfo {
     error: Option<String>,
     /// `connecting`, `connected`, `failed`, `needs_login`, `logging_in` or `disabled`.
     state: String,
+}
+
+fn voice_info(state: &AppState) -> VoiceInfo {
+    let voice = state.tasks().config_state().map(|config| config.running.voice).unwrap_or_default();
+    VoiceInfo {
+        enabled: voice.enabled,
+        language: voice.language,
+        windows: state.app.is_some() && state.dictation.available(),
+    }
 }
 
 async fn info(State(state): State<AppState>) -> Json<Info> {
@@ -616,6 +654,7 @@ async fn info(State(state): State<AppState>) -> Json<Info> {
             })
             .unwrap_or_default(),
         app: state.app.as_ref().map_or_else(AppInfo::browser, |app| app.info()),
+        voice: voice_info(&state),
         backlog_suggested: tasks.backlog().suggested_count(),
         proactive_mode: tasks.proactive_config().mode.as_str(),
         security: security_api::info(&state),
@@ -1296,6 +1335,49 @@ async fn test_notification(State(state): State<AppState>) -> Response {
             error(StatusCode::INTERNAL_SERVER_ERROR, "알림을 보내지 못했습니다. 로그를 확인하세요.")
         }
         Err(_) => error(StatusCode::INTERNAL_SERVER_ERROR, "알림을 보내지 못했습니다."),
+    }
+}
+
+/// Opens Windows voice typing for the field the page just focused. Never while a task is
+/// using the screen (the panel would take the keyboard from it), and only with the Kairos
+/// window in front.
+async fn dictation(State(state): State<AppState>) -> Response {
+    if state.app.is_none() {
+        return error(StatusCode::NOT_IMPLEMENTED, NO_APP);
+    }
+    let enabled = state.tasks().config_state().is_none_or(|config| config.running.voice.enabled);
+    if !enabled {
+        return error(StatusCode::CONFLICT, "음성 입력이 꺼져 있습니다. 설정의 음성에서 켜세요.");
+    }
+    if !state.dictation.available() {
+        return error(
+            StatusCode::NOT_IMPLEMENTED,
+            "이 PC에서는 Windows 음성 입력을 쓸 수 없습니다.",
+        );
+    }
+    // The task using the screen holds this lock for as long as it controls it.
+    let lock = state.tasks().toolbox().desktop_lock.clone();
+    let Ok(_screen) = lock.try_lock() else {
+        return error(
+            StatusCode::CONFLICT,
+            "Claude가 화면을 조작하는 중이라 지금은 음성 입력을 열 수 없습니다. 끝난 뒤에 다시 시도하세요.",
+        );
+    };
+    let dictation = state.dictation.clone();
+    match tokio::task::spawn_blocking(move || dictation.start()).await {
+        Ok(Ok(())) => (StatusCode::ACCEPTED, Json(json!({ "ok": true }))).into_response(),
+        Ok(Err(DictationError::NotFocused)) => error(
+            StatusCode::CONFLICT,
+            "Kairos 창이 맨 앞에 있을 때만 음성 입력을 열 수 있습니다. 창을 한 번 누른 뒤 다시 시도하세요.",
+        ),
+        Ok(Err(DictationError::Failed(message))) => {
+            tracing::warn!(%message, "cannot open voice typing");
+            error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "음성 입력을 열지 못했습니다. Windows 설정에서 음성 입력이 켜져 있는지 확인하세요.",
+            )
+        }
+        Err(_) => error(StatusCode::INTERNAL_SERVER_ERROR, "음성 입력을 열지 못했습니다."),
     }
 }
 

@@ -334,6 +334,8 @@ export const api = {
   quickHold: (hold: boolean) => request<void>("POST", "/api/app/quick/hold", { hold }),
   /** Shows a test notification the way the app does (desktop app only). */
   testNotification: () => request<void>("POST", "/api/app/test-notification"),
+  /** Opens Windows voice typing for the focused text box (desktop app only). */
+  startDictation: () => request<void>("POST", "/api/app/dictation"),
   /** What the page shows, so the server does not announce what the user is looking at. */
   presence: (body: PresenceBody) => request<void>("PUT", "/api/presence", body),
   schedules: () => request<ScheduleView[]>("GET", "/api/schedules"),

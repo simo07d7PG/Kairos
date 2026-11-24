@@ -79,6 +79,16 @@ Windows 11에는 WebView2가 들어 있다(없으면 설치 파일이 함께 설
 - 설정 화면의 `앱`에서 위 항목을 바꾸고, 이 PC에서 쓸 수 없는 기능(트레이·자동 시작·빠른 입력·알림)은 이유와 함께 표시된다.
   앱을 종료하는 `POST /api/app/quit`(토큰 필요)도 있다. `kairos serve`에서는 "지원하지 않는다"고 답한다.
 
+#### 음성 입력
+
+말로 업무를 맡긴다. 처음 화면, 대화 아래의 추가 지시 입력창, 빠른 입력 창에 마이크 버튼이 있고(첨부 버튼 옆), 입력창에서 `Ctrl+Shift+M`으로도 켜고 끈다. 말한 내용은 입력창의 커서 위치에 적히고 **자동으로 보내지 않는다**. 내용을 확인하고 직접 Enter를 누른다.
+
+- **앱(Kairos.exe)**: Windows 내장 음성 입력(`Win+H`)을 연다. 앱이 입력창을 선택한 뒤 `POST /api/app/dictation`으로 서버에 요청하면 `kairos-desktop`이 `Win+H` 키 조합 하나만 보낸다. 말한 내용은 Windows가 입력창에 적으므로 한국어와 영어 모두 되고(Windows의 입력 언어를 따름). 같은 버튼을 다시 누르면 창이 닫힌다. Windows 10 이상이 필요하고, Windows 설정의 음성 입력이 꺼져 있으면 창이 열리지 않는다(앱은 켜져 있는지 알 수 없어 안내만 한다). Kairos 창이 맨 앞에 있을 때만 열리고, Claude가 화면을 조작하는 중에는 열지 않는다(키보드를 빼앗기 때문).
+- **브라우저(`kairos serve`)**: 브라우저의 Web Speech API(`SpeechRecognition`)를 쓴다. 말하는 동안 중간 결과가 입력창에 바로 보이고, 마이크 버튼·Esc·6초 무음이면 멈춘다. 마이크 권한 없음, 음성 없음, 마이크 없음, 연결 실패는 한국어 메시지로 알려 준다. 이 API가 없는 브라우저(예: Firefox)에서는 버튼이 보이지 않는다.
+- **설정**: 설정 화면 `앱`의 `음성 입력`, 또는 `[voice]`. `voice.enabled`(기본 켜짐), `voice.language`(`auto`는 시스템 언어, `ko-KR`, `en-US`). 언어는 브라우저 경로에만 적용된다.
+- **개인정보**: Kairos는 소리를 녹음하거나 저장하지 않고 소리를 다루는 코드도 없다. Windows 음성 입력은 Windows 설정(온라인 음성 인식)에 따라 Microsoft의 음성 서비스로 소리를 보낼 수 있고, 브라우저 음성 인식은 보통 브라우저 제공사(Chrome은 Google, Edge는 Microsoft)의 서버로 소리를 보낸다. Kairos가 새로 여는 네트워크 연결은 없다.
+- 빠른 입력 창을 여는 단축키와 같은 단축키로 음성 입력까지 시작하는 기능은 앱 쪽 코드(`kairos-app`)가 필요해 아직 없다.
+
 ### 명령줄
 
 Rust stable(1.90 이상)과 Node.js 22 이상이 필요하다. 웹 UI를 먼저 빌드해야 서버에 내장된다
@@ -541,6 +551,10 @@ close_to_tray = true       # 창을 닫으면 트레이로 숨김 (끄면 종료
 autostart = false          # Windows 시작 시 `--hidden`으로 실행
 quick_shortcut = "Ctrl+Alt+Space"  # 빠른 입력 전역 단축키 ("" = 끔)
 update_url = ""            # 새 버전 정보(JSON)의 https 주소 ("" = 새 버전을 확인하지 않고 요청도 하지 않음)
+
+[voice]                    # 음성 입력 (설정 화면 '앱'의 '음성 입력', 바로 적용)
+enabled = true             # 입력창에 마이크 버튼 표시
+language = "auto"          # auto(시스템 언어) | ko-KR | en-US (브라우저 음성 인식에만 적용)
 
 [notifications]
 enabled = true

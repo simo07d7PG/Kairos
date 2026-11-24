@@ -306,6 +306,23 @@ impl Desktop for PlatformDesktop {
         idle < USER_ACTIVE_WINDOW && idle + OWN_INPUT_TOLERANCE < ours
     }
 
+    fn voice_typing(&self) -> Result<(), DesktopError> {
+        if win32::foreground_process() != Some(std::process::id()) {
+            return Err(DesktopError::Invalid(
+                "the Kairos window is not in front, so voice typing was not opened".to_owned(),
+            ));
+        }
+        let mut enigo = Enigo::new(&Settings::default())
+            .map_err(|e| failed(format!("cannot send input: {e}")))?;
+        // Raw virtual-key code, so the chord does not depend on the keyboard layout.
+        const VK_H: u32 = 0x48;
+        with_modifiers(&mut enigo, &[Modifier::Super], |enigo| {
+            enigo.key(enigo::Key::Other(VK_H), Direction::Click).map_err(failed)
+        })?;
+        self.mark_input();
+        Ok(())
+    }
+
     fn stop_presses(&self) -> u64 {
         STOP_PRESSES.load(Ordering::SeqCst)
     }
@@ -495,8 +512,8 @@ mod win32 {
             },
             WindowsAndMessaging::{
                 GetForegroundWindow, GetWindowDisplayAffinity, GetWindowTextW,
-                SetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE, WDA_NONE,
-                WINDOW_DISPLAY_AFFINITY,
+                GetWindowThreadProcessId, SetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE,
+                WDA_NONE, WINDOW_DISPLAY_AFFINITY,
             },
         },
     };
@@ -542,6 +559,18 @@ mod win32 {
     pub fn foreground_window() -> HWND {
         // SAFETY: GetForegroundWindow has no preconditions.
         unsafe { GetForegroundWindow() }
+    }
+
+    /// Id of the process that owns the window in front.
+    pub fn foreground_process() -> Option<u32> {
+        let hwnd = foreground_window();
+        if hwnd.is_invalid() {
+            return None;
+        }
+        let mut process = 0u32;
+        // SAFETY: `process` is a valid location for the result.
+        unsafe { GetWindowThreadProcessId(hwnd, Some(&mut process)) };
+        (process != 0).then_some(process)
     }
 
     pub fn window_title(hwnd: HWND) -> Option<String> {

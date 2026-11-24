@@ -9,7 +9,7 @@ use ts_rs::{Config, TS};
 
 use crate::{
     AnswerBody, AppInfo, ApprovalBody, CreateTask, EditBody, FolderChoice, FolderRequest, HoldBody,
-    Info, KeyBody, McpInfo, MessageBody, Notable, OpenRequest, PresenceBody, SkillItem,
+    Info, KeyBody, McpInfo, MessageBody, Notable, OpenRequest, PresenceBody, SkillItem, VoiceInfo,
     attachments::{AttachmentInfo, Kind, Upload},
     changes::ChangedFile,
     config_api::{ConfigChanges, ConfigField, ConfigView},
@@ -76,6 +76,7 @@ fn render() -> String {
         ConnectionPatch::decl(&cfg),
         RecommendedView::decl(&cfg),
         AppInfo::decl(&cfg),
+        VoiceInfo::decl(&cfg),
         UpdateOffer::decl(&cfg),
         UpdateStatus::decl(&cfg),
         Notable::decl(&cfg),

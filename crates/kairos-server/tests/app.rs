@@ -29,7 +29,10 @@ use kairos_llm::{
     Client, ClientOptions,
     testing::{MockReply, MockServer, message_stream},
 };
-use kairos_server::{AppBridge, AppInfo, AppState, ClientFactory, Notable, TaskManager, router};
+use kairos_server::{
+    AppBridge, AppInfo, AppState, ClientFactory, Dictation, DictationError, Notable, TaskManager,
+    router,
+};
 use serde_json::{Value, json};
 use tokio::sync::broadcast;
 use tower::ServiceExt;
@@ -235,6 +238,7 @@ async fn without_an_app_the_app_endpoints_say_they_are_not_supported() {
         ("POST", "/api/app/quick/close", None),
         ("POST", "/api/app/quick/hold", Some(json!({"hold": true}))),
         ("POST", "/api/app/test-notification", None),
+        ("POST", "/api/app/dictation", None),
     ] {
         let (status, body) = api(&fixture.app, method, path, body).await;
         assert_eq!(status, StatusCode::NOT_IMPLEMENTED, "{path}");
@@ -288,6 +292,134 @@ async fn the_quit_endpoint_asks_the_app_to_exit() {
     assert_eq!(info["app"]["tray"], true);
     assert_eq!(info["app"]["shortcut_error"], "taken");
     assert_eq!(info["app"]["notification_click"], "conversation");
+}
+
+// ---- voice input ----
+
+/// A stand-in for Windows voice typing.
+struct FakeDictation {
+    available: bool,
+    result: Result<(), DictationError>,
+    starts: AtomicUsize,
+}
+
+impl FakeDictation {
+    fn new(available: bool, result: Result<(), DictationError>) -> Arc<Self> {
+        Arc::new(Self { available, result, starts: AtomicUsize::new(0) })
+    }
+}
+
+impl Dictation for FakeDictation {
+    fn available(&self) -> bool {
+        self.available
+    }
+
+    fn start(&self) -> Result<(), DictationError> {
+        self.starts.fetch_add(1, Ordering::SeqCst);
+        self.result.clone()
+    }
+}
+
+fn with_dictation(fixture: &Fixture, dictation: &Arc<FakeDictation>) -> Router {
+    router(fixture.state.clone().with_dictation(dictation.clone()))
+}
+
+#[tokio::test]
+async fn dictation_opens_voice_typing_and_info_reports_the_route() {
+    let server = MockServer::start(vec![]).await;
+    let fixture = fixture_with(&server, Some(Arc::default()));
+    let fake = FakeDictation::new(true, Ok(()));
+    let app = with_dictation(&fixture, &fake);
+
+    let (_, info) = api(&app, "GET", "/api/info", None).await;
+    assert_eq!(info["voice"], json!({"enabled": true, "language": "auto", "windows": true}));
+    let (status, body) = api(&app, "POST", "/api/app/dictation", None).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    assert_eq!(fake.starts.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn dictation_is_refused_where_it_cannot_work() {
+    let server = MockServer::start(vec![]).await;
+
+    // Unsupported platform: the app exists but the PC cannot open voice typing.
+    let fixture = fixture_with(&server, Some(Arc::default()));
+    let fake = FakeDictation::new(false, Ok(()));
+    let app = with_dictation(&fixture, &fake);
+    let (_, info) = api(&app, "GET", "/api/info", None).await;
+    assert_eq!(info["voice"]["windows"], false);
+    let (status, body) = api(&app, "POST", "/api/app/dictation", None).await;
+    assert_eq!(status, StatusCode::NOT_IMPLEMENTED, "{body}");
+    assert_eq!(fake.starts.load(Ordering::SeqCst), 0);
+
+    // A browser tab never offers the Windows route, even on a PC that has it.
+    let browser = fixture_with(&server, None);
+    let fake = FakeDictation::new(true, Ok(()));
+    let app = with_dictation(&browser, &fake);
+    let (_, info) = api(&app, "GET", "/api/info", None).await;
+    assert_eq!(info["voice"]["windows"], false);
+
+    // The Kairos window is not in front.
+    let fixture = fixture_with(&server, Some(Arc::default()));
+    let fake = FakeDictation::new(true, Err(DictationError::NotFocused));
+    let (status, body) =
+        api(&with_dictation(&fixture, &fake), "POST", "/api/app/dictation", None).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert!(body["error"].as_str().expect("message").contains("맨 앞"), "{body}");
+
+    // The key chord could not be sent.
+    let fake = FakeDictation::new(true, Err(DictationError::Failed("boom".to_owned())));
+    let (status, body) =
+        api(&with_dictation(&fixture, &fake), "POST", "/api/app/dictation", None).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(!body["error"].as_str().expect("message").contains("boom"), "{body}");
+}
+
+#[tokio::test]
+async fn dictation_waits_while_a_task_controls_the_screen() {
+    let server = MockServer::start(vec![]).await;
+    let fixture = fixture_with(&server, Some(Arc::default()));
+    let fake = FakeDictation::new(true, Ok(()));
+    let app = with_dictation(&fixture, &fake);
+
+    let held = fixture.state.tasks().toolbox().desktop_lock.clone().try_lock_owned();
+    let screen = held.expect("the screen is free");
+    let (status, body) = api(&app, "POST", "/api/app/dictation", None).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert!(body["error"].as_str().expect("message").contains("화면을 조작"), "{body}");
+    assert_eq!(fake.starts.load(Ordering::SeqCst), 0);
+
+    drop(screen);
+    let (status, _) = api(&app, "POST", "/api/app/dictation", None).await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+}
+
+#[tokio::test]
+async fn voice_settings_have_defaults_validate_and_switch_the_endpoint_off() {
+    let server = MockServer::start(vec![]).await;
+    let fixture = fixture_with(&server, Some(Arc::default()));
+    let fake = FakeDictation::new(true, Ok(()));
+    let app = with_dictation(&fixture, &fake);
+
+    let (_, view) = api(&app, "GET", "/api/config", None).await;
+    assert_eq!(field(&view, "voice.enabled")["default"], true);
+    assert_eq!(field(&view, "voice.enabled")["group"], "voice");
+    assert_eq!(field(&view, "voice.language")["default"], "auto");
+    assert_eq!(field(&view, "voice.language")["options"], json!(["auto", "ko-KR", "en-US"]));
+
+    let (status, body) =
+        api(&app, "PUT", "/api/config", Some(json!({"values": {"voice.language": "fr-FR"}}))).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(body["fields"]["voice.language"].is_string(), "{body}");
+
+    let values = json!({"values": {"voice.language": "ko-KR", "voice.enabled": false}});
+    let (status, body) = api(&app, "PUT", "/api/config", Some(values)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (_, info) = api(&app, "GET", "/api/info", None).await;
+    assert_eq!(info["voice"], json!({"enabled": false, "language": "ko-KR", "windows": true}));
+    let (status, body) = api(&app, "POST", "/api/app/dictation", None).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(fake.starts.load(Ordering::SeqCst), 0);
 }
 
 // ---- settings ----

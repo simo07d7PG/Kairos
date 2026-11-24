@@ -6274,3 +6274,73 @@ code.wrap {
 .security-open {
   margin-right: 24px;
 }
+
+/* Voice input */
+.voice-button.listening {
+  border-color: var(--bad);
+  background: var(--bad-soft);
+  color: var(--bad);
+  animation: voice-pulse 1.4s ease-in-out infinite;
+}
+
+.voice-button.failed {
+  border-color: var(--bad);
+  color: var(--bad);
+}
+
+.composer-row .voice-button {
+  align-self: flex-end;
+  width: 36px;
+  height: 36px;
+  border-color: transparent;
+}
+
+.composer-row .voice-button.listening,
+.composer-row .voice-button.failed {
+  border-color: var(--bad);
+}
+
+.voice-status {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.4;
+}
+
+.voice-status.bad {
+  color: var(--bad);
+}
+
+.voice-status .link {
+  margin-left: auto;
+  flex: none;
+}
+
+.voice-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--muted);
+}
+
+.voice-dot.on {
+  background: var(--bad);
+  animation: voice-pulse 1.4s ease-in-out infinite;
+}
+
+@keyframes voice-pulse {
+  50% {
+    opacity: 0.55;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .voice-button.listening,
+  .voice-dot.on {
+    animation: none;
+  }
+}

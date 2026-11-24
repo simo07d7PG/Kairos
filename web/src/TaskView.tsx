@@ -485,6 +485,7 @@ export function TaskView({ taskId, dataDir, projects, info, find, onAuthError, o
             </div>
           )}
           <ChatComposer
+            info={info}
             key={taskId}
             status={summary.status}
             active={active}
