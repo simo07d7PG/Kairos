@@ -27,6 +27,7 @@ use kairos_core::{
         Task, Transcript, UserMessage, title,
     },
     config::{Effort, ShellApproval},
+    notify::Kind as NoticeKind,
     rules::{RuleOffer, RuleSpec, RuleStore},
     task_lock::TaskLock,
     toolbox::Toolbox,
@@ -38,6 +39,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::{broadcast, oneshot};
 
 use crate::{
+    activity::Activity,
     attachments::{self, ATTACHMENTS_DIR, Attached, AttachmentInfo, Staging, Upload, UploadError},
     changes::{self, ChangedFile},
     projects::{Project, ProjectBody, ProjectError, ProjectStore},
@@ -205,6 +207,11 @@ pub enum TaskEvent {
     Plan {
         steps: Vec<PlanStep>,
     },
+    /// Claude sent the user a note with the `notify` tool (cleaned, length-capped text).
+    Notice {
+        title: String,
+        body: String,
+    },
     Finished {
         status: Status,
         message: String,
@@ -363,10 +370,12 @@ struct TaskEntry {
     dir: PathBuf,
     /// Keeps saves in order.
     save_lock: Mutex<()>,
+    /// Told about status changes and things the user should hear about.
+    activity: Arc<Activity>,
 }
 
 impl TaskEntry {
-    fn new(snapshot: TaskSnapshot, dir: PathBuf) -> Arc<Self> {
+    fn new(snapshot: TaskSnapshot, dir: PathBuf, activity: Arc<Activity>) -> Arc<Self> {
         let (events, _) = broadcast::channel(EVENT_BUFFER);
         let last_message = snapshot.queued.iter().map(|m| m.id).max().unwrap_or(0);
         Arc::new(Self {
@@ -386,7 +395,17 @@ impl TaskEntry {
             next_message: AtomicU64::new(last_message),
             dir,
             save_lock: Mutex::new(()),
+            activity,
         })
+    }
+
+    /// Tells the activity tracker the task's current status.
+    fn report_status(&self) {
+        let (id, status) = {
+            let state = self.lock();
+            (state.summary.id.clone(), state.summary.status)
+        };
+        self.activity.set_status(&id, status);
     }
 
     /// Writes `task.json`; a failure is logged and otherwise ignored.
@@ -453,7 +472,6 @@ impl TaskEntry {
             }
             _ => state.log.push(event.clone()),
         }
-        drop(state);
         // Streaming pieces are saved with the next milestone.
         let milestone = !matches!(
             event,
@@ -462,6 +480,13 @@ impl TaskEntry {
                 | TaskEvent::BlockStarted { .. }
                 | TaskEvent::Retrying { .. }
         );
+        let report = milestone
+            .then(|| (state.summary.id.clone(), state.summary.title.clone(), state.summary.status));
+        drop(state);
+        if let Some((id, title, status)) = report {
+            self.activity.set_status(&id, status);
+            announce_event(&self.activity, &id, &title, &event);
+        }
         let _ = self.events.send(event);
         if milestone {
             self.save();
@@ -543,6 +568,9 @@ impl Host for WebHost {
             AgentEvent::Plan { steps } => {
                 TaskEvent::Plan { steps: steps.iter().map(PlanStep::from).collect() }
             }
+            AgentEvent::Notice { title, body } => {
+                TaskEvent::Notice { title: title.to_owned(), body: body.to_owned() }
+            }
             AgentEvent::AutoApproved { action, rule, scope } => TaskEvent::AutoApproved {
                 action: action.to_owned(),
                 rule: rule.into(),
@@ -618,6 +646,10 @@ impl Host for WebHost {
             .collect()
     }
 
+    fn screen_use(&self, active: bool) {
+        self.entry.activity.screen_use(active);
+    }
+
     async fn ask(&self, question: &str) -> Option<String> {
         let id = self.entry.next_request.fetch_add(1, Ordering::Relaxed) + 1;
         let (sender, receiver) = oneshot::channel();
@@ -626,6 +658,35 @@ impl Host for WebHost {
         let answer = receiver.await.unwrap_or(None);
         self.entry.push(TaskEvent::QuestionAnswered { id, answer: answer.clone() });
         answer
+    }
+}
+
+/// Tells the activity tracker about an event the user may want to hear about.
+fn announce_event(activity: &Activity, id: &str, title: &str, event: &TaskEvent) {
+    match event {
+        TaskEvent::ApprovalRequested { action, .. } => {
+            activity.emit(id, title, NoticeKind::Approval, action);
+        }
+        TaskEvent::QuestionAsked { question, .. } => {
+            activity.emit(id, title, NoticeKind::Question, question);
+        }
+        TaskEvent::Notice { title: note, body } => {
+            let text = if body.is_empty() { note.clone() } else { format!("{note}: {body}") };
+            activity.emit(id, title, NoticeKind::Notice, &text);
+        }
+        TaskEvent::Finished { status, message, answer, .. } => match status {
+            Status::Completed => {
+                let text = answer.as_deref().filter(|a| !a.trim().is_empty()).unwrap_or(message);
+                activity.emit(id, title, NoticeKind::Finished, text);
+            }
+            Status::Failed | Status::Refused | Status::BudgetExceeded | Status::TurnLimit => {
+                activity.emit(id, title, NoticeKind::Failed, message)
+            }
+            // The user stopped it, or the app is closing.
+            Status::Stopped | Status::Interrupted => {}
+            Status::Running | Status::WaitingApproval | Status::WaitingAnswer => {}
+        },
+        _ => {}
     }
 }
 
@@ -720,6 +781,7 @@ pub struct TaskManager {
     tasks: Mutex<Vec<Arc<TaskEntry>>>,
     /// Lets a finished run start the follow-up for messages left in its queue.
     me: OnceLock<Weak<TaskManager>>,
+    activity: Arc<Activity>,
 }
 
 impl TaskManager {
@@ -731,7 +793,8 @@ impl TaskManager {
         client: ClientFactory,
         max_running: usize,
     ) -> Self {
-        let tasks = load_saved(&dirs.workspaces);
+        let activity = Arc::new(Activity::new());
+        let tasks = load_saved(&dirs.workspaces, &activity);
         let staging = Staging::new(dirs.root.join("uploads"));
         staging.sweep();
         let projects = ProjectStore::load(&dirs.root);
@@ -753,7 +816,13 @@ impl TaskManager {
             projects,
             tasks: Mutex::new(tasks),
             me: OnceLock::new(),
+            activity,
         }
+    }
+
+    /// Events worth telling the user about, task counts and screen use, across all tasks.
+    pub fn activity(&self) -> &Arc<Activity> {
+        &self.activity
     }
 
     /// Lets runs that end with messages still queued start the follow-up
@@ -821,6 +890,7 @@ impl TaskManager {
             Arc::new(Settings::from_config(&running));
         self.rebuild_toolbox(&running);
         self.max_running.store(running.server.max_running_tasks, Ordering::Relaxed);
+        self.activity.set_settings(running.notifications.clone());
         state.saved = saved;
         state.running = running;
         Some(Ok(state.clone()))
@@ -1094,8 +1164,10 @@ impl TaskManager {
                 queued: Vec::new(),
             },
             dir,
+            self.activity.clone(),
         );
         entry.lock().run_lock = Some(lock);
+        entry.report_status();
         entry.save();
         tasks.push(entry.clone());
         drop(tasks);
@@ -1318,6 +1390,7 @@ impl TaskManager {
             }
             attached
         };
+        entry.report_status();
         let attached_content = attachments::claude_content(&absolute(&attached));
         let resume = resume.map(|mut resume| {
             if !matches!(run, Run::Rewind { .. }) {
@@ -1896,7 +1969,7 @@ pub(crate) fn write_atomic<T: Serialize>(path: &Path, value: &T) -> std::io::Res
 
 /// Loads saved tasks, oldest first. Tasks that were still running are
 /// marked interrupted.
-fn load_saved(workspaces: &Path) -> Vec<Arc<TaskEntry>> {
+fn load_saved(workspaces: &Path, activity: &Arc<Activity>) -> Vec<Arc<TaskEntry>> {
     let Ok(dirs) = fs::read_dir(workspaces) else {
         return Vec::new();
     };
@@ -1933,7 +2006,7 @@ fn load_saved(workspaces: &Path) -> Vec<Arc<TaskEntry>> {
                     transcript: transcript_path(&dir),
                 });
             }
-            let entry = TaskEntry::new(snapshot, dir);
+            let entry = TaskEntry::new(snapshot, dir, activity.clone());
             if interrupted {
                 entry.save();
             }

@@ -108,6 +108,8 @@ jobs:
           path: |
             ${{ runner.temp }}\kairos-smoke\shots
             ${{ runner.temp }}\kairos-smoke\data\logs
+            ${{ runner.temp }}\kairos-smoke\data-hidden\logs
+            ${{ runner.temp }}\kairos-smoke\data-banner\logs
             ${{ runner.temp }}\kairos-smoke\summary.txt
           if-no-files-found: warn
 

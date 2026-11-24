@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="ko">
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Kairos 화면 조작 표시</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #10151c; cursor: none; user-select: none; }
+  body { display: flex; align-items: center; justify-content: center; gap: 10px; color: #f1f5f4;
+    font: 600 14px/1 "Segoe UI", "Malgun Gothic", system-ui, sans-serif; box-sizing: border-box;
+    border: 1px solid #e5484d; border-top: 0; }
+  .dot { width: 10px; height: 10px; border-radius: 50%; background: #e5484d; animation: pulse 1.4s ease-in-out infinite; }
+  .hint { color: #b7c4c1; font-weight: 500; }
+  @keyframes pulse { 50% { opacity: .35; } }
+  @media (prefers-reduced-motion: reduce) { .dot { animation: none; } }
+</style>
+<body>
+  <span class="dot" aria-hidden="true"></span>
+  <span>Kairos가 화면을 조작 중</span>
+  <span class="hint">· Ctrl+Alt+Esc로 중단</span>
+</body>
+</html>

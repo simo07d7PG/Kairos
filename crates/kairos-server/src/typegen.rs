@@ -8,8 +8,8 @@ use std::{fs, path::Path};
 use ts_rs::{Config, TS};
 
 use crate::{
-    AnswerBody, ApprovalBody, CreateTask, EditBody, FolderChoice, FolderRequest, Info, KeyBody,
-    McpInfo, MessageBody, OpenRequest, SkillItem,
+    AnswerBody, AppInfo, ApprovalBody, CreateTask, EditBody, FolderChoice, FolderRequest, HoldBody,
+    Info, KeyBody, McpInfo, MessageBody, Notable, OpenRequest, PresenceBody, SkillItem,
     attachments::{AttachmentInfo, Kind, Upload},
     changes::ChangedFile,
     config_api::{ConfigChanges, ConfigField, ConfigView},
@@ -46,6 +46,10 @@ fn render() -> String {
         TaskEvent::decl(&cfg),
         TaskSnapshot::decl(&cfg),
         McpInfo::decl(&cfg),
+        AppInfo::decl(&cfg),
+        Notable::decl(&cfg),
+        PresenceBody::decl(&cfg),
+        HoldBody::decl(&cfg),
         Info::decl(&cfg),
         SkillItem::decl(&cfg),
         KeyBody::decl(&cfg),

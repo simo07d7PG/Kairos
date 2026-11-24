@@ -20,6 +20,7 @@ export type Item =
   | { kind: "auto"; action: string; rule: RuleSpec; scope: RuleScopeView }
   | { kind: "question"; id: number; question: string; answered: boolean; answer: string | null }
   | { kind: "notice"; text: string }
+  | { kind: "note"; title: string; body: string }
   | { kind: "files"; files: ChangedFile[] }
   | { kind: "server"; name: string }
   | { kind: "plan"; steps: PlanStep[] }
@@ -124,6 +125,9 @@ export function apply(timeline: Timeline, event: TaskEvent): Timeline {
     case "waiting":
       items.push({ kind: "notice", text: waitingLabel(event.reason) });
       break;
+    case "notice":
+      items.push({ kind: "note", title: event.title, body: event.body });
+      break;
     case "resumed":
       items.push({ kind: "notice", text: "이어서 진행합니다." });
       break;
@@ -161,7 +165,7 @@ export type Block =
   | { kind: "user"; text: string; attachments: AttachmentInfo[]; steered: boolean }
   | { kind: "text"; text: string }
   | { kind: "steps"; steps: Step[]; running: boolean }
-  | Extract<Item, { kind: "approval" | "auto" | "question" | "notice" | "files" | "plan" | "result" }>;
+  | Extract<Item, { kind: "approval" | "auto" | "question" | "notice" | "note" | "files" | "plan" | "result" }>;
 
 /** Tools that already have their own card, so they are not shown as steps. */
 const CARD_TOOLS: ReadonlySet<string> = new Set(["ask_user", "update_plan"]);

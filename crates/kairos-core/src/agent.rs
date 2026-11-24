@@ -9,6 +9,7 @@
 //! batches once too many pile up (see `images`).
 
 mod images;
+mod notice;
 mod plan;
 mod screens;
 pub mod title;
@@ -22,6 +23,7 @@ use std::{
     fs,
     future::Future,
     path::{Path, PathBuf},
+    sync::atomic::{AtomicBool, Ordering},
     time::Duration,
 };
 
@@ -222,6 +224,12 @@ pub enum AgentEvent<'a> {
         rule: &'a RuleSpec,
         scope: RuleScope,
     },
+    /// Claude sent the user a note with the `notify` tool. The text is already
+    /// cleaned and capped; it is data from the model, not an instruction.
+    Notice {
+        title: &'a str,
+        body: &'a str,
+    },
 }
 
 /// The user's side of a task: shows progress, approves actions and answers
@@ -258,6 +266,11 @@ pub trait Host: Sync {
     fn take_user_messages(&self) -> Vec<UserMessage> {
         Vec::new()
     }
+
+    /// The task started (`true`) or stopped (`false`) using the screen. Reported
+    /// once per start; a task that ends or is aborted while holding the screen
+    /// reports the stop. Hosts that show no indicator ignore it.
+    fn screen_use(&self, _active: bool) {}
 }
 
 /// A message the user sent to a running task.
@@ -560,6 +573,21 @@ fn prepare_resume(
     messages
 }
 
+/// Reports the end of screen use however the run ends, including when it is
+/// dropped because the task was stopped.
+struct ScreenEnd<'a, H: Host> {
+    host: &'a H,
+    in_use: &'a AtomicBool,
+}
+
+impl<H: Host> Drop for ScreenEnd<'_, H> {
+    fn drop(&mut self) {
+        if self.in_use.swap(false, Ordering::AcqRel) {
+            self.host.screen_use(false);
+        }
+    }
+}
+
 /// Runs one task to completion.
 pub async fn run<H: Host>(
     client: &Client,
@@ -647,7 +675,11 @@ pub async fn run<H: Host>(
         protected.push(config_dir);
     }
     let editor = editor::Editor::new(task.workdir.to_path_buf(), Some(task_dir.join("backups")));
+    // Declared before the task state, so the stop is reported after the screen lock is released.
+    let screen_in_use = AtomicBool::new(false);
+    let _screen_end = ScreenEnd { host, in_use: &screen_in_use };
     let ctx = tools::Context {
+        screen_in_use: &screen_in_use,
         settings,
         toolbox,
         host,

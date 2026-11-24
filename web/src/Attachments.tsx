@@ -201,11 +201,29 @@ export function pasteImages(event: ClipboardEvent, add: (files: File[]) => void)
 }
 
 /** The paperclip: opens the system file picker. */
-export function AttachButton({ onFiles, disabled }: { onFiles: (files: File[]) => void; disabled?: boolean }) {
+export function AttachButton({
+  onFiles,
+  disabled,
+  onPicking,
+}: {
+  onFiles: (files: File[]) => void;
+  disabled?: boolean;
+  /** Called with true when the picker opens and false when it closes (chosen or cancelled). */
+  onPicking?: (picking: boolean) => void;
+}) {
   const input = useRef<HTMLInputElement>(null);
+  const report = useRef(onPicking);
+  report.current = onPicking;
+  useEffect(() => {
+    const element = input.current;
+    const done = () => report.current?.(false);
+    element?.addEventListener("cancel", done);
+    return () => element?.removeEventListener("cancel", done);
+  }, []);
   function chosen(event: ChangeEvent<HTMLInputElement>) {
     onFiles(Array.from(event.target.files ?? []));
     event.target.value = "";
+    onPicking?.(false);
   }
   return (
     <>
@@ -213,7 +231,10 @@ export function AttachButton({ onFiles, disabled }: { onFiles: (files: File[]) =
       <button
         type="button"
         className="attach-button"
-        onClick={() => input.current?.click()}
+        onClick={() => {
+          onPicking?.(true);
+          input.current?.click();
+        }}
         disabled={disabled}
         aria-label="파일 첨부"
         title="파일 첨부 (끌어다 놓거나 이미지를 붙여넣을 수도 있어요)"

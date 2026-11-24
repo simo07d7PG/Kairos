@@ -9,6 +9,7 @@ import { Settings } from "./Settings";
 import { Sidebar } from "./Sidebar";
 import { KEYS, readStored, writeStored } from "./storage";
 import { TaskView } from "./TaskView";
+import { usePresence, useHashCommands, useWebNotifications } from "./useAppBridge";
 import type { Info, Project, TaskSummary } from "./types";
 
 const NARROW = "(max-width: 760px)";
@@ -89,6 +90,13 @@ export function App() {
     setFind(query ? { query, nonce: Date.now() } : null);
   }, []);
 
+  // What the user is looking at, so a notification is not sent for it; and, in a plain
+  // browser tab, notifications from the server's stream (the app shows its own toasts).
+  usePresence(!!token && !!info, selected);
+  useWebNotifications(!!token && info?.app.host === "browser", (id) => {
+    void refresh().then(() => select(id));
+  });
+
   const chooseProject = useCallback((id: string | null) => {
     setProject(id);
     writeStored(KEYS.project, id);
@@ -115,6 +123,18 @@ export function App() {
     select(null);
     setFocusSignal((value) => value + 1);
   }, [select]);
+
+  // The desktop app opens a conversation (from a toast) or a new one (from the tray) this way.
+  useHashCommands((command) => {
+    setSettingsOpen(false);
+    setEditing(false);
+    if (command.kind === "new") {
+      newConversation();
+      return;
+    }
+    // A conversation just started elsewhere (the quick-entry window) may not be in the list yet.
+    void refresh().then(() => select(command.id));
+  });
 
   const toggleSidebar = useCallback(() => {
     if (narrow) {

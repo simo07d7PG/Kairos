@@ -112,6 +112,18 @@ pub fn init_process() {
     platform::init_process();
 }
 
+/// Keeps a window of this process (`hwnd` is its handle) out of screenshots
+/// and recordings, so Claude's own screenshots never show it, or lets it
+/// appear again. Windows 10 2004 or later; elsewhere it reports `Unsupported`.
+pub fn exclude_window_from_capture(hwnd: isize, exclude: bool) -> Result<(), DesktopError> {
+    platform::exclude_window_from_capture(hwnd, exclude)
+}
+
+/// Whether the window is excluded from capture; `None` when that cannot be read.
+pub fn window_excluded_from_capture(hwnd: isize) -> Option<bool> {
+    platform::window_excluded_from_capture(hwnd)
+}
+
 /// Scales a capture to `size` and encodes it as PNG.
 pub fn encode(image: &RgbaImage, size: (u32, u32)) -> Result<Screenshot, DesktopError> {
     let resized = if image.dimensions() == size {
@@ -135,6 +147,14 @@ pub fn encode(image: &RgbaImage, size: (u32, u32)) -> Result<Screenshot, Desktop
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn capture_exclusion_needs_windows() {
+        if !cfg!(windows) {
+            assert_eq!(exclude_window_from_capture(1, true), Err(DesktopError::Unsupported));
+            assert_eq!(window_excluded_from_capture(1), None);
+        }
+    }
 
     #[test]
     fn support_matches_the_build_target() {

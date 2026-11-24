@@ -4,6 +4,7 @@
 import type { Status } from "./generated/api";
 
 export type {
+  AppInfo,
   AttachmentInfo,
   ChangedFile,
   ConfigChanges,
@@ -33,8 +34,10 @@ export type {
   Kind,
   McpInfo,
   MessageBody,
+  Notable,
   OpenBody,
   PlanStatus,
+  PresenceBody,
   PlanStep,
   Project,
   ProjectBody,

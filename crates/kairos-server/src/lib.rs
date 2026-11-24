@@ -8,6 +8,8 @@
 //! bytes, but still need the token header, which browsers also refuse to send
 //! cross-site without a permission check.
 
+mod activity;
+mod app;
 mod attachments;
 mod changes;
 mod config_api;
@@ -36,6 +38,8 @@ use std::{
     },
 };
 
+pub use activity::{Activity, Counts, Notable};
+pub use app::{AppBridge, AppInfo};
 pub use attachments::{AttachmentInfo, Kind as AttachmentKind, Upload};
 use axum::{
     Json, Router,
@@ -77,6 +81,8 @@ pub struct AppState {
     opener: Arc<dyn Opener>,
     /// Set while the folder dialog is open; a second request is refused.
     dialog_open: Arc<AtomicBool>,
+    /// The desktop app around the server, if there is one.
+    app: Option<Arc<dyn AppBridge>>,
 }
 
 impl AppState {
@@ -90,7 +96,21 @@ impl AppState {
             picker: Arc::new(SystemFolderPicker),
             opener: Arc::new(SystemOpener),
             dialog_open: Arc::default(),
+            app: None,
         }
+    }
+
+    /// Connects the desktop app, so the page can ask it to quit and the
+    /// settings can show what it can do.
+    #[must_use]
+    pub fn with_app(mut self, app: Arc<dyn AppBridge>) -> Self {
+        self.app = Some(app);
+        self
+    }
+
+    /// Whether the native folder dialog is open right now.
+    pub fn folder_dialog_open(&self) -> bool {
+        self.dialog_open.load(Ordering::Acquire)
     }
 
     /// Replaces the native folder dialog.
@@ -157,6 +177,12 @@ pub fn router(state: AppState) -> Router {
         .route("/rules", get(manage::rules_list))
         .route("/rules/{id}", axum::routing::delete(manage::rules_delete))
         .route("/config", get(get_config).put(put_config))
+        .route("/app/quit", post(app_quit))
+        .route("/app/quick/close", post(quick_close))
+        .route("/app/quick/hold", post(quick_hold))
+        .route("/app/test-notification", post(test_notification))
+        .route("/presence", put(put_presence))
+        .route("/notable", get(notable_events))
         .route("/key", put(save_key).delete(delete_key))
         .route("/tasks", get(list_tasks).post(create_task))
         .route("/tasks/{id}", get(get_task).patch(patch_task).delete(delete_task))
@@ -300,6 +326,8 @@ struct Info {
     #[cfg_attr(test, ts(type = "number"))]
     skill_max_description: usize,
     mcp: Vec<McpInfo>,
+    /// What the desktop app around the server can do (all off in a browser).
+    app: AppInfo,
 }
 
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -353,6 +381,7 @@ async fn info(State(state): State<AppState>) -> Json<Info> {
                     .collect()
             })
             .unwrap_or_default(),
+        app: state.app.as_ref().map_or_else(AppInfo::browser, |app| app.info()),
     })
 }
 
@@ -934,10 +963,13 @@ async fn put_config(
     Json(body): Json<config_api::ConfigChanges>,
 ) -> Response {
     let saved = tokio::task::spawn_blocking(move || {
-        state
-            .tasks()
-            .update_config(|current| config_api::save(current, &body))
-            .map(|result| result.map(|config| config_api::view(&config)))
+        let saved = state.tasks().update_config(|current| config_api::save(current, &body));
+        // The app applies what lives in its process (autostart, shortcut) before the
+        // answer goes out, so the settings page reads the outcome right after saving.
+        if let (Some(Ok(config)), Some(app)) = (&saved, &state.app) {
+            app.apply_config(&config.running);
+        }
+        saved.map(|result| result.map(|config| config_api::view(&config)))
     })
     .await;
     match saved {
@@ -954,4 +986,84 @@ async fn put_config(
         }
         Err(_) => error(StatusCode::INTERNAL_SERVER_ERROR, "설정을 저장하지 못했습니다."),
     }
+}
+
+const NO_APP: &str = "이 실행 방식(브라우저)에서는 지원하지 않습니다. Kairos 앱에서 사용하세요.";
+
+/// Asks the app to exit cleanly. Answers before the app starts closing.
+async fn app_quit(State(state): State<AppState>) -> Response {
+    let Some(app) = state.app.clone() else {
+        return error(StatusCode::NOT_IMPLEMENTED, NO_APP);
+    };
+    app.quit();
+    (StatusCode::ACCEPTED, Json(json!({ "ok": true }))).into_response()
+}
+
+async fn quick_close(State(state): State<AppState>) -> Response {
+    let Some(app) = state.app.clone() else {
+        return error(StatusCode::NOT_IMPLEMENTED, NO_APP);
+    };
+    app.quick_close();
+    StatusCode::NO_CONTENT.into_response()
+}
+
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(Deserialize)]
+struct HoldBody {
+    hold: bool,
+}
+
+async fn quick_hold(State(state): State<AppState>, Json(body): Json<HoldBody>) -> Response {
+    let Some(app) = state.app.clone() else {
+        return error(StatusCode::NOT_IMPLEMENTED, NO_APP);
+    };
+    app.quick_hold(body.hold);
+    StatusCode::NO_CONTENT.into_response()
+}
+
+async fn test_notification(State(state): State<AppState>) -> Response {
+    let Some(app) = state.app.clone() else {
+        return error(StatusCode::NOT_IMPLEMENTED, NO_APP);
+    };
+    match tokio::task::spawn_blocking(move || app.test_notification()).await {
+        Ok(Ok(())) => StatusCode::NO_CONTENT.into_response(),
+        Ok(Err(message)) => {
+            tracing::warn!(%message, "test notification failed");
+            error(StatusCode::INTERNAL_SERVER_ERROR, "알림을 보내지 못했습니다. 로그를 확인하세요.")
+        }
+        Err(_) => error(StatusCode::INTERNAL_SERVER_ERROR, "알림을 보내지 못했습니다."),
+    }
+}
+
+/// What the page shows: the open conversation and whether the page has focus.
+/// Sent when either changes and every few seconds, so a closed tab stops counting.
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(Deserialize)]
+struct PresenceBody {
+    #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
+    task: Option<String>,
+    focused: bool,
+}
+
+async fn put_presence(State(state): State<AppState>, Json(body): Json<PresenceBody>) -> Response {
+    let task = body.task.filter(|id| !id.is_empty() && id.len() <= 200);
+    state
+        .tasks()
+        .activity()
+        .set_presence(Some(kairos_core::notify::Presence { task, focused: body.focused }));
+    StatusCode::NO_CONTENT.into_response()
+}
+
+/// Server-sent events: one `notable` event per thing worth telling the user,
+/// from every task. A browser page turns the ones with `show` into notifications.
+async fn notable_events(State(state): State<AppState>) -> Response {
+    let receiver = state.tasks().activity().subscribe();
+    let events = BroadcastStream::new(receiver).filter_map(|item| async move {
+        // A lagging page misses some notifications; that is better than none after.
+        item.ok().map(|event| Event::default().event("notable").json_data(event))
+    });
+    let events: std::pin::Pin<Box<dyn Stream<Item = Result<Event, axum::Error>> + Send>> =
+        Box::pin(events);
+    Sse::new(events).keep_alive(KeepAlive::default()).into_response()
 }

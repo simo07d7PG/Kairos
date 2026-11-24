@@ -180,3 +180,121 @@ fn foreground_window_and_controls_of_a_window_we_own() {
         "UI Automation did not expose the button:\n{controls}"
     );
 }
+
+/// A plain white window of this process that covers the top-left quarter of the screen.
+/// The test needs a window it owns, because only the owner can set its capture affinity.
+#[allow(unsafe_code)]
+mod probe {
+    use std::{
+        thread,
+        time::{Duration, Instant},
+    };
+
+    use windows::{
+        Win32::{
+            Foundation::HWND,
+            UI::WindowsAndMessaging::{
+                CreateWindowExW, DestroyWindow, DispatchMessageW, GetSystemMetrics, MSG, PM_REMOVE,
+                PeekMessageW, SM_CXSCREEN, SM_CYSCREEN, TranslateMessage, WINDOW_EX_STYLE,
+                WINDOW_STYLE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE,
+            },
+        },
+        core::w,
+    };
+
+    /// The STATIC control style that fills the window with the window color (white).
+    const SS_WHITERECT: u32 = 0x6;
+
+    pub struct Probe(HWND);
+
+    impl Probe {
+        pub fn raw(&self) -> isize {
+            self.0.0 as isize
+        }
+    }
+
+    impl Drop for Probe {
+        fn drop(&mut self) {
+            // SAFETY: the window belongs to this thread and is destroyed once.
+            let _ = unsafe { DestroyWindow(self.0) };
+        }
+    }
+
+    pub fn open_top_left_quarter() -> Probe {
+        // SAFETY: GetSystemMetrics has no preconditions.
+        let (width, height) =
+            unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) };
+        // SAFETY: the class is a system class and every pointer argument is valid or None.
+        let hwnd = unsafe {
+            CreateWindowExW(
+                WINDOW_EX_STYLE(WS_EX_TOPMOST.0 | WS_EX_TOOLWINDOW.0),
+                w!("STATIC"),
+                w!(""),
+                WINDOW_STYLE(WS_POPUP.0 | WS_VISIBLE.0 | SS_WHITERECT),
+                0,
+                0,
+                width / 2,
+                height / 2,
+                None,
+                None,
+                None,
+                None,
+            )
+        }
+        .expect("create the probe window");
+        Probe(hwnd)
+    }
+
+    /// Lets the window paint: its messages are only handled while this thread pumps them.
+    pub fn pump(duration: Duration) {
+        let end = Instant::now() + duration;
+        while Instant::now() < end {
+            let mut message = MSG::default();
+            // SAFETY: `message` is a valid MSG; the messages belong to this thread.
+            unsafe {
+                while PeekMessageW(&mut message, None, 0, 0, PM_REMOVE).as_bool() {
+                    let _ = TranslateMessage(&message);
+                    DispatchMessageW(&message);
+                }
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+}
+
+#[test]
+fn a_window_excluded_from_capture_is_missing_from_screenshots() {
+    let Some((_guard, desktop)) = start() else { return };
+    let window = probe::open_top_left_quarter();
+    probe::pump(Duration::from_millis(600));
+
+    // The middle of the window is the middle of the screenshot's top-left quarter.
+    let sample = |name: &str| -> [u8; 3] {
+        let shot = desktop.screenshot().expect("screenshot");
+        save(name, &shot.png);
+        let image = image::load_from_memory(&shot.png).expect("decode").to_rgb8();
+        image.get_pixel(shot.width / 4, shot.height / 4).0
+    };
+    let white = |pixel: [u8; 3]| pixel.iter().all(|channel| *channel >= 250);
+
+    let visible = sample("probe-visible.png");
+    kairos_desktop::exclude_window_from_capture(window.raw(), true).expect("exclude the window");
+    assert_eq!(kairos_desktop::window_excluded_from_capture(window.raw()), Some(true));
+    probe::pump(Duration::from_millis(600));
+    let excluded = sample("probe-excluded.png");
+
+    if white(visible) {
+        assert!(
+            !white(excluded),
+            "the excluded window still shows in the screenshot: {excluded:?}"
+        );
+    } else {
+        // The runner's desktop did not show the probe at all, so the pixels prove nothing.
+        eprintln!(
+            "inconclusive: the probe window was not captured ({visible:?}); affinity flag checked only"
+        );
+    }
+
+    kairos_desktop::exclude_window_from_capture(window.raw(), false).expect("include it again");
+    assert_eq!(kairos_desktop::window_excluded_from_capture(window.raw()), Some(false));
+}

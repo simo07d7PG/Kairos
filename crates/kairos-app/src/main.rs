@@ -3,24 +3,38 @@
 //!
 //! The window loads the server over `http://127.0.0.1` with the access token
 //! in the link, as a browser would. The page is an external origin, and no
-//! capability grants it Tauri APIs, so it can only use the HTTP API.
+//! capability grants it Tauri APIs, so it can only use the HTTP API. What the
+//! page needs from the app (quit, closing the quick-entry window) goes through
+//! token-protected endpoints that call into [`shell::Shell`].
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod shell;
+#[cfg(windows)]
+mod toast_identity;
+mod tray;
+
 use std::{
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, OnceLock},
     time::Duration,
 };
 
 use anyhow::Context;
 use kairos_core::{config, logging};
 use kairos_server::{Listen, Server};
-use tauri::{Manager, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
+use shell::{Bridge, MAIN, Shell};
+use tauri::{Manager, RunEvent, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
+use tauri_plugin_global_shortcut::ShortcutState;
+use tauri_plugin_notification::NotificationExt;
 
-const WINDOW: &str = "main";
 /// Fixed so the page keeps its origin, and with it the saved UI state, between launches.
 /// `kairos serve` uses 7878.
 const APP_PORT: u16 = 47_831;
+/// Start without showing the window (used for the autostart entry).
+const HIDDEN_ARG: &str = "--hidden";
+/// Set to show the screen-control banner without Claude using the screen
+/// (the CI launch check uses it).
+const SELFTEST_INDICATOR_ENV: &str = "KAIROS_SELFTEST_INDICATOR";
 
 type SharedServer = Arc<Mutex<Option<Server>>>;
 
@@ -59,6 +73,10 @@ fn boot() -> Result<Boot, String> {
     Ok(Boot { config_file: loaded.file_path(), config: loaded.config, log })
 }
 
+fn hidden_requested(args: &[String]) -> bool {
+    args.iter().any(|arg| arg == HIDDEN_ARG)
+}
+
 fn run_app(runtime: Option<tokio::runtime::Runtime>, boot: Result<Boot, String>) {
     let server: SharedServer = Arc::default();
     let (config, config_file, log, failure) = match boot {
@@ -68,22 +86,83 @@ fn run_app(runtime: Option<tokio::runtime::Runtime>, boot: Result<Boot, String>)
 
     let setup_server = server.clone();
     let handle = runtime.as_ref().map(|runtime| runtime.handle().clone());
+    let shell_cell: Arc<OnceLock<Arc<Shell>>> = Arc::default();
+    let setup_cell = shell_cell.clone();
+    let shortcut_cell = shell_cell.clone();
+    let single_cell = shell_cell.clone();
+    let hidden = hidden_requested(&std::env::args().collect::<Vec<_>>());
     let app = tauri::Builder::default()
-        // A second instance would restart the shared data directory's tasks.
-        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-            if let Some(window) = app.get_webview_window(WINDOW) {
-                let _ = window.unminimize();
-                let _ = window.set_focus();
+        // A second instance would restart the shared data directory's tasks; it brings
+        // the existing window forward instead, even when that window was hidden.
+        .plugin(tauri_plugin_single_instance::init(move |app, args, _cwd| {
+            if hidden_requested(&args) {
+                return; // Another autostart entry; nothing to show.
+            }
+            match single_cell.get() {
+                Some(shell) => shell.show_main(),
+                None => {
+                    if let Some(window) = app.get_webview_window(MAIN) {
+                        let _ = window.show();
+                        let _ = window.unminimize();
+                        let _ = window.set_focus();
+                    }
+                }
             }
         }))
+        .plugin(tauri_plugin_notification::init())
+        .plugin(
+            tauri_plugin_autostart::Builder::new()
+                .args([HIDDEN_ARG])
+                .app_name("Kairos")
+                .build(),
+        )
+        .plugin(
+            tauri_plugin_global_shortcut::Builder::new()
+                .with_handler(move |_app, _shortcut, event| {
+                    if event.state() == ShortcutState::Pressed
+                        && let Some(shell) = shortcut_cell.get()
+                    {
+                        let shell = shell.clone();
+                        tauri::async_runtime::spawn_blocking(move || shell.open_quick());
+                    }
+                })
+                .build(),
+        )
         .setup(move |app| {
-            let window = open_window(app, failure.as_deref())?;
+            let data_dir = config.as_ref().map(|config| config.data_dirs().root);
+            let shell = Arc::new(Shell::new(app.handle().clone(), data_dir));
+            let _ = setup_cell.set(shell.clone());
+
+            #[cfg(windows)]
+            toast_identity::register(&app.config().identifier, "Kairos");
+            // Clicking a toast opens its conversation (while the toast is on screen).
+            let clicks = shell.clone();
+            if let Err(error) = app.notification().on_action(move |performed| {
+                if performed.action_id() == "tap" {
+                    clicks.toast_clicked(performed.notification().map(|n| n.id()));
+                }
+            }) {
+                tracing::warn!(%error, "cannot listen for notification clicks");
+            }
+
+            shell.start_tray();
+            // Without a tray icon a hidden window could not be brought back.
+            let show_window = !hidden || !shell.tray_available() || failure.is_some();
+            let window = open_window(app, failure.as_deref(), show_window)?;
+            if let Some(config) = &config {
+                shell.apply_config(config);
+            }
             if let (Some(config), Some(handle)) = (config, handle) {
+                let bridge: Arc<dyn kairos_server::AppBridge> = Arc::new(Bridge(shell.clone()));
                 handle.spawn(async move {
                     let listen = Listen::PreferredLocalPort(APP_PORT);
-                    match kairos_server::start_with(&config, config_file, listen).await {
+                    match kairos_server::start_with(&config, config_file, listen, Some(bridge)).await {
                         Ok(started) => {
                             let url = started.url().to_owned();
+                            shell.attach(started.state().clone(), &url, started.activity().clone());
+                            if std::env::var_os(SELFTEST_INDICATOR_ENV).is_some() {
+                                shell.selftest_indicator();
+                            }
                             *setup_server.lock().unwrap_or_else(|e| e.into_inner()) = Some(started);
                             if let Err(error) = navigate(&window, &url) {
                                 tracing::error!(%error, "cannot open the UI");
@@ -107,8 +186,22 @@ fn run_app(runtime: Option<tokio::runtime::Runtime>, boot: Result<Boot, String>)
         }
     };
 
-    // Returns once the last window is closed.
-    app.run_return(|_, _| {});
+    // Returns when the app exits: the tray's quit, the quit endpoint, or the
+    // main window closed with "close to tray" off.
+    app.run_return(move |_app, event| match event {
+        RunEvent::WindowEvent { label, event, .. } => {
+            if let Some(shell) = shell_cell.get() {
+                shell.on_window_event(&label, &event);
+            }
+        }
+        // Hidden windows keep the app alive; only an explicit quit ends it.
+        RunEvent::ExitRequested { api, code: None, .. }
+            if shell_cell.get().is_some_and(|shell| !shell.is_quitting()) =>
+        {
+            api.prevent_exit();
+        }
+        _ => {}
+    });
 
     if let Some(started) = server.lock().unwrap_or_else(|e| e.into_inner()).take()
         && let Some(runtime) = &runtime
@@ -124,12 +217,17 @@ fn run_app(runtime: Option<tokio::runtime::Runtime>, boot: Result<Boot, String>)
 }
 
 /// Opens the window on a local loading page (or the error page).
-fn open_window(app: &tauri::App, failure: Option<&str>) -> tauri::Result<WebviewWindow> {
+fn open_window(
+    app: &tauri::App,
+    failure: Option<&str>,
+    visible: bool,
+) -> tauri::Result<WebviewWindow> {
     let page = if failure.is_some() { "error.html" } else { "index.html" };
-    let mut builder = WebviewWindowBuilder::new(app, WINDOW, WebviewUrl::App(page.into()))
+    let mut builder = WebviewWindowBuilder::new(app, MAIN, WebviewUrl::App(page.into()))
         .title("Kairos")
         .inner_size(1200.0, 800.0)
         .min_inner_size(640.0, 480.0)
+        .visible(visible)
         // Without this WebView2 hands file drops to the app, and the page never sees them.
         .disable_drag_drop_handler();
     if let Some(message) = failure {
@@ -153,4 +251,17 @@ fn show_error(window: &WebviewWindow, message: &str) {
 fn navigate(window: &WebviewWindow, url: &str) -> anyhow::Result<()> {
     window.navigate(Url::parse(url).context("bad server URL")?)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_hidden_flag_is_found_among_the_arguments() {
+        let args = |list: &[&str]| list.iter().map(|a| (*a).to_owned()).collect::<Vec<_>>();
+        assert!(hidden_requested(&args(&["Kairos.exe", "--hidden"])));
+        assert!(!hidden_requested(&args(&["Kairos.exe"])));
+        assert!(!hidden_requested(&args(&["Kairos.exe", "--hidden-not"])));
+    }
 }

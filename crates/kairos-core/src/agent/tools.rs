@@ -2,8 +2,11 @@
 
 use std::{
     path::{Path, PathBuf},
-    sync::Arc,
-    time::Duration,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::{Duration, Instant},
 };
 
 use base64::Engine;
@@ -13,7 +16,9 @@ use kairos_tools::{editor, mcp, memory, shell, skills};
 use serde_json::{Value, json};
 use tokio::sync::OwnedMutexGuard;
 
-use super::{AgentEvent, ApprovalRequest, Decision, Host, RuleScope, Settings, plan, screens};
+use super::{
+    AgentEvent, ApprovalRequest, Decision, Host, RuleScope, Settings, notice, plan, screens,
+};
 use crate::{
     config::{DesktopApproval, McpApproval, MemoryApproval, ShellApproval},
     policy,
@@ -24,6 +29,7 @@ use crate::{
 pub(super) const SHELL_TOOL: &str = "shell";
 pub(super) const ASK_TOOL: &str = "ask_user";
 pub(super) const PLAN_TOOL: &str = "update_plan";
+pub(super) const NOTIFY_TOOL: &str = "notify";
 pub(super) const UI_TOOL: &str = "ui_elements";
 pub(super) const COMPUTER_TOOLSET: &str = "computer";
 
@@ -146,6 +152,26 @@ pub(super) fn definitions(settings: &Settings, toolbox: &Toolbox, offered: Offer
                 "required": ["steps"],
             },
         }),
+        json!({
+            "name": NOTIFY_TOOL,
+            "description": format!(
+                "Send the user a short note that appears as a notification, and keep working. Use it for a \
+                 milestone in long work or something the user would want to know now (for example a finished \
+                 stage, or a problem you worked around). Do not use it for what belongs in your final report, \
+                 and never to ask something: use ask_user when you need an answer. A task may send at most {} \
+                 notes, at least {} seconds apart. It changes nothing and needs no approval.",
+                notice::MAX_PER_RUN,
+                notice::MIN_GAP.as_secs()
+            ),
+            "input_schema": {
+                "type": "object",
+                "properties": {
+                    "title": {"type": "string", "description": format!("What happened, in a few words (up to {} characters).", notice::MAX_TITLE_CHARS)},
+                    "body": {"type": "string", "description": format!("Optional detail, one or two sentences (up to {} characters).", notice::MAX_BODY_CHARS)},
+                },
+                "required": ["title"],
+            },
+        }),
     ];
     if offered.desktop {
         tools.push(json!({
@@ -226,6 +252,8 @@ pub(super) struct TaskState {
     next_screen: u32,
     /// Kinds of action the user allowed for the rest of the conversation.
     session_rules: Vec<RuleSpec>,
+    /// Keeps the `notify` tool within its limits.
+    notes: notice::Limiter,
 }
 
 impl TaskState {
@@ -271,6 +299,8 @@ pub(super) struct Context<'a, H> {
     pub screens_dir: PathBuf,
     /// Emergency stop presses counted before the task started.
     pub stop_baseline: u64,
+    /// Set while this task holds the screen, so the end of its use is reported once.
+    pub screen_in_use: &'a AtomicBool,
     /// Stored "always allow" rules.
     pub rules: RuleStore,
     /// Places no rule may cover: the data and config folders.
@@ -329,6 +359,7 @@ pub(super) fn describe(tool: &ToolUse<'_>) -> (String, String) {
             editor::Command::parse(tool.input).map(|c| c.summary()).unwrap_or_default()
         }
         ASK_TOOL => field("question"),
+        NOTIFY_TOOL => field("title"),
         PLAN_TOOL => plan::parse(tool.input).map(|steps| plan::summary(&steps)).unwrap_or_default(),
         UI_TOOL => "list controls of the window in front".to_owned(),
         memory::TOOL_NAME => {
@@ -368,6 +399,7 @@ pub(super) async fn execute<H: Host>(
             editor::TOOL_NAME => run_editor(ctx, state, tool.input).await.into(),
             ASK_TOOL => ask_user(ctx, tool.input).await.into(),
             PLAN_TOOL => update_plan(ctx, tool.input).into(),
+            NOTIFY_TOOL => notify_user(ctx, state, tool.input).into(),
             memory::TOOL_NAME => run_memory(ctx, state, tool.input).await,
             skills::TOOL_NAME => run_skill(ctx, state, tool.input).await.into(),
             UI_TOOL => run_ui_elements(ctx, state, tool.input).await,
@@ -535,6 +567,17 @@ async fn ask_user<H: Host>(ctx: &Context<'_, H>, input: &Value) -> Result<String
         Some(answer) if !answer.trim().is_empty() => Ok(answer),
         _ => Err("The user is not available to answer. Continue with your best judgment and state the assumption in your final report.".to_owned()),
     }
+}
+
+fn notify_user<H: Host>(
+    ctx: &Context<'_, H>,
+    state: &mut TaskState,
+    input: &Value,
+) -> Result<String, String> {
+    let note = notice::parse(input)?;
+    state.notes.admit(Instant::now())?;
+    ctx.host.event(AgentEvent::Notice { title: &note.title, body: &note.body });
+    Ok("The user was notified.".to_owned())
 }
 
 fn update_plan<H: Host>(ctx: &Context<'_, H>, input: &Value) -> Result<String, String> {
@@ -768,6 +811,9 @@ async fn claim_screen<H: Host>(
             }
         };
         state.desktop_guard = Some(guard);
+    }
+    if !ctx.screen_in_use.swap(true, Ordering::AcqRel) {
+        ctx.host.screen_use(true);
     }
     Ok(())
 }

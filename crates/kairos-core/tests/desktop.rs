@@ -113,9 +113,15 @@ struct TestHost {
     deny: bool,
     approvals: Mutex<Vec<ApprovalRequest>>,
     events: Mutex<Vec<String>>,
+    /// Every report of screen use starting (`true`) or stopping (`false`).
+    screen: Mutex<Vec<bool>>,
 }
 
 impl TestHost {
+    fn screen_reports(&self) -> Vec<bool> {
+        self.screen.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
     fn approvals(&self) -> Vec<ApprovalRequest> {
         self.approvals.lock().unwrap_or_else(PoisonError::into_inner).clone()
     }
@@ -137,6 +143,10 @@ impl Host for TestHost {
 
     async fn ask(&self, _question: &str) -> Option<String> {
         None
+    }
+
+    fn screen_use(&self, active: bool) {
+        self.screen.lock().unwrap_or_else(PoisonError::into_inner).push(active);
     }
 }
 
@@ -974,4 +984,100 @@ async fn a_resumed_task_keeps_numbering_after_its_saved_screens() {
     let task = Task { id: Some(&id), resume: Some(resume), ..Task::new("do it", &fixture.workdir) };
     let report = run_task(&fixture, &server, &host, task).await;
     assert_eq!(saved_screens(&report.task_dir), ["0001.png", "0002.png"]);
+}
+
+#[tokio::test]
+async fn screen_use_is_reported_once_at_the_start_and_once_at_the_end() {
+    let fixture = fixture();
+    let server = MockServer::start(vec![
+        MockReply::Stream(message_stream(
+            vec![
+                computer("c1", "screenshot", json!({})),
+                computer("c2", "left_click", json!({"coordinate": [5, 5]})),
+            ],
+            "tool_use",
+        )),
+        MockReply::Stream(message_stream(
+            vec![computer("c3", "screenshot", json!({}))],
+            "tool_use",
+        )),
+        done(),
+    ])
+    .await;
+    let host = TestHost::default();
+    let report = run(&fixture, &server, &host).await;
+    assert!(matches!(report.outcome, Outcome::Completed { .. }));
+    assert_eq!(host.screen_reports(), [true, false]);
+}
+
+#[tokio::test]
+async fn a_task_that_never_touches_the_screen_reports_nothing() {
+    let fixture = fixture();
+    let server = MockServer::start(vec![done()]).await;
+    let host = TestHost::default();
+    run(&fixture, &server, &host).await;
+    assert!(host.screen_reports().is_empty());
+}
+
+#[tokio::test]
+async fn screen_use_ends_when_the_task_is_stopped_by_the_emergency_shortcut() {
+    let fixture = fixture_with(FakeDesktop { stop_on_first_action: true, ..Default::default() });
+    let server = MockServer::start(vec![
+        MockReply::Stream(message_stream(
+            vec![computer("c1", "left_click", json!({"coordinate": [5, 5]}))],
+            "tool_use",
+        )),
+        done(),
+    ])
+    .await;
+    let host = TestHost::default();
+    let report = run(&fixture, &server, &host).await;
+    assert!(matches!(report.outcome, Outcome::Stopped { .. }));
+    assert_eq!(host.screen_reports(), [true, false]);
+}
+
+#[tokio::test]
+async fn screen_use_ends_when_the_run_is_dropped_while_it_holds_the_screen() {
+    let fixture = fixture();
+    // The second turn waits for a long time, so the run is still going when it is dropped.
+    let server = MockServer::start(vec![
+        MockReply::Stream(message_stream(
+            vec![computer("c1", "screenshot", json!({}))],
+            "tool_use",
+        )),
+        MockReply::Stream(message_stream(
+            vec![computer("c2", "wait", json!({"duration": 120}))],
+            "tool_use",
+        )),
+        done(),
+    ])
+    .await;
+    let host = TestHost::default();
+    let toolbox = Toolbox {
+        desktop: Some(fixture.desktop.clone() as Arc<dyn Desktop>),
+        desktop_lock: Arc::default(),
+        mcp: None,
+        web: false,
+        memory: None,
+        skills: None,
+    };
+    let options = ClientOptions {
+        base_url: server.base_url.clone(),
+        max_retries: 0,
+        initial_backoff: Duration::ZERO,
+    };
+    let client = Client::new("test-key", options).expect("client");
+    let task = Task::new("do it", &fixture.workdir);
+    // Dropping the future is what stopping a task does (its handle is aborted).
+    let run = agent::run(&client, &fixture.settings, &toolbox, &host, &fixture.dirs, task);
+    let first_screenshot = async {
+        while host.screen_reports().is_empty() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    tokio::select! {
+        _ = run => panic!("the run should still be going"),
+        () = first_screenshot => {}
+    }
+    assert_eq!(host.screen_reports(), [true, false]);
 }

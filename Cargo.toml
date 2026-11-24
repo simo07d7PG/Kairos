@@ -37,13 +37,17 @@ serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 tempfile = "3"
 thiserror = "2"
-tauri = { version = "2.12", default-features = false, features = ["wry", "compression", "common-controls-v6"] }
+tauri = { version = "2.12", default-features = false, features = ["wry", "compression", "common-controls-v6", "tray-icon", "image-png"] }
 tauri-build = { version = "2.7", features = [] }
+tauri-plugin-autostart = "2"
+tauri-plugin-global-shortcut = "2"
+tauri-plugin-notification = "2"
 tauri-plugin-single-instance = "2.5"
 tokio-stream = { version = "0.1", features = ["sync"] }
 tokio = { version = "1", features = ["io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
 toml = "1"
 toml_edit = "0.25"
+windows-registry = "0.6"
 ts-rs = "12"
 tower = { version = "0.5", features = ["util"] }
 tracing = "0.1"

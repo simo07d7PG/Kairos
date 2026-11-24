@@ -60,7 +60,7 @@ remember: Remember | null, } | { "type": "auto_approved", action: string, rule: 
 /**
  * Sent while the task was running and delivered at a safe point.
  */
-steered: boolean, } | { "type": "queue", messages: Array<QueuedMessage>, } | { "type": "summary", task: TaskSummary, } | { "type": "rewound", events: Array<TaskEvent>, } | { "type": "files_changed", files: Array<ChangedFile>, } | { "type": "screenshot", file: string, } | { "type": "screens_dropped", count: number, } | { "type": "plan", steps: Array<PlanStep>, } | { "type": "finished", status: Status, message: string, answer: string | null, transcript: string | null, };
+steered: boolean, } | { "type": "queue", messages: Array<QueuedMessage>, } | { "type": "summary", task: TaskSummary, } | { "type": "rewound", events: Array<TaskEvent>, } | { "type": "files_changed", files: Array<ChangedFile>, } | { "type": "screenshot", file: string, } | { "type": "screens_dropped", count: number, } | { "type": "plan", steps: Array<PlanStep>, } | { "type": "notice", title: string, body: string, } | { "type": "finished", status: Status, message: string, answer: string | null, transcript: string | null, };
 
 export type TaskSnapshot = { task: TaskSummary, events: Array<TaskEvent>, 
 /**
@@ -73,6 +73,74 @@ plan: Array<PlanStep>,
 queued: Array<QueuedMessage>, };
 
 export type McpInfo = { name: string, tools: number | null, error: string | null, };
+
+export type AppInfo = { 
+/**
+ * `desktop` (the app's window) or `browser` (`kairos serve`).
+ */
+host: string, 
+/**
+ * A tray icon with a menu exists.
+ */
+tray: boolean, 
+/**
+ * The app can register itself to start with the computer.
+ */
+autostart: boolean, 
+/**
+ * Registered right now (read back from the system).
+ */
+autostart_active: boolean, autostart_error?: string | null, 
+/**
+ * The app can open the quick-entry window from a global shortcut.
+ */
+quick_entry: boolean, 
+/**
+ * The shortcut is registered right now.
+ */
+shortcut_active: boolean, 
+/**
+ * Why the shortcut could not be registered (taken by another program, unsupported).
+ */
+shortcut_error?: string | null, 
+/**
+ * The app shows notifications itself (toasts).
+ */
+native_notifications: boolean, 
+/**
+ * What clicking a notification does: `conversation`, `window` or `none`.
+ */
+notification_click: string, 
+/**
+ * A banner shows while Claude controls the screen.
+ */
+screen_indicator: boolean, 
+/**
+ * The page may ask the app to quit.
+ */
+quit: boolean, };
+
+export type Notable = { task_id: string, 
+/**
+ * The conversation's title.
+ */
+title: string, 
+/**
+ * `approval`, `question`, `finished`, `failed` or `notice`.
+ */
+kind: string, 
+/**
+ * What to say; already short, plain text.
+ */
+text: string, 
+/**
+ * The settings and the user's presence say this should be announced.
+ */
+show: boolean, };
+
+export type PresenceBody = { task?: string | null, focused: boolean, };
+
+export type HoldBody = { hold: boolean, };
 
 export type Info = { version: string, model: string, effort: string, default_workdir: string, data_dir: string, api_key: boolean, 
 /**
@@ -102,7 +170,11 @@ models: Array<string>,
 /**
  * Largest memory file, in bytes.
  */
-memory_max_bytes: number, skill_max_bytes: number, skill_max_description: number, mcp: Array<McpInfo>, };
+memory_max_bytes: number, skill_max_bytes: number, skill_max_description: number, mcp: Array<McpInfo>, 
+/**
+ * What the desktop app around the server can do (all off in a browser).
+ */
+app: AppInfo, };
 
 export type Skill = { name: string, description: string, 
 /**
@@ -236,11 +308,11 @@ export type ConfigField = {
  */
 key: string, 
 /**
- * `model`, `budget`, `tools`, `policy` or `advanced`.
+ * `model`, `budget`, `tools`, `policy`, `advanced`, `app` or `notifications`.
  */
 group: string, 
 /**
- * `text`, `model`, `choice`, `int`, `float`, `bool`, `multi`, `list` or `path`.
+ * `text`, `model`, `choice`, `int`, `float`, `bool`, `multi`, `list`, `path`, `shortcut` or `hours`.
  */
 kind: string, 
 /**

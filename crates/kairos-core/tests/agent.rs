@@ -230,7 +230,8 @@ async fn completes_a_task_with_the_editor_and_shell() {
             json!("shell"),
             json!("str_replace_based_edit_tool"),
             json!("ask_user"),
-            json!("update_plan")
+            json!("update_plan"),
+            json!("notify")
         ]
     );
     assert!(first.get("temperature").is_none());
@@ -1390,4 +1391,53 @@ async fn project_instructions_join_the_system_prompt() {
     assert!(system.contains("# Project instructions"));
     assert!(system.contains("Always answer in formal Korean."));
     assert!(system.find("# Project instructions") < system.find("# Reporting"));
+}
+
+#[tokio::test]
+async fn the_notify_tool_reaches_the_host_cleaned_and_limited() {
+    let fixture = fixture();
+    let note = |id: &str, input: Value| tool_use(id, "notify", input);
+    let long = "x".repeat(1000);
+    let server = MockServer::start(vec![
+        MockReply::Stream(message_stream(
+            vec![
+                note("n1", json!({"title": "Half\nway\tthere", "body": "Built 3 of 6\u{7} files"})),
+                // Sent right after the first one, so it is refused.
+                note("n2", json!({"title": "Again"})),
+                note("n3", json!({})),
+            ],
+            "tool_use",
+        )),
+        MockReply::Stream(message_stream(
+            vec![note("n4", json!({"title": long.clone(), "body": long}))],
+            "tool_use",
+        )),
+        MockReply::Stream(message_stream(vec![text("All done.")], "end_turn")),
+    ])
+    .await;
+    let host = TestHost::allowing();
+
+    let report = run(&fixture, &server, &host, "Build everything").await;
+    assert_eq!(report.outcome, Outcome::Completed { answer: "All done.".to_owned() });
+    assert!(host.approvals().is_empty(), "a note needs no approval");
+
+    let requests = server.requests();
+    assert!(
+        requests[0].body["tools"].as_array().expect("tools").iter().any(|t| t["name"] == "notify")
+    );
+    let results = requests[1].body["messages"][2]["content"].as_array().expect("results").clone();
+    assert_eq!(results[0]["content"], "The user was notified.");
+    assert!(results[0].get("is_error").is_none_or(|v| v == false));
+    assert_eq!(results[1]["is_error"], true);
+    assert!(results[1]["content"].as_str().expect("text").contains("apart"));
+    assert_eq!(results[2]["is_error"], true);
+    assert!(results[2]["content"].as_str().expect("text").contains("`title`"));
+
+    let notices: Vec<String> =
+        host.events().into_iter().filter(|e| e.starts_with("Notice")).collect();
+    assert_eq!(notices.len(), 1, "{notices:?}");
+    assert!(notices[0].contains("Half way there") && notices[0].contains("Built 3 of 6 files"));
+    // The next note came in the following turn, but still inside the minimum gap.
+    let later = requests[2].body["messages"][4]["content"].as_array().expect("results").clone();
+    assert_eq!(later[0]["is_error"], true);
 }

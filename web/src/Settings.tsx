@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { KeyForm } from "./KeyForm";
 import { Icon, type IconName } from "./icons";
+import { SettingsApp } from "./SettingsApp";
 import { SettingsGeneral } from "./SettingsGeneral";
 import { SettingsMemory } from "./SettingsMemory";
 import { SettingsRules } from "./SettingsRules";
@@ -17,10 +18,11 @@ interface Props {
   onOpenTask: (id: string) => void;
 }
 
-type Section = "general" | "key" | "memory" | "skills" | "rules" | "usage" | "about";
+type Section = "general" | "app" | "key" | "memory" | "skills" | "rules" | "usage" | "about";
 
 const SECTIONS: { id: Section; label: string; icon: IconName }[] = [
   { id: "general", label: "일반", icon: "sliders" },
+  { id: "app", label: "앱", icon: "bell" },
   { id: "key", label: "API 키", icon: "key" },
   { id: "memory", label: "기억", icon: "bookmark" },
   { id: "skills", label: "배운 절차", icon: "book" },
@@ -78,6 +80,7 @@ export function Settings({ info, onChanged, onClose, onAuthError, onOpenTask }: 
             <Icon name="x" />
           </button>
           {section === "general" && <SettingsGeneral info={info} onChanged={onChanged} onAuthError={onAuthError} />}
+          {section === "app" && <SettingsApp info={info} onChanged={onChanged} onAuthError={onAuthError} />}
           {section === "key" && (
             <section>
               <h3>Claude API 키</h3>

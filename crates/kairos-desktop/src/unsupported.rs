@@ -2,7 +2,7 @@
 
 use std::sync::{Arc, OnceLock};
 
-use crate::{Desktop, Support};
+use crate::{Desktop, DesktopError, Support};
 
 struct PlatformDesktop;
 
@@ -22,3 +22,14 @@ pub(crate) fn shared() -> Arc<dyn Desktop> {
 }
 
 pub(crate) fn init_process() {}
+
+pub(crate) fn exclude_window_from_capture(
+    _hwnd: isize,
+    _exclude: bool,
+) -> Result<(), DesktopError> {
+    Err(DesktopError::Unsupported)
+}
+
+pub(crate) fn window_excluded_from_capture(_hwnd: isize) -> Option<bool> {
+    None
+}

@@ -4395,3 +4395,190 @@ mark.hit {
     max-width: 100%;
   }
 }
+
+/* ---- 앱 settings ---- */
+.shortcut-control {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.shortcut-field {
+  min-width: 220px;
+  padding: 7px 14px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--fg);
+  font: 600 14px var(--font-mono);
+  text-align: left;
+}
+
+.shortcut-field:hover:not(:disabled) {
+  border-color: var(--muted);
+}
+
+.shortcut-field.capturing {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+  font: 500 13px var(--font);
+  color: var(--muted);
+}
+
+.shortcut-field.has-candidate {
+  color: var(--fg);
+  font: 600 14px var(--font-mono);
+}
+
+.quiet-hours {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 6px;
+}
+
+.quiet-hours input[type="time"] {
+  width: 140px;
+  flex: none;
+  padding: 6px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--fg);
+  font: inherit;
+}
+
+.quiet-asks {
+  margin-top: 8px;
+}
+
+/* A note Claude sent with the notify tool. */
+.claude-note {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+  margin: 4px 0;
+  padding: 10px 14px;
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--accent);
+  border-radius: 10px;
+  background: var(--surface);
+  font-size: 14px;
+}
+
+.claude-note .icon {
+  flex: none;
+  margin-top: 3px;
+  color: var(--accent);
+}
+
+.claude-note p {
+  margin: 2px 0 0;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+/* The quick-entry window (`#quick`): just the composer, filling a small frameless window. */
+html.quick-window,
+html.quick-window body {
+  overflow: hidden;
+  background: var(--bg);
+}
+
+.quick {
+  display: flex;
+  height: 100%;
+  padding: 10px;
+}
+
+.quick-gate {
+  align-items: center;
+  justify-content: center;
+  color: var(--muted);
+}
+
+.quick-card {
+  position: relative;
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  padding: 12px 12px 8px 16px;
+  border: 1px solid var(--line);
+  border-radius: 18px;
+  background: var(--surface);
+  box-shadow: var(--shadow-card);
+}
+
+.quick-card:focus-within {
+  border-color: var(--accent);
+}
+
+.quick-card textarea {
+  flex: 1;
+  width: 100%;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+  resize: none;
+  outline: none;
+  font-size: 16px;
+  line-height: 1.5;
+}
+
+.quick-card textarea::placeholder {
+  color: var(--muted);
+  opacity: 0.85;
+}
+
+.quick-card .staged {
+  max-height: 52px;
+  overflow: auto;
+}
+
+.quick-card .banner {
+  margin: 0;
+  padding: 4px 10px;
+  font-size: 12px;
+}
+
+.quick-bar {
+  flex-wrap: nowrap;
+}
+
+.quick-bar .menu {
+  max-height: 140px;
+  overflow: auto;
+}
+
+.quick-project select {
+  max-width: 130px;
+  height: 30px;
+  padding: 0 8px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--fg);
+  font-size: 13px;
+}
+
+.quick-keys {
+  color: var(--muted);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.quick-keys kbd {
+  font-size: 11px;
+}
+
+@media (max-width: 520px) {
+  .quick-keys {
+    display: none;
+  }
+}

@@ -17,7 +17,7 @@ pub fn run(
         .build()
         .context("cannot start async runtime")?;
     runtime.block_on(async {
-        let server = kairos_server::start_with(&config, config_file, Listen::Address(config.server.bind)).await?;
+        let server = kairos_server::start_with(&config, config_file, Listen::Address(config.server.bind), None).await?;
         let toolbox = server.state().tasks().toolbox();
         if let Some(hub) = &toolbox.mcp {
             for server in hub.status() {

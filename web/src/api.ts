@@ -13,7 +13,9 @@ import type {
   Info,
   MemoryList,
   MessageBody,
+  Notable,
   OpenBody,
+  PresenceBody,
   Project,
   ProjectBody,
   Remember,
@@ -198,6 +200,16 @@ export const api = {
   usage: (days: number) => request<Usage>("GET", `/api/usage?days=${days}`),
   rules: () => request<StoredRule[]>("GET", "/api/rules"),
   deleteRule: (id: string) => request<void>("DELETE", `/api/rules/${encodeURIComponent(id)}`),
+  /** Asks the desktop app to exit; a browser tab gets a "not supported" error. */
+  quitApp: () => request<void>("POST", "/api/app/quit"),
+  /** Hides the quick-entry window (desktop app only). */
+  quickClose: () => request<void>("POST", "/api/app/quick/close"),
+  /** Keeps the quick-entry window open while it is not focused (during a file dialog). */
+  quickHold: (hold: boolean) => request<void>("POST", "/api/app/quick/hold", { hold }),
+  /** Shows a test notification the way the app does (desktop app only). */
+  testNotification: () => request<void>("POST", "/api/app/test-notification"),
+  /** What the page shows, so the server does not announce what the user is looking at. */
+  presence: (body: PresenceBody) => request<void>("PUT", "/api/presence", body),
   answer: (id: string, requestId: number, answer: string) =>
     request<void>("POST", `/api/tasks/${encodeURIComponent(id)}/answers/${requestId}`, { answer }),
 };
@@ -302,44 +314,53 @@ export interface StreamHandlers {
 }
 
 /**
- * Follows a task's server-sent events until `signal` aborts. Reconnects
- * after network errors or a `resync`; each connection starts with a full
- * snapshot, so nothing is lost or shown twice.
+ * Reads a server-sent event stream until it ends, `onBlock` returns true
+ * (reconnect), or `signal` aborts. Throws on a failed connection.
  */
-export async function followTask(id: string, handlers: StreamHandlers, signal: AbortSignal): Promise<void> {
+async function readEvents(
+  path: string,
+  onBlock: (name: string, data: string) => boolean | void,
+  signal: AbortSignal,
+  opened: () => void,
+): Promise<void> {
+  const response = await fetch(path, {
+    headers: { Authorization: `Bearer ${token ?? ""}`, Accept: "text/event-stream" },
+    signal,
+  });
+  if (response.status === 401) throw new AuthError("접근 토큰이 없거나 맞지 않습니다.");
+  if (!response.ok || !response.body) throw new Error(`stream failed (${response.status})`);
+  opened();
+  const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+  let buffer = "";
+  let stop = false;
+  while (!stop) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buffer += value;
+    let boundary: number;
+    while (!stop && (boundary = buffer.indexOf("\n\n")) >= 0) {
+      const block = buffer.slice(0, boundary);
+      buffer = buffer.slice(boundary + 2);
+      let name = "message";
+      const data: string[] = [];
+      for (const line of block.split("\n")) {
+        if (line.startsWith("event:")) name = line.slice(6).trim();
+        else if (line.startsWith("data:")) data.push(line.slice(5).replace(/^ /, ""));
+      }
+      stop = onBlock(name, data.join("\n")) === true;
+    }
+  }
+  await reader.cancel().catch(() => undefined);
+}
+
+/** Runs `connect` again after errors, with a growing pause, until `signal` aborts. */
+async function keepFollowing(connect: (opened: () => void) => Promise<void>, signal: AbortSignal): Promise<void> {
   let delay = 500;
   while (!signal.aborted) {
     try {
-      const response = await fetch(`/api/tasks/${encodeURIComponent(id)}/events`, {
-        headers: { Authorization: `Bearer ${token ?? ""}`, Accept: "text/event-stream" },
-        signal,
+      await connect(() => {
+        delay = 500; // Connected, so the next pause starts small again.
       });
-      if (response.status === 401) throw new AuthError("접근 토큰이 없거나 맞지 않습니다.");
-      if (!response.ok || !response.body) throw new Error(`stream failed (${response.status})`);
-      delay = 500;
-      const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
-      let buffer = "";
-      let resync = false;
-      while (!resync) {
-        const { value, done } = await reader.read();
-        if (done) break;
-        buffer += value;
-        let boundary: number;
-        while ((boundary = buffer.indexOf("\n\n")) >= 0) {
-          const block = buffer.slice(0, boundary);
-          buffer = buffer.slice(boundary + 2);
-          let name = "message";
-          const data: string[] = [];
-          for (const line of block.split("\n")) {
-            if (line.startsWith("event:")) name = line.slice(6).trim();
-            else if (line.startsWith("data:")) data.push(line.slice(5).replace(/^ /, ""));
-          }
-          if (name === "snapshot") handlers.onSnapshot(JSON.parse(data.join("\n")) as TaskSnapshot);
-          else if (name === "event") handlers.onEvent(JSON.parse(data.join("\n")) as TaskEvent);
-          else if (name === "resync") resync = true;
-        }
-      }
-      await reader.cancel().catch(() => undefined);
     } catch (error) {
       if (signal.aborted) return;
       if (error instanceof AuthError) throw error;
@@ -348,4 +369,42 @@ export async function followTask(id: string, handlers: StreamHandlers, signal: A
     await new Promise((resolve) => setTimeout(resolve, delay));
     delay = Math.min(delay * 2, 8000);
   }
+}
+
+/**
+ * Follows a task's server-sent events until `signal` aborts. Reconnects
+ * after network errors or a `resync`; each connection starts with a full
+ * snapshot, so nothing is lost or shown twice.
+ */
+export async function followTask(id: string, handlers: StreamHandlers, signal: AbortSignal): Promise<void> {
+  await keepFollowing(
+    (opened) =>
+      readEvents(
+        `/api/tasks/${encodeURIComponent(id)}/events`,
+        (name, data) => {
+          if (name === "snapshot") handlers.onSnapshot(JSON.parse(data) as TaskSnapshot);
+          else if (name === "event") handlers.onEvent(JSON.parse(data) as TaskEvent);
+          else if (name === "resync") return true;
+        },
+        signal,
+        opened,
+      ),
+    signal,
+  );
+}
+
+/** Follows the events worth telling the user about, from every task, until `signal` aborts. */
+export async function followNotable(onNotable: (event: Notable) => void, signal: AbortSignal): Promise<void> {
+  await keepFollowing(
+    (opened) =>
+      readEvents(
+        "/api/notable",
+        (name, data) => {
+          if (name === "notable") onNotable(JSON.parse(data) as Notable);
+        },
+        signal,
+        opened,
+      ),
+    signal,
+  );
 }

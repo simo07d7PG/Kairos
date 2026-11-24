@@ -29,6 +29,10 @@ enum Kind {
     List,
     /// A folder; empty means the built-in location.
     Path,
+    /// A global shortcut such as `Ctrl+Alt+Space`; empty turns it off.
+    Shortcut,
+    /// Quiet hours as `22:00-08:00`; empty means none.
+    Hours,
 }
 
 struct Field {
@@ -79,6 +83,16 @@ const FIELDS: &[Field] = &[
     field("server.bind", "advanced", Kind::Text, true),
     field("paths.default_workdir", "advanced", Kind::Path, true),
     field("paths.data_dir", "advanced", Kind::Path, true),
+    field("app.close_to_tray", "app", Kind::Bool, false),
+    field("app.autostart", "app", Kind::Bool, false),
+    field("app.quick_shortcut", "app", Kind::Shortcut, false),
+    field("notifications.enabled", "notifications", Kind::Bool, false),
+    field("notifications.approvals", "notifications", Kind::Bool, false),
+    field("notifications.finished", "notifications", Kind::Bool, false),
+    field("notifications.failed", "notifications", Kind::Bool, false),
+    field("notifications.notices", "notifications", Kind::Bool, false),
+    field("notifications.quiet_hours", "notifications", Kind::Hours, false),
+    field("notifications.quiet_allow_asks", "notifications", Kind::Bool, false),
 ];
 
 /// A setting as the UI shows it.
@@ -87,9 +101,9 @@ const FIELDS: &[Field] = &[
 pub struct ConfigField {
     /// `section.name`, as in the config file.
     pub key: String,
-    /// `model`, `budget`, `tools`, `policy` or `advanced`.
+    /// `model`, `budget`, `tools`, `policy`, `advanced`, `app` or `notifications`.
     pub group: String,
-    /// `text`, `model`, `choice`, `int`, `float`, `bool`, `multi`, `list` or `path`.
+    /// `text`, `model`, `choice`, `int`, `float`, `bool`, `multi`, `list`, `path`, `shortcut` or `hours`.
     pub kind: String,
     /// The allowed values of a `choice` or `multi`.
     pub options: Vec<String>,
@@ -181,6 +195,8 @@ pub fn view(state: &ConfigState) -> ConfigView {
                 Kind::Multi(list) => ("multi", strings(list), None, None),
                 Kind::List => ("list", Vec::new(), None, None),
                 Kind::Path => ("path", Vec::new(), None, None),
+                Kind::Shortcut => ("shortcut", Vec::new(), None, None),
+                Kind::Hours => ("hours", Vec::new(), None, None),
             };
             ConfigField {
                 key: def.key.to_owned(),
@@ -298,8 +314,34 @@ fn check(def: &Field, value: &Value) -> Result<Option<Value>, String> {
             }
             Ok(Some(json!(text)))
         }
+        Kind::Shortcut => {
+            let Some(text) = value.as_str() else { return bad("글자로 입력하세요.") };
+            // Empty is kept as empty: it turns the shortcut off, which is not the default.
+            match kairos_core::notify::parse_shortcut(text) {
+                Ok(canonical) => Ok(Some(json!(canonical))),
+                Err(_) => bad(SHORTCUT_HELP),
+            }
+        }
+        Kind::Hours => {
+            let Some(text) = value.as_str() else { return bad("글자로 입력하세요.") };
+            let text = text.trim();
+            if text.is_empty() {
+                return Ok(None);
+            }
+            match kairos_core::notify::QuietHours::parse(text) {
+                Ok(_) => {
+                    let normalized: Vec<&str> = text.split('-').map(str::trim).collect();
+                    Ok(Some(json!(normalized.join("-"))))
+                }
+                Err(_) => bad(HOURS_HELP),
+            }
+        }
     }
 }
+
+const SHORTCUT_HELP: &str = "단축키 형식이 올바르지 않습니다. Ctrl, Alt, Shift, Win 중 하나 이상과 키 하나를 조합하세요 (예: Ctrl+Alt+Space). Esc는 쓸 수 없습니다.";
+const HOURS_HELP: &str =
+    "시간은 시작-끝 형식으로 적으세요 (예: 22:00-08:00). 시작과 끝은 달라야 합니다.";
 
 /// Korean message for a problem `Config::issues` found.
 fn issue_message(key: &str, english: &str) -> String {
@@ -313,6 +355,8 @@ fn issue_message(key: &str, english: &str) -> String {
             "1 이상 3600 이하여야 합니다.".to_owned()
         }
         "tools.max_images" => "2 이상이어야 합니다.".to_owned(),
+        "app.quick_shortcut" => SHORTCUT_HELP.to_owned(),
+        "notifications.quiet_hours" => HOURS_HELP.to_owned(),
         "budget.per_task_usd" if english.contains("must not exceed") => {
             "업무당 한도는 하루 한도를 넘을 수 없습니다.".to_owned()
         }

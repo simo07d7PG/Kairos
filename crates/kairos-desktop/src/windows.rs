@@ -40,6 +40,14 @@ struct PlatformDesktop {
     last_input: Mutex<Option<Instant>>,
 }
 
+pub(crate) fn exclude_window_from_capture(hwnd: isize, exclude: bool) -> Result<(), DesktopError> {
+    win32::set_capture_excluded(hwnd, exclude).map_err(failed)
+}
+
+pub(crate) fn window_excluded_from_capture(hwnd: isize) -> Option<bool> {
+    win32::capture_excluded(hwnd)
+}
+
 pub(crate) fn init_process() {
     // Without this, Windows scales coordinates on high-DPI displays and
     // clicks land in the wrong place.
@@ -485,9 +493,32 @@ mod win32 {
             Input::KeyboardAndMouse::{
                 GetAsyncKeyState, GetLastInputInfo, LASTINPUTINFO, VIRTUAL_KEY,
             },
-            WindowsAndMessaging::{GetForegroundWindow, GetWindowTextW},
+            WindowsAndMessaging::{
+                GetForegroundWindow, GetWindowDisplayAffinity, GetWindowTextW,
+                SetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE, WDA_NONE,
+                WINDOW_DISPLAY_AFFINITY,
+            },
         },
     };
+
+    fn handle(raw: isize) -> HWND {
+        HWND(raw as *mut std::ffi::c_void)
+    }
+
+    /// Keeps a window of this process out of screenshots and screen recordings
+    /// (`exclude`), or lets it appear again.
+    pub fn set_capture_excluded(raw: isize, exclude: bool) -> Result<(), String> {
+        let affinity = if exclude { WDA_EXCLUDEFROMCAPTURE } else { WDA_NONE };
+        // SAFETY: the call only reads the handle; a stale or foreign handle makes it fail.
+        unsafe { SetWindowDisplayAffinity(handle(raw), affinity) }.map_err(|e| e.to_string())
+    }
+
+    pub fn capture_excluded(raw: isize) -> Option<bool> {
+        let mut affinity = 0u32;
+        // SAFETY: `affinity` is a valid location for the result.
+        unsafe { GetWindowDisplayAffinity(handle(raw), &mut affinity) }.ok()?;
+        Some(WINDOW_DISPLAY_AFFINITY(affinity) == WDA_EXCLUDEFROMCAPTURE)
+    }
 
     pub fn key_down(key: VIRTUAL_KEY) -> bool {
         // SAFETY: GetAsyncKeyState only reads the global key state.

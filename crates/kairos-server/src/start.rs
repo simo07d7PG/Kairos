@@ -8,7 +8,7 @@ use kairos_core::{Config, agent::Settings, secrets, toolbox::Toolbox};
 use kairos_llm::{Client, ClientOptions};
 use tokio::{net::TcpListener, sync::oneshot, task::JoinHandle};
 
-use crate::{AppState, TaskManager, load_or_create_token, serve_listener};
+use crate::{AppBridge, AppState, TaskManager, load_or_create_token, serve_listener};
 
 /// A running server. Dropping it without calling [`Server::shutdown`] leaves
 /// tasks running until the runtime ends.
@@ -59,16 +59,19 @@ impl Listen {
 pub async fn start(config: &Config, listen: Listen) -> anyhow::Result<Server> {
     let file =
         kairos_core::config::path_from_env().or_else(kairos_core::config::default_config_path);
-    start_with(config, file, listen).await
+    start_with(config, file, listen, None).await
 }
 
 /// Binds the address, builds the toolbox and task manager, and starts serving.
 /// `config_file` is where the settings screen saves changes (it is created
-/// on the first save); without it settings cannot be edited.
+/// on the first save); without it settings cannot be edited. `app` is the
+/// desktop app around the server, if any: it is told when settings change,
+/// and the page may ask it to quit.
 pub async fn start_with(
     config: &Config,
     config_file: Option<std::path::PathBuf>,
     listen: Listen,
+    app: Option<Arc<dyn AppBridge>>,
 ) -> anyhow::Result<Server> {
     let dirs = config.data_dirs();
     let token = load_or_create_token(&dirs.root.join("server-token"))
@@ -105,7 +108,11 @@ pub async fn start_with(
     if let Some(file) = config_file {
         tasks = tasks.with_config(config.clone(), file);
     }
-    let state = AppState::new(tasks, token.clone());
+    tasks.activity().set_settings(config.notifications.clone());
+    let mut state = AppState::new(tasks, token.clone());
+    if let Some(app) = app {
+        state = state.with_app(app);
+    }
     let url = format!("http://{}/#token={token}", display_host(addr));
 
     let (stop, stopped) = oneshot::channel();
@@ -137,6 +144,11 @@ impl Server {
 
     pub fn state(&self) -> &AppState {
         &self.state
+    }
+
+    /// The stream of events worth telling the user about, task counts and screen use.
+    pub fn activity(&self) -> &Arc<crate::Activity> {
+        self.state.tasks().activity()
     }
 
     /// Stops the server and running tasks, then waits for them to stop.

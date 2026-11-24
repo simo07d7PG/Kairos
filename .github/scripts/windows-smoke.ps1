@@ -48,6 +48,49 @@ function ShowLogs {
     }
 }
 
+function ApiGet([string]$path) {
+    Invoke-RestMethod "http://127.0.0.1:$script:port$path" -Headers @{ Authorization = "Bearer $script:token" }
+}
+
+function ApiSend([string]$method, [string]$path, $body = $null) {
+    $request = @{ Uri = "http://127.0.0.1:$script:port$path"; Method = $method; SkipHttpErrorCheck = $true
+               Headers = @{ Authorization = "Bearer $script:token" } }
+    if ($null -ne $body) { $request.Body = ($body | ConvertTo-Json -Compress); $request.ContentType = 'application/json' }
+    Invoke-WebRequest @request
+}
+
+function WaitHealthy($process, [int]$seconds) {
+    $deadline = (Get-Date).AddSeconds($seconds)
+    while ((Get-Date) -lt $deadline) {
+        if ($process.HasExited) { Fail "Kairos.exe exited early with code $($process.ExitCode)" }
+        try { return Invoke-RestMethod "http://127.0.0.1:$script:port/healthz" -TimeoutSec 2 } catch { Start-Sleep -Milliseconds 500 }
+    }
+    Fail "http://127.0.0.1:$script:port/healthz did not answer within $seconds s"
+}
+
+function LogText {
+    if (Test-Path $logs) { (Get-ChildItem $logs -File | ForEach-Object { Get-Content $_.FullName -Raw }) -join "`n" } else { '' }
+}
+
+# Ends the app through the quit endpoint and checks that it leaves cleanly.
+function QuitAndCheck($process, [string]$label) {
+    $answer = ApiSend 'POST' '/api/app/quit'
+    if ($answer.StatusCode -ne 202) { Fail "$label: /api/app/quit returned $($answer.StatusCode), expected 202" }
+    if (-not $process.WaitForExit(20000)) { Fail "$label: Kairos.exe did not exit within 20 s after the quit request (killed)" }
+    if ($process.ExitCode -ne 0) { Fail "$label: Kairos.exe exited with code $($process.ExitCode), expected 0" }
+    Note "$label: exited with code 0 after the quit request"
+    $logText = LogText
+    if ($logText -notmatch 'kairos app stopped') { Fail "$label: the log has no 'kairos app stopped' line" }
+    if ($logText -match 'did not stop cleanly') { Fail "$label: the log reports 'server did not stop cleanly'" }
+}
+
+# A visible top-level window of the process (title and handle), or $null.
+function VisibleWindow($process) {
+    $process.Refresh()
+    if ($process.MainWindowHandle -ne 0) { return $process.MainWindowHandle }
+    return $null
+}
+
 $app = $null
 function Fail([string]$message) {
     Note "FAILED: $message"
@@ -70,12 +113,19 @@ try {
     if ($cargo -notmatch '(?m)^version = "([^"]+)"') { Fail 'cannot find the version in Cargo.toml' }
     $version = $Matches[1]
     Note "exe=$Exe port=$port expected version=$version"
+    $exePath = (Resolve-Path $Exe).Path
+    Remove-Item Env:ANTHROPIC_API_KEY -ErrorAction SilentlyContinue
 
-    # Single quotes keep Windows backslashes literal in TOML.
-    $config = Join-Path $Work 'config.toml'
-    Set-Content -Path $config -Encoding utf8 -Value @"
+    # Each launch gets its own data folder (and so its own log), so a log line from an earlier
+    # launch cannot satisfy a later check. Single quotes keep Windows backslashes literal in TOML.
+    function UseFreshData([string]$name) {
+        $script:data = Join-Path $Work $name
+        $script:logs = Join-Path $script:data 'logs'
+        New-Item -ItemType Directory -Force $script:data | Out-Null
+        $config = Join-Path $Work "$name.toml"
+        Set-Content -Path $config -Encoding utf8 -Value @"
 [paths]
-data_dir = '$data'
+data_dir = '$($script:data)'
 
 [tools]
 desktop = false
@@ -83,34 +133,60 @@ desktop = false
 [mcp]
 windows_registry = false
 "@
-    $env:KAIROS_CONFIG = $config
-    Remove-Item Env:ANTHROPIC_API_KEY -ErrorAction SilentlyContinue
-
-    $app = Start-Process -FilePath (Resolve-Path $Exe).Path -PassThru
-    Note "started pid $($app.Id)"
-
-    $health = $null
-    $deadline = (Get-Date).AddSeconds(60)
-    while ((Get-Date) -lt $deadline -and -not $health) {
-        if ($app.HasExited) { Fail "Kairos.exe exited early with code $($app.ExitCode)" }
-        try {
-            $health = Invoke-RestMethod "http://127.0.0.1:$port/healthz" -TimeoutSec 2
-        } catch {
-            Start-Sleep -Milliseconds 500
-        }
+        $env:KAIROS_CONFIG = $config
     }
-    if (-not $health) { Fail "http://127.0.0.1:$port/healthz did not answer within 60 s" }
+
+    function ReadToken {
+        $tokenFile = Join-Path $script:data 'server-token'
+        if (-not (Test-Path $tokenFile)) { Fail "no token file at $tokenFile" }
+        $script:token = (Get-Content $tokenFile -Raw).Trim()
+    }
+
+    # ---- (a) visible launch: the existing checks, ended through the quit endpoint ----
+    UseFreshData 'data'
+    $app = Start-Process -FilePath $exePath -PassThru
+    Note "started pid $($app.Id)"
+    $health = WaitHealthy $app 60
     Note "healthz: $($health | ConvertTo-Json -Compress)"
 
-    $tokenFile = Join-Path $data 'server-token'
-    if (-not (Test-Path $tokenFile)) { Fail "no token file at $tokenFile" }
-    $token = (Get-Content $tokenFile -Raw).Trim()
+    ReadToken
     $denied = Invoke-WebRequest "http://127.0.0.1:$port/api/info" -SkipHttpErrorCheck
     if ($denied.StatusCode -ne 401) { Fail "/api/info without a token returned $($denied.StatusCode), expected 401" }
-    $info = Invoke-RestMethod "http://127.0.0.1:$port/api/info" -Headers @{ Authorization = "Bearer $token" }
+    $info = ApiGet '/api/info'
     Note "info: version=$($info.version) model=$($info.model) api_key=$($info.api_key) desktop=$($info.desktop)"
     if ($info.version -ne $version) { Fail "version is '$($info.version)', expected '$version'" }
     if ($info.api_key -ne $false) { Fail "api_key is '$($info.api_key)', expected false" }
+    Note "app: $($info.app | ConvertTo-Json -Compress)"
+    if ($info.app.host -ne 'desktop') { Fail "app.host is '$($info.app.host)', expected 'desktop'" }
+    foreach ($feature in 'quick_entry', 'quit', 'autostart', 'native_notifications', 'screen_indicator') {
+        if ($info.app.$feature -ne $true) { Fail "app.$feature is '$($info.app.$feature)', expected true on Windows" }
+    }
+    if (-not $info.app.shortcut_active -and -not $info.app.shortcut_error) {
+        Fail 'the quick-entry shortcut is neither registered nor explained by an error'
+    }
+    Note "quick-entry shortcut: active=$($info.app.shortcut_active) error='$($info.app.shortcut_error)'"
+
+    # Toasts need the AppUserModelID registered; the app does it at start.
+    $aumid = 'HKCU:\Software\Classes\AppUserModelId\dev.kairos.app'
+    if ((Get-ItemProperty $aumid -ErrorAction SilentlyContinue).DisplayName -ne 'Kairos') {
+        Fail "the toast identity is not registered at $aumid"
+    }
+    $toast = ApiSend 'POST' '/api/app/test-notification'
+    if ($toast.StatusCode -ne 204) { Fail "/api/app/test-notification returned $($toast.StatusCode): $($toast.Content)" }
+    Note 'test notification accepted (whether Windows displays it cannot be checked here)'
+
+    # Start with Windows: the setting writes and removes the Run entry, with --hidden.
+    $run = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+    $saved = ApiSend 'PUT' '/api/config' @{ values = @{ 'app.autostart' = $true } }
+    if ($saved.StatusCode -ne 200) { Fail "enabling app.autostart returned $($saved.StatusCode): $($saved.Content)" }
+    $entry = (Get-ItemProperty $run -ErrorAction SilentlyContinue).Kairos
+    if (-not $entry -or $entry -notlike '*--hidden*') { Fail "the Run entry is missing or lacks --hidden: '$entry'" }
+    Note "autostart entry: $entry"
+    if ((ApiGet '/api/info').app.autostart_active -ne $true) { Fail 'info.app.autostart_active is not true after enabling' }
+    $saved = ApiSend 'PUT' '/api/config' @{ values = @{ 'app.autostart' = $false } }
+    if ($saved.StatusCode -ne 200) { Fail "disabling app.autostart returned $($saved.StatusCode): $($saved.Content)" }
+    if ((Get-ItemProperty $run -ErrorAction SilentlyContinue).Kairos) { Fail 'the Run entry is still there after disabling autostart' }
+    Note 'autostart entry added and removed'
 
     # Give the web view time to load the page.
     Start-Sleep -Seconds 5
@@ -121,7 +197,8 @@ windows_registry = false
     while ((Get-Date) -lt $deadline) {
         $app.Refresh()
         if ($app.HasExited) { Fail "Kairos.exe exited with code $($app.ExitCode) while showing its window" }
-        if ($app.MainWindowHandle -ne 0) { $window = $app.MainWindowHandle; break }
+        $window = VisibleWindow $app
+        if ($window) { break }
         Start-Sleep -Milliseconds 500
     }
     if (-not $window) { Fail 'Kairos.exe has no visible main window' }
@@ -130,14 +207,80 @@ windows_registry = false
     Start-Sleep -Seconds 3
     Capture 'before-close'
 
-    [void]$app.CloseMainWindow()
-    if (-not $app.WaitForExit(20000)) { Fail 'Kairos.exe did not exit within 20 s after its window was closed (killed)' }
-    Note "exited with code $($app.ExitCode)"
+    QuitAndCheck $app 'visible launch'
+    Note 'PASS: started, served, showed a window, and stopped cleanly through the quit endpoint'
 
-    $logText = if (Test-Path $logs) { (Get-ChildItem $logs -File | ForEach-Object { Get-Content $_.FullName -Raw }) -join "`n" } else { '' }
-    if ($logText -notmatch 'kairos app stopped') { Fail "the log has no 'kairos app stopped' line" }
-    if ($logText -match 'did not stop cleanly') { Fail "the log reports 'server did not stop cleanly'" }
-    Note 'PASS: started, served, showed a window, and stopped cleanly'
+    # ---- (b) hidden launch: tray, second launch, close to tray, quit ----
+    UseFreshData 'data-hidden'
+    $app = Start-Process -FilePath $exePath -ArgumentList '--hidden' -PassThru
+    Note "started hidden, pid $($app.Id)"
+    $health = WaitHealthy $app 60
+    ReadToken
+    if ((ApiGet '/api/info').app.tray -ne $true) { Fail 'the tray icon was not created (app.tray is not true), so a hidden start cannot be undone' }
+    Start-Sleep -Seconds 5
+    $app.Refresh()
+    if ($app.HasExited) { Fail "the hidden app exited with code $($app.ExitCode)" }
+    if (VisibleWindow $app) { Fail "a window is visible after a --hidden start: '$($app.MainWindowTitle)'" }
+    Note 'hidden start: the server answers and no window is visible'
+    Capture 'hidden-start'
+
+    # A second launch brings the existing window forward and exits itself.
+    $second = Start-Process -FilePath $exePath -PassThru
+    if (-not $second.WaitForExit(30000)) {
+        Stop-Process -Id $second.Id -Force -ErrorAction SilentlyContinue
+        Fail 'the second launch did not exit within 30 s'
+    }
+    Note "second launch exited with code $($second.ExitCode)"
+    $window = $null
+    $deadline = (Get-Date).AddSeconds(30)
+    while ((Get-Date) -lt $deadline -and -not $window) {
+        if ($app.HasExited) { Fail "the first instance exited with code $($app.ExitCode) after a second launch" }
+        $window = VisibleWindow $app
+        if (-not $window) { Start-Sleep -Milliseconds 500 }
+    }
+    if (-not $window) { Fail 'the window did not become visible after a second launch' }
+    Note "second launch showed the window: handle=$window title='$($app.MainWindowTitle)'"
+    if ($app.MainWindowTitle -notlike '*Kairos*') { Fail "unexpected window title '$($app.MainWindowTitle)'" }
+    Start-Sleep -Seconds 3
+    Capture 'second-launch-window'
+
+    # Closing the window hides it; the app and its server keep running.
+    [void]$app.CloseMainWindow()
+    $deadline = (Get-Date).AddSeconds(15)
+    while ((Get-Date) -lt $deadline -and (VisibleWindow $app)) { Start-Sleep -Milliseconds 500 }
+    Start-Sleep -Seconds 2
+    $app.Refresh()
+    if ($app.HasExited) { Fail "closing the window ended the process (exit code $($app.ExitCode)); it should stay in the tray" }
+    if (VisibleWindow $app) { Fail 'the window is still visible after it was closed' }
+    try { $still = Invoke-RestMethod "http://127.0.0.1:$port/healthz" -TimeoutSec 5 } catch { Fail "the server stopped answering after the window was closed: $_" }
+    Note 'closed the window: the process stays alive, no window is visible, the server still answers'
+    Capture 'after-close-to-tray'
+
+    QuitAndCheck $app 'hidden launch'
+    Note 'PASS: hidden start, second launch shows the window, close hides to the tray, quit exits cleanly'
+
+    # ---- (c) the screen-control banner must not appear in screenshots ----
+    UseFreshData 'data-banner'
+    $env:KAIROS_SELFTEST_INDICATOR = '1'
+    $app = Start-Process -FilePath $exePath -ArgumentList '--hidden' -PassThru
+    Remove-Item Env:KAIROS_SELFTEST_INDICATOR -ErrorAction SilentlyContinue
+    $health = WaitHealthy $app 60
+    ReadToken
+    $deadline = (Get-Date).AddSeconds(30)
+    while ((Get-Date) -lt $deadline -and (LogText) -notmatch 'screen-control banner shown, excluded from screen capture') {
+        if ($app.HasExited) { Fail "the app exited with code $($app.ExitCode) while the banner was being shown" }
+        if ((LogText) -match 'banner.*not shown') { break }
+        Start-Sleep -Milliseconds 500
+    }
+    if ((LogText) -notmatch 'screen-control banner shown, excluded from screen capture') {
+        Fail 'the screen-control banner was not shown with capture exclusion confirmed (see the log)'
+    }
+    Start-Sleep -Seconds 1
+    Note 'banner shown; its window is excluded from screen capture (read back from the system)'
+    # The screenshot below is taken with the banner on screen; it must not contain the banner.
+    Capture 'banner-excluded'
+    QuitAndCheck $app 'banner launch'
+    Note 'PASS: the banner is shown and excluded from capture'
     ShowLogs
 } catch {
     Fail ($_ | Out-String)

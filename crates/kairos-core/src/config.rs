@@ -29,6 +29,62 @@ pub struct Config {
     pub tools: ToolsConfig,
     pub policy: PolicyConfig,
     pub mcp: McpConfig,
+    pub app: AppConfig,
+    pub notifications: NotificationsConfig,
+}
+
+/// How the desktop app behaves around its window.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct AppConfig {
+    /// Closing the window hides it to the tray and tasks keep running.
+    /// When off, closing the window quits.
+    pub close_to_tray: bool,
+    /// Start with Windows, hidden in the tray.
+    pub autostart: bool,
+    /// Global shortcut that opens the quick-entry window; empty turns it off.
+    pub quick_shortcut: String,
+}
+
+impl Default for AppConfig {
+    fn default() -> Self {
+        Self { close_to_tray: true, autostart: false, quick_shortcut: "Ctrl+Alt+Space".to_owned() }
+    }
+}
+
+/// When Kairos tells the user something with a toast (or a browser
+/// notification).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct NotificationsConfig {
+    /// Master switch.
+    pub enabled: bool,
+    /// An approval or a question is waiting.
+    pub approvals: bool,
+    /// A task finished.
+    pub finished: bool,
+    /// A task failed or stopped before finishing.
+    pub failed: bool,
+    /// Claude sent a note with the `notify` tool.
+    pub notices: bool,
+    /// `HH:MM-HH:MM` (may cross midnight); empty means no quiet hours.
+    pub quiet_hours: String,
+    /// Approvals and questions still notify during quiet hours.
+    pub quiet_allow_asks: bool,
+}
+
+impl Default for NotificationsConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            approvals: true,
+            finished: true,
+            failed: true,
+            notices: true,
+            quiet_hours: String::new(),
+            quiet_allow_asks: true,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -471,6 +527,12 @@ impl Config {
                 ),
             );
         }
+        if let Err(message) = crate::notify::parse_shortcut(&self.app.quick_shortcut) {
+            add("app.quick_shortcut", format!("app.quick_shortcut: {message}"));
+        }
+        if let Err(message) = crate::notify::QuietHours::parse(&self.notifications.quiet_hours) {
+            add("notifications.quiet_hours", format!("notifications.quiet_hours: {message}"));
+        }
         for (name, value) in [
             ("budget.daily_usd", self.budget.daily_usd),
             ("budget.per_task_usd", self.budget.per_task_usd),
@@ -727,6 +789,51 @@ mod tests {
             [ApprovalCategory::Payment, ApprovalCategory::SystemSettings]
         );
         assert_eq!(config.server, ServerConfig::default());
+    }
+
+    #[test]
+    fn app_and_notification_defaults() {
+        let config = Config::default();
+        assert!(config.app.close_to_tray);
+        assert!(!config.app.autostart);
+        assert_eq!(config.app.quick_shortcut, "Ctrl+Alt+Space");
+        let notes = &config.notifications;
+        assert!(
+            notes.enabled && notes.approvals && notes.finished && notes.failed && notes.notices
+        );
+        assert_eq!(notes.quiet_hours, "");
+        assert!(notes.quiet_allow_asks);
+    }
+
+    #[test]
+    fn files_from_before_the_app_settings_still_load() {
+        let old = "[llm]\nmodel = \"claude-opus-5-5\"\n[budget]\ndaily_usd = 10.0\n[tools]\ndesktop = false\n";
+        let config = parse(old).expect("old file loads");
+        assert_eq!(config.app, AppConfig::default());
+        assert_eq!(config.notifications, NotificationsConfig::default());
+    }
+
+    #[test]
+    fn app_and_notification_values_are_checked() {
+        let config = parse(
+            "[app]\nclose_to_tray = false\nautostart = true\nquick_shortcut = \"alt+shift+k\"\n[notifications]\nquiet_hours = \"22:00-08:00\"\nquiet_allow_asks = false",
+        )
+        .expect("valid");
+        assert!(!config.app.close_to_tray && config.app.autostart);
+        assert!(!config.notifications.quiet_allow_asks);
+        // An empty shortcut turns it off and is allowed.
+        assert!(parse("[app]\nquick_shortcut = \"\"").is_ok());
+        for bad in [
+            "[app]\nquick_shortcut = \"Space\"",
+            "[app]\nquick_shortcut = \"Ctrl+Alt+Esc\"",
+            "[notifications]\nquiet_hours = \"late\"",
+            "[notifications]\nquiet_hours = \"08:00-08:00\"",
+        ] {
+            assert!(matches!(parse(bad), Err(ConfigTextError::Invalid(_))), "{bad}");
+        }
+        let issues = Config::issues_in_toml_str("[app]\nquick_shortcut = \"Space\"");
+        assert_eq!(issues.len(), 1);
+        assert_eq!(issues[0].key, "app.quick_shortcut");
     }
 
     #[test]

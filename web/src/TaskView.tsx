@@ -766,6 +766,16 @@ function BlockView({
       return <QuestionCard item={block} active={active} onAnswer={onAnswer} />;
     case "notice":
       return <p className="notice">{block.text}</p>;
+    case "note":
+      return (
+        <aside className="claude-note" aria-label="Claude의 알림">
+          <Icon name="bell" size={16} />
+          <div>
+            <strong>{block.title}</strong>
+            {block.body && <p>{block.body}</p>}
+          </div>
+        </aside>
+      );
     case "files":
       return <ResultFiles taskId={taskId} files={block.files} onPreview={onPreview} />;
     case "result":

@@ -489,6 +489,11 @@ mod tests {
     use ApprovalCategory::*;
 
     use super::*;
+
+    /// `canonicalize` adds a `\\?\` prefix on Windows; the code under test strips it.
+    fn plain(path: PathBuf) -> PathBuf {
+        strip_verbatim(path)
+    }
     use crate::policy::classify_command;
 
     fn offer(command: &str) -> Option<RuleSpec> {
@@ -681,7 +686,7 @@ mod tests {
     #[test]
     fn folder_rules_cover_the_folder_and_below_but_not_beside_or_protected() {
         let temp = tempfile::tempdir().expect("temp dir");
-        let base = temp.path().canonicalize().expect("canonical");
+        let base = plain(temp.path().canonicalize().expect("canonical"));
         let allowed = base.join("a").join("out");
         fs::create_dir_all(&allowed).expect("dirs");
         fs::create_dir_all(base.join("a").join("outside")).expect("dirs");
@@ -711,12 +716,14 @@ mod tests {
     #[test]
     fn folder_offers_skip_broad_and_protected_places() {
         let temp = tempfile::tempdir().expect("temp dir");
-        let base = temp.path().canonicalize().expect("canonical");
+        let base = plain(temp.path().canonicalize().expect("canonical"));
         let folder = base.join("reports").join("2026");
         let offered = offer_folder(&folder.join("a.md"), &[]).expect("offer");
         assert_eq!(offered.spec, RuleSpec::Folder { path: folder.display().to_string() });
-        assert!(offer_folder(&PathBuf::from("/a.txt"), &[]).is_none(), "root");
-        assert!(offer_folder(&PathBuf::from("/home/x.txt"), &[]).is_none(), "one level deep");
+        // The drive root on Windows, `/` elsewhere.
+        let root = base.ancestors().last().expect("root").to_path_buf();
+        assert!(offer_folder(&root.join("a.txt"), &[]).is_none(), "root");
+        assert!(offer_folder(&root.join("home").join("x.txt"), &[]).is_none(), "one level deep");
         let protected = [base.join("reports")];
         assert!(
             offer_folder(&folder.join("a.md"), &protected).is_none(),
