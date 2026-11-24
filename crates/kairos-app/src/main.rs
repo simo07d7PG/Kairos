@@ -13,6 +13,7 @@
 #[cfg(windows)]
 mod autostart;
 mod shell;
+mod startup_entry;
 #[cfg(windows)]
 mod toast_identity;
 mod tray;

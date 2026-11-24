@@ -23,19 +23,36 @@
 
 ## 빌드와 실행
 
-### 데스크톱 앱 (가장 쉬운 방법)
+### 데스크톱 앱 (설치 파일)
 
-터미널 없이 창 하나로 쓰는 앱이다.
+터미널 없이 창 하나로 쓰는 앱이다. 설치 파일 하나로 설치한다.
 
-1. GitHub의 최신 CI 실행(Actions)에서 `kairos-windows` 아티팩트를 내려받아 압축을 푼다.
-   (직접 빌드하려면 웹 UI를 빌드한 뒤 `cargo build --release -p kairos-app`; 결과는 `target/release/kairos-app.exe`.)
-2. `Kairos.exe`를 더블클릭한다. 창이 열리고 Kairos 화면이 나온다.
+1. GitHub의 최신 CI 실행(Actions)에서 `kairos-setup` 아티팩트를 내려받아 압축을 풀고 `Kairos_<버전>_x64-setup.exe`를 실행한다.
+   관리자 권한이 필요 없고, 현재 사용자 전용으로 `%LOCALAPPDATA%\Programs\Kairos`에 설치된다.
+   설치 언어는 Windows 언어(한국어, 영어)를 따른다.
+2. 시작 메뉴에서 `Kairos`를 찾아 실행한다. 창이 열리고 Kairos 화면이 나온다.
 3. 처음에는 창에 API 키 입력란이 나온다. 키를 붙여 넣고 저장하면 바로 업무를 맡길 수 있다.
    키는 Windows 자격 증명 관리자에만 저장되고, 나중에 왼쪽 아래의 `설정`에서 바꾸거나 지울 수 있다.
 
+- **SmartScreen 경고**: 설치 파일에 코드 서명을 하지 않아(유료 인증서가 필요함) 실행할 때 "Windows의 PC 보호" 경고가 뜰 수 있다.
+  `추가 정보`를 누른 뒤 `실행`을 선택한다. 내가 직접 빌드했거나 내 저장소의 CI가 만든 파일일 때만 실행한다.
+- **버전 확인**: `설정 > 정보`에 버전, 빌드 커밋, 빌드 날짜가 나온다(`kairos --version`도 같다).
+  새 버전 알림은 꺼져 있다. `설정 > 정보`에서 업데이트 정보 주소를 저장하면 하루에 한 번 확인한다
+  (주소 형식은 [docs/RELEASING.md](docs/RELEASING.md)). 자동으로 내려받거나 설치하지 않는다. 새 버전은 설치 파일을 받아 그대로 실행하면 덮어 설치된다.
+- **데이터 위치**: 설정 파일, 대화, 기억, 로그는 프로그램과 별개인 `%LOCALAPPDATA%\Kairos\`에 있다(`paths.data_dir`로 바꾼 경우 그 폴더).
+- **제거**: Windows 설정의 `설치된 앱`에서 Kairos를 제거한다(또는 설치 폴더의 `uninstall.exe`).
+  프로그램, 시작 메뉴 바로가기, 자동 시작 항목, 알림 등록이 지워진다. **데이터 폴더는 지우지 않는다.** 데이터까지 없애려면 제거한 뒤 그 폴더를 직접 삭제한다.
+- **zip 버전에서 옮기기**: 설치형과 zip 버전은 같은 데이터 폴더를 쓰므로 옮길 것이 없다. 설치한 뒤 zip 쪽 `Kairos.exe`는 지워도 된다.
+  자동 시작을 켜 두었다면 설치된 앱을 처음 실행할 때 자동 시작 항목이 설치된 프로그램을 가리키도록 바뀐다.
+  두 복사본을 동시에 실행할 수는 없다(같은 데이터 폴더를 쓰는 한 하나만 실행되고, 나중에 켠 쪽은 기존 창을 앞으로 가져오고 끝난다).
+- **설치 없이 쓰기(휴대용)**: `kairos-windows` 아티팩트(zip)를 풀어 `Kairos.exe`를 더블클릭하면 설치 없이 실행된다. 같은 아티팩트의 `kairos-cli.exe`는 아래의 `kairos` 명령과 같다.
+  설치형에서도 `kairos-cli.exe`가 설치 폴더에 함께 들어 있다(PATH에는 추가하지 않는다).
+
+직접 빌드하려면 웹 UI를 빌드한 뒤 `cargo build --release -p kairos-app`을 실행한다. 결과는 `target/release/kairos-app.exe`다. 설치 파일은 CI에서 만든다([docs/RELEASING.md](docs/RELEASING.md)).
+
 앱은 PC 안에서만 서버를 열며, 고정 포트 47831을 먼저 쓰고 이미 쓰는 중이면 빈 포트를 고른다(`kairos serve`의 7878과는 부딪히지 않는다).
 포트가 같아야 화면의 주소가 매번 같아지므로, 앱을 다시 켜면 마지막으로 보던 대화와 사이드바 상태가 그대로 돌아온다.
-같은 아티팩트의 `kairos-cli.exe`는 아래의 `kairos` 명령과 같다. Windows 11에는 WebView2가 들어 있다. 앱은 한 번에 하나만 실행된다.
+Windows 11에는 WebView2가 들어 있다(없으면 설치 파일이 함께 설치한다). 앱은 한 번에 하나만 실행된다.
 창을 닫아도 앱은 종료되지 않는다(아래 "상주와 알림").
 
 #### 상주와 알림
@@ -523,6 +540,7 @@ windows_registry_approval = "read_only"
 close_to_tray = true       # 창을 닫으면 트레이로 숨김 (끄면 종료)
 autostart = false          # Windows 시작 시 `--hidden`으로 실행
 quick_shortcut = "Ctrl+Alt+Space"  # 빠른 입력 전역 단축키 ("" = 끔)
+update_url = ""            # 새 버전 정보(JSON)의 https 주소 ("" = 새 버전을 확인하지 않고 요청도 하지 않음)
 
 [notifications]
 enabled = true

@@ -2,6 +2,9 @@
 # closes it gracefully, and checks the log. Everything it captures goes to $Work for upload.
 param(
     [string]$Exe = 'dist\Kairos.exe',
+    # The per-user setup program. When given, an install phase runs after the launch phases:
+    # silent install, launch of the installed app, silent uninstall.
+    [string]$Installer = '',
     [string]$Work = (Join-Path $env:RUNNER_TEMP 'kairos-smoke')
 )
 $ErrorActionPreference = 'Stop'
@@ -198,7 +201,7 @@ try {
 
     # Each launch gets its own data folder (and so its own log), so a log line from an earlier
     # launch cannot satisfy a later check. Single quotes keep Windows backslashes literal in TOML.
-    function UseFreshData([string]$name) {
+    function UseFreshData([string]$name, [string]$extra = '') {
         $script:data = Join-Path $Work $name
         $script:logs = Join-Path $script:data 'logs'
         New-Item -ItemType Directory -Force $script:data | Out-Null
@@ -212,6 +215,7 @@ desktop = false
 
 [mcp]
 windows_registry = false
+$extra
 "@
         $env:KAIROS_CONFIG = $config
         $script:appToken = (1..4 | ForEach-Object { [guid]::NewGuid().ToString('N') }) -join ''
@@ -224,6 +228,14 @@ windows_registry = false
         $tokenFile = Join-Path $script:data 'server-token'
         if (Test-Path $tokenFile) { Fail "the app wrote an access token file at $tokenFile" }
         $script:token = $script:appToken
+    }
+
+    # The command-line tool shipped next to the app reports the same version.
+    $cliPath = Join-Path (Split-Path $exePath) 'kairos-cli.exe'
+    if (Test-Path $cliPath) {
+        $cliVersion = (& $cliPath --version | Out-String).Trim()
+        Note "kairos-cli --version: $cliVersion"
+        if ($cliVersion -notmatch "^kairos $([regex]::Escape($version)) \(") { Fail "kairos-cli --version is '$cliVersion', expected 'kairos $version (commit, date)'" }
     }
 
     # ---- (a) visible launch: the existing checks, ended through the quit endpoint ----
@@ -240,6 +252,12 @@ windows_registry = false
     Note "info: version=$($info.version) model=$($info.model) api_key=$($info.api_key) desktop=$($info.desktop)"
     if ($info.version -ne $version) { Fail "version is '$($info.version)', expected '$version'" }
     if ($info.api_key -ne $false) { Fail "api_key is '$($info.api_key)', expected false" }
+    if (-not $info.commit -or -not $info.build_date) { Fail "info lacks the build commit or date: commit='$($info.commit)' build_date='$($info.build_date)'" }
+    if ($info.build_date -notmatch '^\d{4}-\d{2}-\d{2}$') { Fail "build_date '$($info.build_date)' is not YYYY-MM-DD" }
+    Note "build: commit=$($info.commit) date=$($info.build_date)"
+    $update = ApiGet '/api/update'
+    if ($update.state -ne 'off' -or $update.configured -ne $false) { Fail "the update check should be off by default: $($update | ConvertTo-Json -Compress)" }
+    Note 'update check: off by default (no request is made)'
     if ($info.security.token.mode -ne 'memory' -or $info.security.token.env_override -ne $true) {
         Fail "security.token is '$($info.security.token | ConvertTo-Json -Compress)', expected memory mode with the environment override"
     }
@@ -391,6 +409,151 @@ windows_registry = false
     Capture 'banner-excluded'
     QuitAndCheck $app 'banner launch'
     Note 'PASS: the banner is shown and excluded from capture'
+
+    # ---- (d) install, run the installed app, uninstall ----
+    if ($Installer) {
+        $setup = (Resolve-Path $Installer).Path
+        $uninstallKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Kairos'
+        $startMenu = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs'
+        $defaultData = Join-Path $env:LOCALAPPDATA 'Kairos'
+        $expectedDir = Join-Path $env:LOCALAPPDATA 'Programs\Kairos'
+        $aumidKey = 'HKCU:\Software\Classes\AppUserModelId\dev.kairos.app'
+        $runKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+        Note "installer: $setup ($((Get-Item $setup).Length) bytes)"
+
+        function Shortcuts { Get-ChildItem $startMenu -Filter 'Kairos*.lnk' -Recurse -ErrorAction SilentlyContinue }
+        function ShortcutTarget($lnk) { (New-Object -ComObject WScript.Shell).CreateShortcut($lnk.FullName).TargetPath }
+        function DescribeInstall {
+            Note '--- install diagnostics ---'
+            Note "uninstall entry ($uninstallKey): $((Get-ItemProperty $uninstallKey -ErrorAction SilentlyContinue | Out-String).Trim())"
+            foreach ($dir in $expectedDir, $defaultData) {
+                if (Test-Path $dir) { Note "listing of ${dir}:`n$((Get-ChildItem $dir -Force | Format-Table Name, Length, LastWriteTime -AutoSize | Out-String).Trim())" }
+                else { Note "$dir does not exist" }
+            }
+            $lnks = @(Shortcuts)
+            if ($lnks.Count -eq 0) { Note "no Kairos shortcut under $startMenu" }
+            foreach ($lnk in $lnks) { Note "shortcut: $($lnk.FullName) -> $(ShortcutTarget $lnk)" }
+            Note "toast identity ($aumidKey): $((Get-ItemProperty $aumidKey -ErrorAction SilentlyContinue | Out-String).Trim())"
+            Note "Run entry: '$((Get-ItemProperty $runKey -ErrorAction SilentlyContinue).Kairos)'"
+        }
+
+        # A file in the default data folder: the program must not be installed into that folder,
+        # and installing and uninstalling must leave it alone.
+        New-Item -ItemType Directory -Force $defaultData | Out-Null
+        $marker = Join-Path $defaultData 'installer-test-keep-me.txt'
+        Set-Content -Path $marker -Value 'user data'
+        # A stale autostart entry, as left by the zip copy: the installed app must repoint it.
+        Set-ItemProperty -Path $runKey -Name 'Kairos' -Value '"C:\old-zip-copy\Kairos.exe" --hidden'
+
+        $install = Start-Process -FilePath $setup -ArgumentList '/S' -Wait -PassThru
+        Note "installer exit code: $($install.ExitCode)"
+        DescribeInstall
+        if ($install.ExitCode -ne 0) { Fail "the installer exited with code $($install.ExitCode)" }
+
+        $entry = Get-ItemProperty $uninstallKey -ErrorAction SilentlyContinue
+        if (-not $entry) { Fail "no uninstall entry at $uninstallKey (the app would not appear in Windows settings)" }
+        if ($entry.DisplayName -ne 'Kairos') { Fail "uninstall entry DisplayName is '$($entry.DisplayName)', expected 'Kairos'" }
+        if ($entry.DisplayVersion -ne $version) { Fail "uninstall entry DisplayVersion is '$($entry.DisplayVersion)', expected '$version'" }
+        if (-not $entry.UninstallString) { Fail 'the uninstall entry has no UninstallString' }
+        $installDir = ([string]$entry.InstallLocation).Trim('"').TrimEnd('\')
+        if (-not $installDir) { $installDir = Split-Path ($entry.UninstallString.Trim('"')) }
+        Note "install directory: $installDir"
+        if ($installDir -ne $expectedDir) { Fail "installed into '$installDir', expected '$expectedDir' (per-user, not the data folder)" }
+        $installedExe = Join-Path $installDir 'Kairos.exe'
+        if (-not (Test-Path $installedExe)) { Fail "the installed program is missing: $installedExe" }
+        if (Test-Path (Join-Path $defaultData 'Kairos.exe')) { Fail "the program was installed into the data folder $defaultData" }
+        $installedCli = Join-Path $installDir 'kairos-cli.exe'
+        if (-not (Test-Path $installedCli)) { Fail "the command-line tool was not installed: $installedCli" }
+        $cliVersion = (& $installedCli --version | Out-String).Trim()
+        Note "installed kairos-cli --version: $cliVersion"
+        if ($cliVersion -notmatch "^kairos $([regex]::Escape($version)) \(") { Fail "installed kairos-cli --version is '$cliVersion'" }
+        $lnk = Shortcuts | Select-Object -First 1
+        if (-not $lnk) { Fail "no Start menu shortcut for Kairos under $startMenu" }
+        if ((ShortcutTarget $lnk) -ne $installedExe) { Fail "the Start menu shortcut targets '$(ShortcutTarget $lnk)', expected '$installedExe'" }
+        $shortcutPath = $lnk.FullName
+        Note "Start menu shortcut: $shortcutPath -> $installedExe"
+        if (-not (Test-Path $marker)) { Fail 'the installer removed a file from the data folder' }
+        Note 'PASS: installed for the current user (no administrator rights), shortcut and uninstall entry present'
+
+        # Start the installed app with the same checks as the visible launch.
+        UseFreshData 'data-installed' "[app]`nautostart = true"
+        $installedData = $script:data
+        Set-Content -Path (Join-Path $installedData 'keep-me.txt') -Value 'user data'
+        $app = Start-Process -FilePath $installedExe -PassThru
+        Note "started the installed app, pid $($app.Id)"
+        $health = WaitHealthy $app 60
+        Note "installed healthz: $($health | ConvertTo-Json -Compress)"
+        ReadToken
+        $info = ApiGet '/api/info'
+        Note "installed info: version=$($info.version) commit=$($info.commit) build_date=$($info.build_date)"
+        if ($info.version -ne $version) { Fail "installed app version is '$($info.version)', expected '$version'" }
+        if (-not $info.commit -or -not $info.build_date) { Fail 'the installed app reports no build commit or date' }
+        if ($info.app.host -ne 'desktop') { Fail "installed app.host is '$($info.app.host)', expected 'desktop'" }
+        $toastName = (Get-ItemProperty $aumidKey -ErrorAction SilentlyContinue).DisplayName
+        if ($toastName -ne 'Kairos') { Fail "the installed app did not register its toast identity at $aumidKey" }
+
+        # The autostart entry that pointed at the old copy now names the installed program.
+        $runValue = (Get-ItemProperty $runKey -ErrorAction SilentlyContinue).Kairos
+        Note "Run entry after start: '$runValue'"
+        if (-not $runValue -or -not $runValue.Contains($installedExe) -or $runValue -notlike '*--hidden*') {
+            Fail "the autostart entry was not repointed at the installed program: '$runValue'"
+        }
+
+        $window = $null
+        $deadline = (Get-Date).AddSeconds(30)
+        while ((Get-Date) -lt $deadline) {
+            $app.Refresh()
+            if ($app.HasExited) { Fail "the installed app exited with code $($app.ExitCode) while showing its window" }
+            $window = VisibleWindow $app
+            if ($window) { break }
+            Start-Sleep -Milliseconds 500
+        }
+        if (-not $window) { Fail "the installed app has no visible main window titled 'Kairos'. Windows:`n$(DescribeWindows $app)" }
+        Note "installed main window: handle=$($window.Handle) class='$($window.Class)' title='$($window.Title)' size=$($window.Width)x$($window.Height)"
+        Start-Sleep -Seconds 3
+        Capture 'installed-window'
+
+        # The zip copy against the same data folder is a second instance: it must hand over and exit.
+        $second = Start-Process -FilePath $exePath -PassThru
+        if (-not $second.WaitForExit(30000)) {
+            Stop-Process -Id $second.Id -Force -ErrorAction SilentlyContinue
+            Fail 'the zip copy did not exit within 30 s while the installed app was running (not single-instance across copies)'
+        }
+        Note "zip copy started next to the installed app exited with code $($second.ExitCode)"
+        $app.Refresh()
+        if ($app.HasExited) { Fail "the installed app exited after the zip copy was started (code $($app.ExitCode))" }
+        try { $still = Invoke-RestMethod "http://127.0.0.1:$port/healthz" -TimeoutSec 5 } catch { Fail "the installed app stopped answering after the zip copy was started: $_" }
+
+        QuitAndCheck $app 'installed launch'
+        Note 'PASS: the installed app started, served, showed a window, was single-instance against the zip copy, and stopped cleanly'
+
+        # Uninstall silently. The NSIS uninstaller may copy itself to TEMP and return at once,
+        # so the result is awaited by polling.
+        $uninstaller = ([string]$entry.UninstallString).Trim()
+        if ($uninstaller.StartsWith('"')) { $uninstaller = $uninstaller.Substring(1, $uninstaller.IndexOf('"', 1) - 1) }
+        Note "uninstaller: $uninstaller"
+        if (-not (Test-Path $uninstaller)) { Fail "the uninstaller is missing: $uninstaller" }
+        $un = Start-Process -FilePath $uninstaller -ArgumentList '/S' -Wait -PassThru
+        Note "uninstaller exit code: $($un.ExitCode)"
+        $deadline = (Get-Date).AddSeconds(90)
+        while ((Get-Date) -lt $deadline -and ((Test-Path $uninstallKey) -or (Test-Path $installedExe))) { Start-Sleep -Seconds 1 }
+        DescribeInstall
+        if ($un.ExitCode -ne 0) { Fail "the uninstaller exited with code $($un.ExitCode)" }
+        if (Test-Path $uninstallKey) { Fail 'the uninstall entry is still there after uninstalling' }
+        if (Test-Path $installedExe) { Fail "the program is still installed: $installedExe" }
+        if (Test-Path $installedCli) { Fail "the command-line tool is still installed: $installedCli" }
+        if (Shortcuts) { Fail "a Kairos shortcut is still in the Start menu: $((Shortcuts).FullName -join ', ')" }
+        if ((Get-ItemProperty $runKey -ErrorAction SilentlyContinue).Kairos) { Fail 'the autostart entry is still there after uninstalling' }
+        if (Test-Path $aumidKey) { Fail 'the toast identity is still registered after uninstalling' }
+        # The user's data is never removed.
+        if (-not (Test-Path $marker)) { Fail "uninstalling removed a file from the default data folder $defaultData" }
+        if (-not (Test-Path (Join-Path $installedData 'keep-me.txt'))) { Fail "uninstalling removed a file from the data folder $installedData" }
+        if (-not (Test-Path (Join-Path $installedData 'logs'))) { Fail "uninstalling removed the data folder's logs: $installedData" }
+        Remove-Item $marker -Force -ErrorAction SilentlyContinue
+        Note 'PASS: uninstalled; program files, shortcut, autostart entry and uninstall entry are gone, user data is untouched'
+    } else {
+        Note 'install phase skipped (no -Installer given)'
+    }
     ShowLogs
 } catch {
     Fail ($_ | Out-String)

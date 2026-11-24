@@ -262,8 +262,13 @@ impl Shell {
         #[cfg(windows)]
         {
             let result = if wanted {
-                // Written again each time, so the entry follows the file if it was moved.
-                crate::autostart::enable(&[crate::HIDDEN_ARG])
+                // The entry follows the running program: after a move from the zip copy to
+                // the installed one it is rewritten, otherwise it is left as it is.
+                crate::autostart::ensure(&[crate::HIDDEN_ARG]).map(|done| {
+                    if done == crate::autostart::Ensured::Moved {
+                        tracing::info!("autostart entry updated to the running program");
+                    }
+                })
             } else {
                 crate::autostart::disable()
             };

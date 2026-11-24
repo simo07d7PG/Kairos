@@ -33,6 +33,8 @@ enum Kind {
     Shortcut,
     /// Quiet hours as `22:00-08:00`; empty means none.
     Hours,
+    /// An `https://` address; empty means none.
+    HttpsUrl,
 }
 
 struct Field {
@@ -105,6 +107,7 @@ const FIELDS: &[Field] = &[
     field("app.close_to_tray", "app", Kind::Bool, false),
     field("app.autostart", "app", Kind::Bool, false),
     field("app.quick_shortcut", "app", Kind::Shortcut, false),
+    field("app.update_url", "app", Kind::HttpsUrl, false),
     field("notifications.enabled", "notifications", Kind::Bool, false),
     field("notifications.approvals", "notifications", Kind::Bool, false),
     field("notifications.finished", "notifications", Kind::Bool, false),
@@ -130,7 +133,7 @@ pub struct ConfigField {
     pub key: String,
     /// `model`, `budget`, `tools`, `policy`, `security`, `advanced`, `app`, `notifications` or `proactive`.
     pub group: String,
-    /// `text`, `model`, `choice`, `int`, `float`, `bool`, `multi`, `list`, `path`, `shortcut` or `hours`.
+    /// `text`, `model`, `choice`, `int`, `float`, `bool`, `multi`, `list`, `path`, `shortcut`, `hours` or `url`.
     pub kind: String,
     /// The allowed values of a `choice` or `multi`.
     pub options: Vec<String>,
@@ -227,6 +230,7 @@ pub fn view(state: &ConfigState) -> ConfigView {
                 Kind::Path => ("path", Vec::new(), None, None),
                 Kind::Shortcut => ("shortcut", Vec::new(), None, None),
                 Kind::Hours => ("hours", Vec::new(), None, None),
+                Kind::HttpsUrl => ("url", Vec::new(), None, None),
             };
             ConfigField {
                 key: def.key.to_owned(),
@@ -354,6 +358,17 @@ fn check(def: &Field, value: &Value) -> Result<Option<Value>, String> {
             match kairos_core::notify::parse_shortcut(text) {
                 Ok(canonical) => Ok(Some(json!(canonical))),
                 Err(_) => bad(SHORTCUT_HELP),
+            }
+        }
+        Kind::HttpsUrl => {
+            let Some(text) = value.as_str() else { return bad("글자로 입력하세요.") };
+            let text = text.trim();
+            if text.is_empty() {
+                return Ok(None);
+            }
+            match kairos_core::config::check_https_url(text) {
+                Ok(()) => Ok(Some(json!(text))),
+                Err(message) => bad(message),
             }
         }
         Kind::Hours => {

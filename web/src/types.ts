@@ -56,6 +56,8 @@ export type {
   ImportSkill,
   Skipped,
   Info,
+  UpdateOffer,
+  UpdateStatus,
   IsolationInfo,
   Kind,
   Location,

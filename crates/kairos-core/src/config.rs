@@ -136,12 +136,45 @@ pub struct AppConfig {
     pub autostart: bool,
     /// Global shortcut that opens the quick-entry window; empty turns it off.
     pub quick_shortcut: String,
+    /// HTTPS address of a small JSON file that names the newest version. Empty (the default)
+    /// means Kairos never looks for a new version and makes no request for it.
+    pub update_url: String,
 }
 
 impl Default for AppConfig {
     fn default() -> Self {
-        Self { close_to_tray: true, autostart: false, quick_shortcut: "Ctrl+Alt+Space".to_owned() }
+        Self {
+            close_to_tray: true,
+            autostart: false,
+            quick_shortcut: "Ctrl+Alt+Space".to_owned(),
+            update_url: String::new(),
+        }
     }
+}
+
+/// Longest address accepted for `app.update_url` and for a download link in a manifest.
+pub const MAX_URL_LEN: usize = 2048;
+
+/// Whether `text` is a plain `https://host/...` address: no spaces or control characters, no
+/// user name or password, a host, and a sane length. Anything else is refused.
+pub fn check_https_url(text: &str) -> Result<(), &'static str> {
+    let Some(rest) = text.strip_prefix("https://") else {
+        return Err("https:// 로 시작하는 주소만 쓸 수 있습니다.");
+    };
+    if text.len() > MAX_URL_LEN {
+        return Err("주소가 너무 깁니다.");
+    }
+    if text.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return Err("주소에 공백이나 제어 문자를 쓸 수 없습니다.");
+    }
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if authority.is_empty() || authority.starts_with('.') || authority.starts_with(':') {
+        return Err("주소에 호스트 이름이 없습니다.");
+    }
+    if authority.contains('@') {
+        return Err("주소에 사용자 이름이나 비밀번호를 넣을 수 없습니다.");
+    }
+    Ok(())
 }
 
 /// When Kairos tells the user something with a toast (or a browser
@@ -837,6 +870,11 @@ impl Config {
         if let Err(message) = crate::notify::parse_shortcut(&self.app.quick_shortcut) {
             add("app.quick_shortcut", format!("app.quick_shortcut: {message}"));
         }
+        if !self.app.update_url.is_empty()
+            && let Err(message) = check_https_url(&self.app.update_url)
+        {
+            add("app.update_url", format!("app.update_url: {message}"));
+        }
         if let Err(message) = crate::notify::QuietHours::parse(&self.notifications.quiet_hours) {
             add("notifications.quiet_hours", format!("notifications.quiet_hours: {message}"));
         }
@@ -1161,6 +1199,29 @@ mod tests {
         );
         assert_eq!(notes.quiet_hours, "");
         assert!(notes.quiet_allow_asks);
+    }
+
+    #[test]
+    fn update_url_is_empty_by_default_and_must_be_https() {
+        assert_eq!(Config::default().app.update_url, "");
+        let ok = parse("[app]\nupdate_url = \"https://example.com/kairos/latest.json\"")
+            .expect("https is fine");
+        assert_eq!(ok.app.update_url, "https://example.com/kairos/latest.json");
+        assert!(parse("[app]\nupdate_url = \"\"").is_ok());
+        for bad in [
+            "http://example.com/latest.json",
+            "ftp://example.com/latest.json",
+            "https://",
+            "https:///latest.json",
+            "https://user:pw@example.com/latest.json",
+            "https://example.com/a b.json",
+            "example.com/latest.json",
+        ] {
+            let text = format!("[app]\nupdate_url = \"{bad}\"");
+            assert!(matches!(parse(&text), Err(ConfigTextError::Invalid(_))), "{bad}");
+        }
+        let long = format!("https://example.com/{}", "a".repeat(MAX_URL_LEN));
+        assert!(check_https_url(&long).is_err());
     }
 
     #[test]

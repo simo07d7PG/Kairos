@@ -51,6 +51,7 @@ import type {
   ResolveBody,
   SecurityView,
   Upload,
+  UpdateStatus,
   Usage,
   VersionText,
 } from "./types";
@@ -319,6 +320,12 @@ export const api = {
   usage: (days: number) => request<Usage>("GET", `/api/usage?days=${days}`),
   rules: () => request<StoredRule[]>("GET", "/api/rules"),
   deleteRule: (id: string) => request<void>("DELETE", `/api/rules/${encodeURIComponent(id)}`),
+  /** The new-version notice: off until `app.update_url` is set. */
+  updateStatus: () => request<UpdateStatus>("GET", "/api/update"),
+  /** Checks the update address now (nothing is requested while none is set). */
+  checkUpdate: () => request<UpdateStatus>("POST", "/api/update/check"),
+  /** Opens the download page of the version found, in the system browser. */
+  openUpdate: () => request<void>("POST", "/api/update/open"),
   /** Asks the desktop app to exit; a browser tab gets a "not supported" error. */
   quitApp: () => request<void>("POST", "/api/app/quit"),
   /** Hides the quick-entry window (desktop app only). */

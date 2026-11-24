@@ -41,6 +41,7 @@ export function App() {
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [offline, setOffline] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsSection, setSettingsSection] = useState<"general" | "about">("general");
   const [focusSignal, setFocusSignal] = useState(0);
   const [view, setView] = useState<"chat" | "backlog" | "schedules">("chat");
   const [scheduleDraft, setScheduleDraft] = useState<ScheduleDraft | null>(null);
@@ -223,8 +224,9 @@ export function App() {
           onRename={rename}
           onNew={newConversation}
           onToggle={toggleSidebar}
-          onSettings={() => {
+          onSettings={(section) => {
             setDrawerOpen(false);
+            setSettingsSection(section ?? "general");
             setSettingsOpen(true);
           }}
           view={view}
@@ -325,6 +327,7 @@ export function App() {
       {settingsOpen && info && (
         <Settings
           info={info}
+          initial={settingsSection}
           onChanged={() => void refresh()}
           onClose={() => setSettingsOpen(false)}
           onAuthError={onAuthError}

@@ -190,7 +190,9 @@ pub async fn start_with(
         // A dropped sender also stops the server.
         let _ = stopped.await;
     }));
-    let loops = crate::spawn_loops(state.tasks_arc());
+    state.update().set_url(&config.app.update_url);
+    let mut loops = crate::spawn_loops(state.tasks_arc());
+    loops.push(crate::update::spawn_loop(state.clone()));
     Ok(Server { addr, url, state, stop, done, loops })
 }
 

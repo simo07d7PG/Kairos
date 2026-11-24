@@ -1,0 +1,7 @@
+{
+  "bundle": {
+    "resources": {
+      "../../target/release/kairos.exe": "kairos-cli.exe"
+    }
+  }
+}

@@ -9,6 +9,8 @@ use std::io;
 
 use windows_registry::CURRENT_USER;
 
+use crate::startup_entry::{command_line, needs_refresh};
+
 const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 /// Task Manager's "Startup apps" switch; the same value name as in the `Run` key.
 const APPROVED_KEY: &str =
@@ -45,19 +47,61 @@ fn missing_ok(result: io::Result<()>) -> io::Result<()> {
     }
 }
 
+fn current_command(args: &[&str]) -> io::Result<String> {
+    let exe = std::env::current_exe()?;
+    Ok(command_line(&exe.display().to_string(), args))
+}
+
+fn write_run(command: &str) -> io::Result<()> {
+    CURRENT_USER
+        .create(RUN_KEY)
+        .and_then(|key| key.set_string(VALUE_NAME, command))
+        .map_err(io_error)
+}
+
+/// The command in the user's `Run` entry, if there is one.
+fn registered_command() -> io::Result<Option<String>> {
+    match CURRENT_USER.open(RUN_KEY).and_then(|key| key.get_string(VALUE_NAME)) {
+        Ok(command) => Ok(Some(command)),
+        Err(error) => {
+            let error = io_error(error);
+            if is_not_found(&error) { Ok(None) } else { Err(error) }
+        }
+    }
+}
+
+/// What [`ensure`] did.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Ensured {
+    /// The entry already named this program.
+    Unchanged,
+    /// The entry was missing and has been created.
+    Created,
+    /// The entry named another path (the zip copy, an old install) and now names this one.
+    Moved,
+}
+
+/// Makes sure the entry exists and names the running executable, without touching Task
+/// Manager's on/off mark when the entry is already right (a user who switched it off there
+/// keeps it off).
+pub fn ensure(args: &[&str]) -> io::Result<Ensured> {
+    let expected = current_command(args)?;
+    let registered = registered_command()?;
+    if !needs_refresh(registered.as_deref(), &expected) {
+        return Ok(Ensured::Unchanged);
+    }
+    if registered.is_none() {
+        enable(args)?;
+        return Ok(Ensured::Created);
+    }
+    write_run(&expected)?;
+    Ok(Ensured::Moved)
+}
+
 /// Registers the running executable with `args`. The path is quoted so a folder with
 /// spaces still starts.
 pub fn enable(args: &[&str]) -> io::Result<()> {
-    let exe = std::env::current_exe()?;
-    let mut command = format!("\"{}\"", exe.display());
-    for arg in args {
-        command.push(' ');
-        command.push_str(arg);
-    }
-    CURRENT_USER
-        .create(RUN_KEY)
-        .and_then(|key| key.set_string(VALUE_NAME, &command))
-        .map_err(io_error)?;
+    write_run(&current_command(args)?)?;
     // Clears a "disabled" mark left by Task Manager, which would silence the entry.
     CURRENT_USER
         .create(APPROVED_KEY)

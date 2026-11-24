@@ -36,6 +36,7 @@ mod start;
 mod tasks;
 #[cfg(test)]
 mod typegen;
+mod update;
 mod web;
 
 use std::{
@@ -84,6 +85,7 @@ pub use tasks::{
 };
 use tokio::net::TcpListener;
 use tokio_stream::wrappers::BroadcastStream;
+pub use update::{HttpsFetcher, ManifestFetcher, UpdateOffer, UpdateService, UpdateStatus};
 
 /// How the access token is kept.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -130,12 +132,15 @@ pub struct AppState {
     app: Option<Arc<dyn AppBridge>>,
     /// Skill files uploaded for import, waiting for the user's decision.
     imports: Arc<skill_exchange::ImportStaging>,
+    /// The optional check for a newer version (off until `app.update_url` is set).
+    update: Arc<UpdateService>,
 }
 
 impl AppState {
     pub fn new(tasks: TaskManager, token: String) -> Self {
         let tasks = Arc::new(tasks);
         tasks.bind();
+        let update = Arc::new(UpdateService::standard(tasks.data_dir()));
         Self {
             tasks,
             token: token.into(),
@@ -150,7 +155,19 @@ impl AppState {
             dialog_open: Arc::default(),
             app: None,
             imports: Arc::default(),
+            update,
         }
+    }
+
+    pub fn update(&self) -> Arc<UpdateService> {
+        self.update.clone()
+    }
+
+    /// Replaces the version check (tests use a fake that makes no request).
+    #[must_use]
+    pub fn with_update_service(mut self, update: UpdateService) -> Self {
+        self.update = Arc::new(update);
+        self
     }
 
     /// Requires `secret` (header `X-Kairos-Guard`) on every request that changes something.
@@ -293,6 +310,9 @@ pub fn router(state: AppState) -> Router {
         .route("/connections/{name}/login", post(connections_api::login))
         .route("/connections/{name}/login/cancel", post(connections_api::cancel_login))
         .route("/connections/{name}/logout", post(connections_api::logout))
+        .route("/update", get(update_status))
+        .route("/update/check", post(update_check))
+        .route("/update/open", post(update_open))
         .route("/app/quit", post(app_quit))
         .route("/app/quick/close", post(quick_close))
         .route("/app/quick/hold", post(quick_hold))
@@ -483,6 +503,13 @@ pub(crate) fn task_error(failure: TaskError) -> Response {
 #[derive(Serialize)]
 struct Info {
     version: &'static str,
+    /// Short git commit of the build (`unknown` when it was built without git).
+    commit: &'static str,
+    /// UTC build date, `YYYY-MM-DD`.
+    build_date: &'static str,
+    /// A newer version named by the update manifest, when `app.update_url` is set.
+    #[cfg_attr(test, ts(optional = nullable))]
+    update_available: Option<String>,
     model: String,
     effort: &'static str,
     default_workdir: String,
@@ -543,6 +570,9 @@ async fn info(State(state): State<AppState>) -> Json<Info> {
     let toolbox = tasks.toolbox();
     Json(Info {
         version: kairos_core::VERSION,
+        commit: kairos_core::GIT_COMMIT,
+        build_date: kairos_core::BUILD_DATE,
+        update_available: state.update.offer().map(|offer| offer.version),
         model: settings.model.clone(),
         effort: settings.effort.as_str(),
         default_workdir: tasks.default_workdir().display().to_string(),
@@ -1177,6 +1207,9 @@ async fn put_config(
         if let (Some(Ok(config)), Some(app)) = (&saved, &state.app) {
             app.apply_config(&config.running);
         }
+        if let Some(Ok(config)) = &saved {
+            state.update.set_url(&config.running.app.update_url);
+        }
         saved.map(|result| result.map(|config| config_api::view(&config)))
     })
     .await;
@@ -1193,6 +1226,29 @@ async fn put_config(
             error(StatusCode::SERVICE_UNAVAILABLE, "이 실행 방식에서는 설정을 바꿀 수 없습니다.")
         }
         Err(_) => error(StatusCode::INTERNAL_SERVER_ERROR, "설정을 저장하지 못했습니다."),
+    }
+}
+
+async fn update_status(State(state): State<AppState>) -> Json<UpdateStatus> {
+    Json(state.update.status())
+}
+
+/// "업데이트 확인": asks the manifest address now. Nothing is requested while none is set.
+async fn update_check(State(state): State<AppState>) -> Json<UpdateStatus> {
+    Json(state.update.check(chrono::Utc::now()).await)
+}
+
+/// Opens the download page of the version the last check found in the system browser. The
+/// address comes from the stored, validated manifest, never from the request.
+async fn update_open(State(state): State<AppState>) -> Response {
+    let Some(offer) = state.update.offer() else {
+        return error(StatusCode::NOT_FOUND, "열 수 있는 새 버전 정보가 없습니다.");
+    };
+    let browser = state.browser.clone();
+    let opened = tokio::task::spawn_blocking(move || browser.open(&offer.download_url)).await;
+    match opened {
+        Ok(Ok(())) => StatusCode::NO_CONTENT.into_response(),
+        _ => error(StatusCode::INTERNAL_SERVER_ERROR, "브라우저를 열지 못했습니다."),
     }
 }
 

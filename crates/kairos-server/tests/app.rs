@@ -637,3 +637,153 @@ async fn tasks_report_counts_for_the_tray() {
     wait_for(&fixture.app, &id, status_is("stopped")).await;
     assert_eq!(*counts.borrow(), kairos_server::Counts::default());
 }
+
+// ---- the optional new-version notice ----
+
+/// Serves a fixed manifest and counts the requests.
+struct FakeManifest {
+    body: String,
+    calls: Arc<AtomicUsize>,
+}
+
+impl kairos_server::ManifestFetcher for FakeManifest {
+    fn fetch<'a>(
+        &'a self,
+        _url: &'a str,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Vec<u8>, String>> + Send + 'a>>
+    {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        let body = self.body.clone().into_bytes();
+        Box::pin(async move { Ok(body) })
+    }
+}
+
+#[derive(Default)]
+struct FakeBrowser(Mutex<Vec<String>>);
+
+impl kairos_tools::mcp::oauth::BrowserOpener for FakeBrowser {
+    fn open(&self, url: &str) -> Result<(), String> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).push(url.to_owned());
+        Ok(())
+    }
+}
+
+const NEWER: &str =
+    r#"{"version":"99.0.0","notes":"<b>Big</b> news","download_url":"https://example.com/get"}"#;
+
+/// A fixture whose manifest fetch is a fake; the counter counts its requests.
+async fn update_fixture(body: &str) -> (Fixture, Arc<FakeBrowser>, Arc<AtomicUsize>) {
+    let server = MockServer::start(vec![]).await;
+    let base = fixture_with(&server, None);
+    let calls = Arc::new(AtomicUsize::new(0));
+    let service = kairos_server::UpdateService::new(
+        None,
+        Box::new(FakeManifest { body: body.to_owned(), calls: calls.clone() }),
+        kairos_core::VERSION,
+    );
+    let browser = Arc::new(FakeBrowser::default());
+    let state = base.state.clone().with_update_service(service).with_browser(browser.clone());
+    let fixture = Fixture { app: router(state.clone()), state, ..base };
+    (fixture, browser, calls)
+}
+
+#[tokio::test]
+async fn info_carries_the_version_commit_and_build_date() {
+    let server = MockServer::start(vec![]).await;
+    let fixture = fixture_with(&server, None);
+    let (status, info) = api(&fixture.app, "GET", "/api/info", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(info["version"], kairos_core::VERSION);
+    assert_eq!(info["commit"], kairos_core::GIT_COMMIT);
+    assert_eq!(info["build_date"], kairos_core::BUILD_DATE);
+    assert!(info["update_available"].is_null());
+}
+
+#[tokio::test]
+async fn the_update_check_is_off_and_silent_by_default() {
+    let (fixture, _browser, calls) = update_fixture(NEWER).await;
+    let (_, view) = api(&fixture.app, "GET", "/api/config", None).await;
+    assert_eq!(field(&view, "app.update_url")["default"], "");
+    assert_eq!(field(&view, "app.update_url")["kind"], "url");
+    assert_eq!(field(&view, "app.update_url")["restart"], false);
+    let (status, update) = api(&fixture.app, "GET", "/api/update", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(update["state"], "off");
+    assert_eq!(update["configured"], false);
+    assert_eq!(update["current"], kairos_core::VERSION);
+    // Even the button makes no request without an address.
+    let (_, update) = api(&fixture.app, "POST", "/api/update/check", None).await;
+    assert_eq!(update["state"], "off");
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    let (status, _) = api(&fixture.app, "POST", "/api/update/open", None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn a_saved_address_enables_the_check_and_a_newer_version_can_be_opened() {
+    let (fixture, browser, calls) = update_fixture(NEWER).await;
+    let put = |value: Value| {
+        api(&fixture.app, "PUT", "/api/config", Some(json!({"values": {"app.update_url": value}})))
+    };
+    let (status, view) = put(json!("https://example.com/latest.json")).await;
+    assert_eq!(status, StatusCode::OK, "{view}");
+    assert_eq!(field(&view, "app.update_url")["value"], "https://example.com/latest.json");
+    let (_, update) = api(&fixture.app, "GET", "/api/update", None).await;
+    assert_eq!(update["state"], "unchecked");
+    assert_eq!(calls.load(Ordering::SeqCst), 0, "saving the setting asks nothing");
+
+    let (_, update) = api(&fixture.app, "POST", "/api/update/check", None).await;
+    assert_eq!(update["state"], "available", "{update}");
+    assert_eq!(update["latest"]["version"], "99.0.0");
+    assert_eq!(update["latest"]["notes"], "<b>Big</b> news");
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    let (_, info) = api(&fixture.app, "GET", "/api/info", None).await;
+    assert_eq!(info["update_available"], "99.0.0");
+
+    // The page cannot choose the address: the body is ignored.
+    let (status, _) = api(
+        &fixture.app,
+        "POST",
+        "/api/update/open",
+        Some(json!({"url": "https://evil.example/"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert_eq!(
+        browser.0.lock().unwrap_or_else(PoisonError::into_inner).as_slice(),
+        ["https://example.com/get"]
+    );
+
+    // Clearing the address turns it all off again.
+    let (status, _) = put(Value::Null).await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, update) = api(&fixture.app, "GET", "/api/update", None).await;
+    assert_eq!(update["state"], "off");
+    let (_, info) = api(&fixture.app, "GET", "/api/info", None).await;
+    assert!(info["update_available"].is_null());
+}
+
+#[tokio::test]
+async fn update_addresses_that_are_not_https_are_refused() {
+    let (fixture, _browser, calls) = update_fixture(NEWER).await;
+    for bad in [
+        json!("http://example.com/latest.json"),
+        json!("ftp://example.com/x"),
+        json!("example.com/latest.json"),
+        json!("https://user:pw@example.com/x"),
+        json!("https://exa mple.com/x"),
+        json!(5),
+    ] {
+        let (status, body) = api(
+            &fixture.app,
+            "PUT",
+            "/api/config",
+            Some(json!({"values": {"app.update_url": bad.clone()}})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{bad}");
+        assert!(body["fields"]["app.update_url"].as_str().is_some_and(|m| !m.is_empty()));
+    }
+    assert!(!fixture.config_file().exists());
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+}

@@ -42,6 +42,8 @@ use crate::{
     },
 };
 
+use crate::update::{UpdateOffer, UpdateStatus};
+
 const FILE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../web/src/generated/api.ts");
 
 const HEADER: &str = "// Generated from the Rust API types in crates/kairos-server. Do not edit.\n\
@@ -74,6 +76,8 @@ fn render() -> String {
         ConnectionPatch::decl(&cfg),
         RecommendedView::decl(&cfg),
         AppInfo::decl(&cfg),
+        UpdateOffer::decl(&cfg),
+        UpdateStatus::decl(&cfg),
         Notable::decl(&cfg),
         PresenceBody::decl(&cfg),
         HoldBody::decl(&cfg),

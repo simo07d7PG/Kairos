@@ -656,6 +656,58 @@ kbd {
   color: var(--good);
 }
 
+.banner.quiet {
+  background: var(--surface-2);
+  color: var(--muted);
+}
+
+/* New-version notice (정보) */
+.update-available {
+  background: var(--accent-soft, var(--surface-2));
+  border: 1px solid var(--line);
+  color: var(--fg);
+}
+
+.update-available .update-sub {
+  color: var(--muted);
+}
+
+.update-notes {
+  margin: 8px 0 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 180px;
+  overflow-y: auto;
+  font-size: 13px;
+}
+
+.update-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  margin-top: 10px;
+}
+
+.update-actions .hint {
+  margin: 0;
+}
+
+.update-url-row {
+  display: flex;
+  gap: 8px;
+}
+
+.update-url-row input {
+  flex: 1;
+  min-width: 0;
+}
+
+.settings-button.update-note {
+  color: var(--accent);
+  font-size: 13px;
+}
+
 /* Home */
 .home {
   flex: 1;

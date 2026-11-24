@@ -21,7 +21,8 @@ interface Props {
   onRename: (id: string, title: string) => Promise<void>;
   onNew: () => void;
   onToggle: () => void;
-  onSettings: () => void;
+  /** Opens the settings, optionally at the 정보 section. */
+  onSettings: (section?: "about") => void;
   /** The main area shows the conversation, the 할 일 list or the 예약 list. */
   view: "chat" | "backlog" | "schedules";
   onView: (view: "backlog" | "schedules") => void;
@@ -281,7 +282,13 @@ export function Sidebar({
             <span className="grow-text">프로젝트 설정</span>
           </button>
         )}
-        <button type="button" className="settings-button" onClick={onSettings} disabled={!info}>
+        {info?.update_available && (
+          <button type="button" className="settings-button update-note" onClick={() => onSettings("about")}>
+            <Icon name="info" />
+            <span className="grow-text">새 버전 {info.update_available}</span>
+          </button>
+        )}
+        <button type="button" className="settings-button" onClick={() => onSettings()} disabled={!info}>
           <Icon name="gear" />
           <span>설정</span>
         </button>

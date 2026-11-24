@@ -21,7 +21,7 @@ use kairos_core::{
 };
 
 #[derive(Debug, Parser)]
-#[command(name = "kairos", version, about = "Kairos personal assistant core")]
+#[command(name = "kairos", version = kairos_core::LONG_VERSION, about = "Kairos personal assistant core")]
 struct Cli {
     /// Config file to use instead of the default location.
     #[arg(long, global = true, value_name = "FILE")]

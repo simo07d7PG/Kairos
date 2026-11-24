@@ -262,6 +262,34 @@ screen_indicator: boolean,
  */
 quit: boolean, };
 
+export type UpdateOffer = { version: string, 
+/**
+ * Plain text; never markup.
+ */
+notes: string, 
+/**
+ * An `https://` address, opened in the system browser on request.
+ */
+download_url: string, };
+
+export type UpdateStatus = { 
+/**
+ * `app.update_url` is set.
+ */
+configured: boolean, 
+/**
+ * `off` (no address), `unchecked`, `current`, `available` or `failed`.
+ */
+state: "off" | "unchecked" | "current" | "available" | "failed", 
+/**
+ * The running version.
+ */
+current: string, 
+/**
+ * RFC 3339, when the last check ended.
+ */
+checked_at?: string | null, latest?: UpdateOffer | null, error?: string | null, };
+
 export type Notable = { task_id: string, 
 /**
  * The conversation's title.
@@ -284,7 +312,19 @@ export type PresenceBody = { task?: string | null, focused: boolean, };
 
 export type HoldBody = { hold: boolean, };
 
-export type Info = { version: string, model: string, effort: string, default_workdir: string, data_dir: string, api_key: boolean, 
+export type Info = { version: string, 
+/**
+ * Short git commit of the build (`unknown` when it was built without git).
+ */
+commit: string, 
+/**
+ * UTC build date, `YYYY-MM-DD`.
+ */
+build_date: string, 
+/**
+ * A newer version named by the update manifest, when `app.update_url` is set.
+ */
+update_available?: string | null, model: string, effort: string, default_workdir: string, data_dir: string, api_key: boolean, 
 /**
  * `"env"` or `"store"`; the environment variable wins over the store.
  */
@@ -558,7 +598,7 @@ key: string,
  */
 group: string, 
 /**
- * `text`, `model`, `choice`, `int`, `float`, `bool`, `multi`, `list`, `path`, `shortcut` or `hours`.
+ * `text`, `model`, `choice`, `int`, `float`, `bool`, `multi`, `list`, `path`, `shortcut`, `hours` or `url`.
  */
 kind: string, 
 /**

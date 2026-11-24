@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { KeyForm } from "./KeyForm";
 import { SettingsConnections } from "./SettingsConnections";
 import { Icon, type IconName } from "./icons";
+import { About } from "./SettingsAbout";
 import { SettingsApp } from "./SettingsApp";
 import { SettingsGeneral } from "./SettingsGeneral";
 import { SettingsMemory } from "./SettingsMemory";
@@ -19,9 +20,11 @@ interface Props {
   onAuthError: () => void;
   /** Opens a conversation (from the usage list) and closes the settings. */
   onOpenTask: (id: string) => void;
+  /** The section to show first. */
+  initial?: Section;
 }
 
-type Section = "general" | "connections" | "proactive" | "app" | "security" | "key" | "memory" | "skills" | "rules" | "usage" | "about";
+export type Section = "general" | "connections" | "proactive" | "app" | "security" | "key" | "memory" | "skills" | "rules" | "usage" | "about";
 
 const SECTIONS: { id: Section; label: string; icon: IconName }[] = [
   { id: "general", label: "일반", icon: "sliders" },
@@ -44,8 +47,8 @@ function keyStatus(info: Info): string {
   return "있음";
 }
 
-export function Settings({ info, onChanged, onClose, onAuthError, onOpenTask }: Props) {
-  const [section, setSection] = useState<Section>("general");
+export function Settings({ info, onChanged, onClose, onAuthError, onOpenTask, initial = "general" }: Props) {
+  const [section, setSection] = useState<Section>(initial);
   const dialog = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -103,51 +106,9 @@ export function Settings({ info, onChanged, onClose, onAuthError, onOpenTask }: 
           {section === "skills" && <SettingsSkills info={info} onAuthError={onAuthError} />}
           {section === "rules" && <SettingsRules onAuthError={onAuthError} />}
           {section === "usage" && <SettingsUsage onAuthError={onAuthError} onOpenTask={onOpenTask} />}
-          {section === "about" && <About info={info} />}
+          {section === "about" && <About info={info} onChanged={onChanged} onAuthError={onAuthError} />}
         </div>
       </div>
     </div>
-  );
-}
-
-function About({ info }: { info: Info }) {
-  return (
-    <>
-      <section>
-        <h3>Kairos</h3>
-        <dl className="facts">
-          <dt>버전</dt>
-          <dd>{info.version}</dd>
-          <dt>데이터 폴더</dt>
-          <dd>{info.data_dir}</dd>
-        </dl>
-        <p className="hint">대화 기록, 기억, 배운 절차, 로그가 데이터 폴더에 저장됩니다. 설정 화면에서 모두 볼 수 있어 폴더를 직접 열 일은 없습니다.</p>
-      </section>
-      <section>
-        <h3>단축키</h3>
-        <dl className="facts">
-          <dt>새 대화</dt>
-          <dd>
-            <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>O</kbd> 또는 <kbd>Ctrl</kbd> + <kbd>N</kbd>
-          </dd>
-          <dt>보내기</dt>
-          <dd>
-            <kbd>Enter</kbd> (줄 바꿈은 <kbd>Shift</kbd> + <kbd>Enter</kbd>)
-          </dd>
-          <dt>닫기</dt>
-          <dd>
-            <kbd>Esc</kbd>
-          </dd>
-          {info.desktop && (
-            <>
-              <dt>화면 조작 중단</dt>
-              <dd>
-                <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>Esc</kbd>
-              </dd>
-            </>
-          )}
-        </dl>
-      </section>
-    </>
   );
 }

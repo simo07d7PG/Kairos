@@ -99,7 +99,8 @@ jobs:
           path: ${{ runner.temp }}\kairos-sandbox
           if-no-files-found: warn
 
-  # Downloadable Windows build: double-click Kairos.exe, no build needed.
+  # Downloadable Windows builds: the setup program (installer) and the portable zip
+  # (double-click Kairos.exe, no build needed).
   windows-app:
     name: Windows app
     runs-on: windows-latest
@@ -109,7 +110,9 @@ jobs:
         with:
           node-version: 22
           cache: npm
-          cache-dependency-path: web/package-lock.json
+          cache-dependency-path: |
+            web/package-lock.json
+            packaging/package-lock.json
       - name: Build web UI
         working-directory: web
         run: |
@@ -131,10 +134,41 @@ jobs:
           name: kairos-windows
           path: dist/
           if-no-files-found: error
+      # The Tauri CLI comes from npm, pinned to an exact version in packaging/package-lock.json:
+      # it is a prebuilt binary, so this takes seconds, where `cargo install tauri-cli` would
+      # compile for several minutes on every cold cache.
+      - name: Install Tauri CLI
+        working-directory: packaging
+        run: npm ci --no-audit --no-fund
+      # NSIS installer for the current user. The web UI is already built above, and the build
+      # script of kairos-app refuses to continue without it (KAIROS_REQUIRE_WEB_UI). The CLI
+      # built above is added to the installation by tauri.bundle.conf.json.
+      - name: Build installer
+        shell: pwsh
+        working-directory: crates/kairos-app
+        env:
+          KAIROS_REQUIRE_WEB_UI: "1"
+        run: |
+          & ..\..\packaging\node_modules\.bin\tauri.cmd --version
+          & ..\..\packaging\node_modules\.bin\tauri.cmd build --ci --bundles nsis --config tauri.bundle.conf.json -- --locked
+          if ($LASTEXITCODE -ne 0) { throw "tauri build failed with exit code $LASTEXITCODE" }
+          $bundle = Join-Path $env:GITHUB_WORKSPACE 'target\release\bundle'
+          Get-ChildItem $bundle -Recurse -File | Format-Table FullName, Length -AutoSize | Out-String -Width 300 | Write-Host
+          $setup = Get-ChildItem (Join-Path $bundle 'nsis') -Filter '*-setup.exe' | Select-Object -First 1
+          if (-not $setup) { throw "no *-setup.exe under $bundle\nsis" }
+          "KAIROS_SETUP=$($setup.FullName)" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+          "installer: $($setup.FullName) ($($setup.Length) bytes)" | Write-Host
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kairos-setup
+          path: target/release/bundle/nsis/*-setup.exe
+          if-no-files-found: error
       # Starts the app with no API key, checks the server and the window, and screenshots it.
+      # Then installs the setup program for the current user, starts the installed app with the
+      # same checks, and uninstalls it again.
       - name: Launch check
         shell: pwsh
-        run: .github/scripts/windows-smoke.ps1
+        run: .github/scripts/windows-smoke.ps1 -Installer $env:KAIROS_SETUP
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -144,6 +178,7 @@ jobs:
             ${{ runner.temp }}\kairos-smoke\data\logs
             ${{ runner.temp }}\kairos-smoke\data-hidden\logs
             ${{ runner.temp }}\kairos-smoke\data-banner\logs
+            ${{ runner.temp }}\kairos-smoke\data-installed\logs
             ${{ runner.temp }}\kairos-smoke\summary.txt
           if-no-files-found: warn
 

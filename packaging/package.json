@@ -1,0 +1,8 @@
+{
+  "name": "kairos-packaging",
+  "private": true,
+  "description": "Pins the Tauri CLI that builds the Windows installer (see docs/RELEASING.md). Not part of the web UI.",
+  "devDependencies": {
+    "@tauri-apps/cli": "2.12.6"
+  }
+}
