@@ -23,7 +23,20 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
+    env:
+      # CI never debugs these builds; no debug info and no incremental data keep target/ small.
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_PROFILE_TEST_DEBUG: 0
+      CARGO_INCREMENTAL: 0
     steps:
+      # The debug build of the workspace plus the cache save do not fit in the runner's free disk
+      # otherwise. These toolchains are preinstalled and unused here (Node, pwsh, Rust and apt stay).
+      - name: Free disk space
+        if: runner.os == 'Linux'
+        run: |
+          df -h /
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /opt/hostedtoolcache/CodeQL
+          df -h /
       - uses: actions/checkout@v4
       # Catches PowerShell parse errors in the Windows scripts before the slow Windows job.
       - name: PowerShell syntax
@@ -98,6 +111,12 @@ jobs:
           name: kairos-sandbox-probe
           path: ${{ runner.temp }}\kairos-sandbox
           if-no-files-found: warn
+      # Last step before the cache post-step, which writes the cache and needs free disk.
+      - name: Disk usage
+        if: always() && runner.os == 'Linux'
+        run: |
+          df -h /
+          du -sh target 2>/dev/null || true
 
   # Downloadable Windows builds: the setup program (installer) and the portable zip
   # (double-click Kairos.exe, no build needed).
@@ -105,6 +124,8 @@ jobs:
     name: Windows app
     runs-on: windows-latest
     timeout-minutes: 40
+    env:
+      CARGO_INCREMENTAL: 0
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
