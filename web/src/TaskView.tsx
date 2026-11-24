@@ -1,35 +1,46 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ApprovalCard, QuestionCard, ResultLine } from "./Cards";
+import { CopyButton } from "./CodeBlock";
 import { SentAttachments } from "./Attachments";
 import { ChatComposer } from "./ChatComposer";
 import { Markdown } from "./Markdown";
+import { PlanPinned, PlanSummary } from "./PlanView";
+import { PreviewPanel } from "./Preview";
 import { ResultFiles } from "./ResultFiles";
+import { ScreenViewer } from "./Screens";
 import { StepGroup } from "./Steps";
 import { AuthError, api, followTask } from "./api";
 import { STATUS_LABEL, formatCost, statusTone, titleOf } from "./format";
 import { Icon } from "./icons";
-import { apply, build, emptyTimeline, toBlocks, type Block, type Timeline } from "./timeline";
-import { ACTIVE, RESUMABLE, type AttachmentInfo, type TaskSummary } from "./types";
+import { attachmentTarget, workFileTarget, type PreviewTarget } from "./preview";
+import { apply, build, emptyTimeline, screenFiles, toBlocks, type Block, type Timeline } from "./timeline";
+import { ACTIVE, RESUMABLE, type AttachmentInfo, type PlanStep, type TaskSummary } from "./types";
 
 interface Props {
   taskId: string;
+  /** The server's data folder, so attachments can be opened from the preview. */
+  dataDir: string | null;
   onAuthError: () => void;
   onSummary: (summary: TaskSummary) => void;
   onDeleted: () => void;
 }
 
-export function TaskView({ taskId, onAuthError, onSummary, onDeleted }: Props) {
+export function TaskView({ taskId, dataDir, onAuthError, onSummary, onDeleted }: Props) {
   const [summary, setSummary] = useState<TaskSummary | null>(null);
   const [timeline, setTimeline] = useState<Timeline>(emptyTimeline);
   const [error, setError] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
   const [showJump, setShowJump] = useState(false);
+  const [plan, setPlan] = useState<PlanStep[]>([]);
+  const [preview, setPreview] = useState<PreviewTarget | null>(null);
+  const [viewing, setViewing] = useState<string | null>(null);
   const scroller = useRef<HTMLDivElement>(null);
   const stickToBottom = useRef(true);
 
   useEffect(() => {
     const controller = new AbortController();
     setSummary(null);
+    setPlan([]);
     setTimeline(emptyTimeline);
     setError(null);
     stickToBottom.current = true;
@@ -38,10 +49,13 @@ export function TaskView({ taskId, onAuthError, onSummary, onDeleted }: Props) {
       {
         onSnapshot: (snapshot) => {
           setSummary(snapshot.task);
+          setPlan(snapshot.plan ?? []);
           setTimeline(build(snapshot.events));
         },
         onEvent: (event) => {
           setTimeline((current) => apply(current, event));
+          if (event.type === "plan") setPlan(event.steps);
+          if (event.type === "user_message") setPlan([]);
           setSummary((current) => {
             if (!current) return current;
             const next = { ...current };
@@ -139,6 +153,17 @@ export function TaskView({ taskId, onAuthError, onSummary, onDeleted }: Props) {
 
   const active = summary ? ACTIVE.has(summary.status) : false;
   const blocks = useMemo(() => toBlocks(timeline.items, active), [timeline.items, active]);
+  const screens = useMemo(() => screenFiles(timeline.items), [timeline.items]);
+  const closeViewer = useCallback(() => setViewing(null), []);
+  const closePreview = useCallback(() => setPreview(null), []);
+  const previewPath = useCallback((path: string) => {
+    const base = path.split(/[\\/]/).pop() || path;
+    setPreview(workFileTarget(base, path, null));
+  }, []);
+  const previewAttachment = useCallback(
+    (item: AttachmentInfo) => setPreview(attachmentTarget(item.name, item.size, taskId, dataDir)),
+    [taskId, dataDir],
+  );
 
   if (!summary) {
     return (
@@ -154,6 +179,7 @@ export function TaskView({ taskId, onAuthError, onSummary, onDeleted }: Props) {
   const answer = (id: number, text: string) => void run(() => api.answer(taskId, id, text));
 
   return (
+    <div className={`task-layout ${preview ? "with-preview" : ""}`}>
     <div className="conv">
       <header className="conv-header">
         <h1 className="conv-name" title={summary.prompt}>
@@ -177,7 +203,12 @@ export function TaskView({ taskId, onAuthError, onSummary, onDeleted }: Props) {
       <div className="conv-body">
       <div className="conv-scroll" ref={scroller} onScroll={onScroll}>
         <div className="conv-column">
-          <UserTurn taskId={taskId} text={summary.prompt} attachments={summary.attachments ?? []} />
+          <UserTurn
+            taskId={taskId}
+            text={summary.prompt}
+            attachments={summary.attachments ?? []}
+            onPreview={previewAttachment}
+          />
           {blocks.map((block, index) => (
             <BlockView
               key={index}
@@ -187,6 +218,10 @@ export function TaskView({ taskId, onAuthError, onSummary, onDeleted }: Props) {
               waiting={waiting}
               onApprove={approve}
               onAnswer={answer}
+              onPreview={setPreview}
+              onPreviewPath={previewPath}
+              onPreviewAttachment={previewAttachment}
+              onOpenScreen={setViewing}
             />
           ))}
           {summary.status === "running" && (
@@ -215,6 +250,7 @@ export function TaskView({ taskId, onAuthError, onSummary, onDeleted }: Props) {
 
       <div className="conv-dock">
         <div className="dock-inner">
+          {active && plan.length > 0 && <PlanPinned steps={plan} />}
           {resumable && (
             <div className="resume-bar">
               <span>작업이 끝나기 전에 멈췄습니다.</span>
@@ -234,14 +270,27 @@ export function TaskView({ taskId, onAuthError, onSummary, onDeleted }: Props) {
         </div>
       </div>
     </div>
+    {preview && <PreviewPanel taskId={taskId} target={preview} onClose={closePreview} />}
+    {viewing && <ScreenViewer taskId={taskId} files={screens} start={viewing} onClose={closeViewer} />}
+    </div>
   );
 }
 
-function UserTurn({ taskId, text, attachments }: { taskId: string; text: string; attachments: AttachmentInfo[] }) {
+function UserTurn({
+  taskId,
+  text,
+  attachments,
+  onPreview,
+}: {
+  taskId: string;
+  text: string;
+  attachments: AttachmentInfo[];
+  onPreview: (item: AttachmentInfo) => void;
+}) {
   return (
     <div className="user-turn">
       <div className="user-stack">
-        <SentAttachments taskId={taskId} items={attachments} />
+        <SentAttachments taskId={taskId} items={attachments} onPreview={onPreview} />
         <div className="user-bubble">{text}</div>
       </div>
     </div>
@@ -255,20 +304,50 @@ interface BlockProps {
   waiting: boolean;
   onApprove: (id: number, approved: boolean) => void;
   onAnswer: (id: number, answer: string) => void;
+  onPreview: (target: PreviewTarget) => void;
+  onPreviewPath: (path: string) => void;
+  onPreviewAttachment: (item: AttachmentInfo) => void;
+  onOpenScreen: (file: string) => void;
 }
 
-function BlockView({ taskId, block, active, waiting, onApprove, onAnswer }: BlockProps) {
+function BlockView({
+  taskId,
+  block,
+  active,
+  waiting,
+  onApprove,
+  onAnswer,
+  onPreview,
+  onPreviewPath,
+  onPreviewAttachment,
+  onOpenScreen,
+}: BlockProps) {
   switch (block.kind) {
     case "user":
-      return <UserTurn taskId={taskId} text={block.text} attachments={block.attachments} />;
+      return <UserTurn taskId={taskId} text={block.text} attachments={block.attachments} onPreview={onPreviewAttachment} />;
     case "text":
       return (
         <div className="assistant-text">
           <Markdown text={block.text} />
+          <div className="answer-actions">
+            <CopyButton text={block.text} label="답변 복사" className="copy-button subtle" />
+          </div>
         </div>
       );
     case "steps":
-      return <StepGroup steps={block.steps} running={block.running} active={active} waiting={waiting} />;
+      return (
+        <StepGroup
+          taskId={taskId}
+          steps={block.steps}
+          running={block.running}
+          active={active}
+          waiting={waiting}
+          onOpenScreen={onOpenScreen}
+          onPreviewPath={onPreviewPath}
+        />
+      );
+    case "plan":
+      return <PlanSummary steps={block.steps} />;
     case "approval":
       return <ApprovalCard item={block} active={active} onApprove={onApprove} />;
     case "question":
@@ -276,7 +355,7 @@ function BlockView({ taskId, block, active, waiting, onApprove, onAnswer }: Bloc
     case "notice":
       return <p className="notice">{block.text}</p>;
     case "files":
-      return <ResultFiles taskId={taskId} files={block.files} />;
+      return <ResultFiles taskId={taskId} files={block.files} onPreview={onPreview} />;
     case "result":
       return <ResultLine item={block} />;
   }

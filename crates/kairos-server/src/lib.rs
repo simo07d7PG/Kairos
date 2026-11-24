@@ -12,6 +12,7 @@ mod attachments;
 mod changes;
 mod keys;
 mod native;
+mod preview;
 mod start;
 mod tasks;
 #[cfg(test)]
@@ -132,6 +133,8 @@ pub fn router(state: AppState) -> Router {
         .route("/tasks/{id}/messages", post(send_message))
         .route("/tasks/{id}/open", post(open_in_desktop))
         .route("/tasks/{id}/attachments/{name}", get(attachment))
+        .route("/tasks/{id}/screens/{name}", get(screen))
+        .route("/tasks/{id}/file", get(task_file))
         .route("/uploads", post(upload))
         .route("/dialogs/folder", post(pick_folder))
         .route("/tasks/{id}/approvals/{request}", post(approve))
@@ -558,6 +561,98 @@ async fn attachment(
     headers
         .insert(header::CACHE_CONTROL, header::HeaderValue::from_static("private, max-age=3600"));
     if kind.is_none() {
+        headers.insert(header::CONTENT_DISPOSITION, header::HeaderValue::from_static("attachment"));
+    }
+    response
+}
+
+/// A screenshot Claude took during the task, for the timeline and its viewer.
+/// Only the numbered PNG files in that task's screens folder are served.
+async fn screen(
+    State(state): State<AppState>,
+    UrlPath((id, name)): UrlPath<(String, String)>,
+) -> Response {
+    let path = match state.tasks().screen_file(&id, &name) {
+        Ok(path) => path,
+        Err(failure) => return task_error(failure),
+    };
+    let Ok(bytes) = tokio::fs::read(&path).await else {
+        return error(StatusCode::NOT_FOUND, "파일을 읽을 수 없습니다.");
+    };
+    if attachments::image_type(&bytes[..bytes.len().min(32)]) != Some("image/png") {
+        return error(StatusCode::NOT_FOUND, "파일을 읽을 수 없습니다.");
+    }
+    let mut response = Response::new(Body::from(bytes));
+    let headers = response.headers_mut();
+    headers.insert(header::CONTENT_TYPE, header::HeaderValue::from_static("image/png"));
+    headers.insert(header::X_CONTENT_TYPE_OPTIONS, header::HeaderValue::from_static("nosniff"));
+    headers
+        .insert(header::CACHE_CONTROL, header::HeaderValue::from_static("private, max-age=3600"));
+    response
+}
+
+#[derive(Deserialize)]
+struct FileQuery {
+    #[serde(default)]
+    path: String,
+    /// `attachments` reads from the task's attachments folder, by name. Otherwise
+    /// the path is in the working folder (relative, or absolute).
+    #[serde(default)]
+    from: String,
+}
+
+/// A file of the task for the preview panel. Same containment as `open`; the
+/// content type comes from a short list (see `preview`), and a file over the
+/// size cap answers 413 with its size.
+async fn task_file(
+    State(state): State<AppState>,
+    UrlPath(id): UrlPath<String>,
+    Query(query): Query<FileQuery>,
+) -> Response {
+    if query.path.trim().is_empty() {
+        return error(StatusCode::BAD_REQUEST, "파일 경로가 필요합니다.");
+    }
+    let target = if query.from == "attachments" {
+        state.tasks().attachment_file(&id, &query.path)
+    } else {
+        state.tasks().open_target(&id, Some(&query.path))
+    };
+    let path = match target {
+        Ok(path) => path,
+        Err(failure) => return task_error(failure),
+    };
+    if !path.is_file() {
+        return error(StatusCode::BAD_REQUEST, "폴더는 미리 볼 수 없습니다.");
+    }
+    let read = tokio::task::spawn_blocking(move || preview::read(&path)).await;
+    let (content_type, bytes) = match read {
+        Ok(Ok(preview::Preview::File { content_type, bytes })) => (content_type, bytes),
+        Ok(Ok(preview::Preview::TooLarge { size })) => {
+            let message = format!(
+                "파일이 커서 미리 볼 수 없습니다 ({}MB 초과).",
+                preview::MAX_PREVIEW_BYTES / (1024 * 1024)
+            );
+            return (
+                StatusCode::PAYLOAD_TOO_LARGE,
+                Json(json!({ "error": message, "size": size })),
+            )
+                .into_response();
+        }
+        Ok(Err(_)) | Err(_) => {
+            return error(StatusCode::NOT_FOUND, "파일을 읽을 수 없습니다.");
+        }
+    };
+    let mut response = Response::new(Body::from(bytes));
+    let headers = response.headers_mut();
+    headers.insert(header::CONTENT_TYPE, header::HeaderValue::from_static(content_type));
+    headers.insert(header::X_CONTENT_TYPE_OPTIONS, header::HeaderValue::from_static("nosniff"));
+    // If a response is ever opened as a page, it can do nothing.
+    headers.insert(
+        header::CONTENT_SECURITY_POLICY,
+        header::HeaderValue::from_static("sandbox; default-src 'none'"),
+    );
+    headers.insert(header::CACHE_CONTROL, header::HeaderValue::from_static("no-store"));
+    if content_type == preview::BINARY {
         headers.insert(header::CONTENT_DISPOSITION, header::HeaderValue::from_static("attachment"));
     }
     response

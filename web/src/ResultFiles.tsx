@@ -4,11 +4,20 @@ import { useState } from "react";
 import { api } from "./api";
 import { formatSize, runsCode, splitPath } from "./format";
 import { Icon } from "./icons";
+import { workFileTarget, type PreviewTarget } from "./preview";
 import type { ChangedFile } from "./types";
 
 const SHOWN = 5;
 
-export function ResultFiles({ taskId, files }: { taskId: string; files: ChangedFile[] }) {
+export function ResultFiles({
+  taskId,
+  files,
+  onPreview,
+}: {
+  taskId: string;
+  files: ChangedFile[];
+  onPreview: (target: PreviewTarget) => void;
+}) {
   const [all, setAll] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const shown = all ? files : files.slice(0, SHOWN);
@@ -35,10 +44,15 @@ export function ResultFiles({ taskId, files }: { taskId: string; files: ChangedF
               <span className="rf-icon">
                 <Icon name="file" size={16} />
               </span>
-              <span className="rf-name" title={file.path}>
+              <button
+                type="button"
+                className="rf-name"
+                title={`${file.path} 미리 보기`}
+                onClick={() => onPreview(workFileTarget(base, file.path, file.size))}
+              >
                 {dir && <span className="rf-dir">{dir}</span>}
                 {base}
-              </span>
+              </button>
               <span className="rf-size">{formatSize(file.size)}</span>
               <span className="rf-actions">
                 {!runsCode(base) && (

@@ -49,7 +49,7 @@ fn respond(path: &str, body: &'static [u8], immutable: bool) -> Response {
     headers.insert(
         header::CONTENT_SECURITY_POLICY,
         HeaderValue::from_static(
-            "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; frame-ancestors 'none'",
+            "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; frame-src blob:; frame-ancestors 'none'",
         ),
     );
     let cache = if immutable { "public, max-age=31536000, immutable" } else { "no-cache" };
@@ -78,6 +78,19 @@ pub async fn static_file(uri: Uri) -> Response {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_policy_stays_strict() {
+        let response = respond("index.html", b"x", false);
+        let policy = response.headers()[header::CONTENT_SECURITY_POLICY].to_str().expect("csp");
+        assert!(policy.starts_with("default-src 'self';"));
+        // Previews of PDFs come from blob: URLs; nothing else loosens.
+        assert!(policy.contains("frame-src blob:"));
+        for forbidden in ["unsafe-eval", "script-src", "*"] {
+            assert!(!policy.contains(forbidden), "{forbidden} in {policy}");
+        }
+        assert_eq!(content_type("assets/KaTeX_Main-Regular-B22Nviop.woff2"), "font/woff2");
+    }
 
     #[test]
     fn content_types_cover_built_assets() {

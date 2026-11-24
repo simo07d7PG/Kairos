@@ -25,9 +25,17 @@ export type TaskSummary = { id: string, prompt: string, workdir: string, status:
  */
 attachments: Array<AttachmentInfo>, };
 
-export type TaskEvent = { "type": "turn_started", turn: number, } | { "type": "block_started", kind: string, } | { "type": "text", text: string, } | { "type": "thinking", text: string, } | { "type": "retrying", attempt: number, } | { "type": "tool_started", name: string, summary: string, } | { "type": "tool_finished", ok: boolean, output: string, } | { "type": "turn_finished", cost_usd: number, } | { "type": "server_tool", name: string, } | { "type": "waiting", reason: string, } | { "type": "approval_requested", id: number, action: string, reasons: Array<string>, } | { "type": "approval_resolved", id: number, approved: boolean, } | { "type": "question_asked", id: number, question: string, } | { "type": "question_answered", id: number, answer: string | null, } | { "type": "resumed" } | { "type": "user_message", text: string, attachments: Array<AttachmentInfo>, } | { "type": "files_changed", files: Array<ChangedFile>, } | { "type": "finished", status: Status, message: string, answer: string | null, transcript: string | null, };
+export type PlanStatus = "pending" | "in_progress" | "done" | "skipped";
 
-export type TaskSnapshot = { task: TaskSummary, events: Array<TaskEvent>, };
+export type PlanStep = { text: string, status: PlanStatus, };
+
+export type TaskEvent = { "type": "turn_started", turn: number, } | { "type": "block_started", kind: string, } | { "type": "text", text: string, } | { "type": "thinking", text: string, } | { "type": "retrying", attempt: number, } | { "type": "tool_started", name: string, summary: string, } | { "type": "tool_finished", ok: boolean, output: string, } | { "type": "turn_finished", cost_usd: number, } | { "type": "server_tool", name: string, } | { "type": "waiting", reason: string, } | { "type": "approval_requested", id: number, action: string, reasons: Array<string>, } | { "type": "approval_resolved", id: number, approved: boolean, } | { "type": "question_asked", id: number, question: string, } | { "type": "question_answered", id: number, answer: string | null, } | { "type": "resumed" } | { "type": "user_message", text: string, attachments: Array<AttachmentInfo>, } | { "type": "files_changed", files: Array<ChangedFile>, } | { "type": "screenshot", file: string, } | { "type": "screens_dropped", count: number, } | { "type": "plan", steps: Array<PlanStep>, } | { "type": "finished", status: Status, message: string, answer: string | null, transcript: string | null, };
+
+export type TaskSnapshot = { task: TaskSummary, events: Array<TaskEvent>, 
+/**
+ * Claude's latest plan checklist for the current run; empty when it made none.
+ */
+plan: Array<PlanStep>, };
 
 export type McpInfo = { name: string, tools: number | null, error: string | null, };
 

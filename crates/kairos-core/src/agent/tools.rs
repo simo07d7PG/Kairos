@@ -1,6 +1,10 @@
 //! Tool definitions sent to Claude and the code that runs each tool call.
 
-use std::{path::Path, sync::Arc, time::Duration};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
 
 use base64::Engine;
 use kairos_desktop::{Action, Desktop, DesktopError};
@@ -9,7 +13,7 @@ use kairos_tools::{editor, mcp, memory, shell, skills};
 use serde_json::{Value, json};
 use tokio::sync::OwnedMutexGuard;
 
-use super::{AgentEvent, ApprovalRequest, Host, Settings};
+use super::{AgentEvent, ApprovalRequest, Host, Settings, plan, screens};
 use crate::{
     config::{DesktopApproval, McpApproval, MemoryApproval, ShellApproval},
     policy,
@@ -18,6 +22,7 @@ use crate::{
 
 pub(super) const SHELL_TOOL: &str = "shell";
 pub(super) const ASK_TOOL: &str = "ask_user";
+pub(super) const PLAN_TOOL: &str = "update_plan";
 pub(super) const UI_TOOL: &str = "ui_elements";
 pub(super) const COMPUTER_TOOLSET: &str = "computer";
 
@@ -114,6 +119,32 @@ pub(super) fn definitions(settings: &Settings, toolbox: &Toolbox, offered: Offer
                 "required": ["question"],
             },
         }),
+        json!({
+            "name": PLAN_TOOL,
+            "description": "Keep a short checklist of your steps, shown to the user while you work. Each call \
+                replaces the whole list, so send every step each time. Use it for work with three or more \
+                distinct steps: make the list before you start, keep exactly one step `in_progress`, and call \
+                it again as each step finishes (`done`) or is dropped (`skipped`). Do not use it for trivial \
+                tasks or to report results. It changes nothing outside the task and needs no approval.",
+            "input_schema": {
+                "type": "object",
+                "properties": {
+                    "steps": {
+                        "type": "array",
+                        "description": format!("The complete list, in order, at most {} steps.", plan::MAX_STEPS),
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "text": {"type": "string", "description": "One short line saying what the step does."},
+                                "status": {"type": "string", "enum": ["pending", "in_progress", "done", "skipped"]},
+                            },
+                            "required": ["text", "status"],
+                        },
+                    },
+                },
+                "required": ["steps"],
+            },
+        }),
     ];
     if offered.desktop {
         tools.push(json!({
@@ -190,9 +221,15 @@ pub(super) struct TaskState {
     /// The task has read content from outside (web, MCP, the screen) that
     /// could carry planted instructions.
     outside_content: bool,
+    /// Number the next saved screenshot gets.
+    next_screen: u32,
 }
 
 impl TaskState {
+    pub(super) fn new(next_screen: u32) -> Self {
+        Self { next_screen, ..Self::default() }
+    }
+
     pub(super) fn saw_outside_content(&mut self) {
         self.outside_content = true;
     }
@@ -227,6 +264,8 @@ pub(super) struct Context<'a, H> {
     pub workdir: &'a Path,
     /// Name of the task directory, recorded with memory writes.
     pub task_id: &'a str,
+    /// Where screenshots are kept (`<task dir>/screens`).
+    pub screens_dir: PathBuf,
     /// Emergency stop presses counted before the task started.
     pub stop_baseline: u64,
 }
@@ -283,6 +322,7 @@ pub(super) fn describe(tool: &ToolUse<'_>) -> (String, String) {
             editor::Command::parse(tool.input).map(|c| c.summary()).unwrap_or_default()
         }
         ASK_TOOL => field("question"),
+        PLAN_TOOL => plan::parse(tool.input).map(|steps| plan::summary(&steps)).unwrap_or_default(),
         UI_TOOL => "list controls of the window in front".to_owned(),
         memory::TOOL_NAME => {
             let path = field("path");
@@ -320,6 +360,7 @@ pub(super) async fn execute<H: Host>(
             SHELL_TOOL => run_shell(ctx, tool.input).await.into(),
             editor::TOOL_NAME => run_editor(ctx, tool.input).await.into(),
             ASK_TOOL => ask_user(ctx, tool.input).await.into(),
+            PLAN_TOOL => update_plan(ctx, tool.input).into(),
             memory::TOOL_NAME => run_memory(ctx, state, tool.input).await,
             skills::TOOL_NAME => run_skill(ctx, state, tool.input).await.into(),
             UI_TOOL => run_ui_elements(ctx, state, tool.input).await,
@@ -410,6 +451,12 @@ async fn ask_user<H: Host>(ctx: &Context<'_, H>, input: &Value) -> Result<String
         Some(answer) if !answer.trim().is_empty() => Ok(answer),
         _ => Err("The user is not available to answer. Continue with your best judgment and state the assumption in your final report.".to_owned()),
     }
+}
+
+fn update_plan<H: Host>(ctx: &Context<'_, H>, input: &Value) -> Result<String, String> {
+    let steps = plan::parse(input)?;
+    ctx.host.event(AgentEvent::Plan { steps: &steps });
+    Ok(plan::acknowledge(&steps))
 }
 
 async fn run_memory<H: Host>(ctx: &Context<'_, H>, state: &TaskState, input: &Value) -> Step {
@@ -692,6 +739,7 @@ async fn run_computer<H: Host>(
             match shot {
                 Ok(shot) => {
                     state.saw_outside_content();
+                    keep_screenshot(ctx, state, shot.png.clone()).await;
                     let data = base64::engine::general_purpose::STANDARD.encode(&shot.png);
                     Step::Done { content: json!([Block::png_image(data)]), is_error: false }
                 }
@@ -712,6 +760,29 @@ async fn run_computer<H: Host>(
                 Err(error) => text(format!("Error: {error}"), true),
             }
         }
+    }
+}
+
+/// Saves a screenshot in the task directory and tells the host. A failure is
+/// only logged; Claude still gets the image.
+async fn keep_screenshot<H: Host>(ctx: &Context<'_, H>, state: &mut TaskState, png: Vec<u8>) {
+    let dir = ctx.screens_dir.clone();
+    let number = state.next_screen;
+    let saved =
+        tokio::task::spawn_blocking(move || screens::save(&dir, number, &png, screens::MAX_KEPT))
+            .await;
+    match saved {
+        Ok(Ok(saved)) => {
+            state.next_screen = number.saturating_add(1);
+            let path = ctx.screens_dir.join(&saved.file);
+            ctx.host.event(AgentEvent::Screenshot {
+                file: &saved.file,
+                path: &path,
+                dropped: saved.dropped,
+            });
+        }
+        Ok(Err(error)) => tracing::warn!(%error, "cannot save a screenshot"),
+        Err(error) => tracing::warn!(%error, "cannot save a screenshot"),
     }
 }
 

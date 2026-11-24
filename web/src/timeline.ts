@@ -1,18 +1,19 @@
 // Turns the task's event log into the items shown on screen.
 
 import { serverToolLabel, waitingLabel } from "./format";
-import type { AttachmentInfo, ChangedFile, Status, TaskEvent } from "./types";
+import type { AttachmentInfo, ChangedFile, PlanStep, Status, TaskEvent } from "./types";
 
 export type Item =
   | { kind: "user"; text: string; attachments: AttachmentInfo[] }
   | { kind: "text"; text: string }
   | { kind: "thinking"; text: string }
-  | { kind: "tool"; name: string; summary: string; ok: boolean | null; output: string }
+  | { kind: "tool"; name: string; summary: string; ok: boolean | null; output: string; screens: string[] }
   | { kind: "approval"; id: number; action: string; reasons: string[]; approved: boolean | null }
   | { kind: "question"; id: number; question: string; answered: boolean; answer: string | null }
   | { kind: "notice"; text: string }
   | { kind: "files"; files: ChangedFile[] }
   | { kind: "server"; name: string }
+  | { kind: "plan"; steps: PlanStep[] }
   | { kind: "result"; status: Status; message: string; transcript: string | null };
 
 export interface Timeline {
@@ -42,12 +43,32 @@ export function apply(timeline: Timeline, event: TaskEvent): Timeline {
       else items.push({ kind: event.type, text: event.text });
       break;
     case "tool_started":
-      items.push({ kind: "tool", name: event.name, summary: event.summary, ok: null, output: "" });
+      items.push({ kind: "tool", name: event.name, summary: event.summary, ok: null, output: "", screens: [] });
       break;
     case "tool_finished": {
       const index = items.map((item) => item.kind).lastIndexOf("tool");
       const tool = items[index];
       if (tool && tool.kind === "tool") items[index] = { ...tool, ok: event.ok, output: event.output };
+      break;
+    }
+    case "screenshot": {
+      const index = items.map((item) => item.kind).lastIndexOf("tool");
+      const tool = items[index];
+      if (tool && tool.kind === "tool") items[index] = { ...tool, screens: [...tool.screens, event.file] };
+      break;
+    }
+    case "screens_dropped":
+      items.push({
+        kind: "notice",
+        text: `저장 한도를 넘어 오래된 화면 ${event.count}장을 지웠습니다. 목록의 앞쪽 화면은 열리지 않을 수 있습니다.`,
+      });
+      break;
+    case "plan": {
+      // A plan changes many times in a run; it keeps the place where it first appeared.
+      const runStart = items.map((item) => item.kind).lastIndexOf("user") + 1;
+      const at = items.findIndex((item, i) => i >= runStart && item.kind === "plan");
+      if (at >= 0) items[at] = { kind: "plan", steps: event.steps };
+      else items.push({ kind: "plan", steps: event.steps });
       break;
     }
     case "approval_requested":
@@ -116,10 +137,10 @@ export type Block =
   | { kind: "user"; text: string; attachments: AttachmentInfo[] }
   | { kind: "text"; text: string }
   | { kind: "steps"; steps: Step[]; running: boolean }
-  | Extract<Item, { kind: "approval" | "question" | "notice" | "files" | "result" }>;
+  | Extract<Item, { kind: "approval" | "question" | "notice" | "files" | "plan" | "result" }>;
 
 /** Tools that already have their own card, so they are not shown as steps. */
-const CARD_TOOLS: ReadonlySet<string> = new Set(["ask_user"]);
+const CARD_TOOLS: ReadonlySet<string> = new Set(["ask_user", "update_plan"]);
 
 /**
  * Folds consecutive steps into one group. Empty text and thinking are
@@ -149,11 +170,20 @@ export function toBlocks(items: Item[], active: boolean): Block[] {
         }
         return;
       }
+      case "plan":
+        // While the task runs the plan is pinned above the composer instead.
+        if (!active && item.steps.length > 0) blocks.push(item);
+        return;
       default:
         blocks.push(item);
     }
   });
   return blocks;
+}
+
+/** Every saved screenshot of the conversation, oldest first: what the viewer pages through. */
+export function screenFiles(items: Item[]): string[] {
+  return items.flatMap((item) => (item.kind === "tool" ? item.screens : []));
 }
 
 const TOOL_GROUP: Record<string, string> = {

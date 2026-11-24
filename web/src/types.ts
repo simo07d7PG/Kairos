@@ -13,6 +13,8 @@ export type {
   McpInfo,
   MessageBody,
   OpenBody,
+  PlanStatus,
+  PlanStep,
   SaveKeyBody,
   Skill,
   Status,

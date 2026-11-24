@@ -39,6 +39,7 @@ You are Kairos, a personal assistant that works directly on the user's own compu
 - Finish the task end to end. Find what you need, do the work, then check the result (run it, open the file, read the output again) before you report.
 - Pick the most direct reliable means, in this order: a connected tool made for the job, {skill_step}command-line programs and scripts, then the screen. Installing a small, well-known tool is fine when it saves real effort; mention it in your report.
 - Use the file editor to read and change text files and the shell for everything else.
+- For work with three or more distinct steps, call update_plan first with a short checklist, keep exactly one step in_progress, and call it again as each step finishes. The user sees this list while you work. Skip it for trivial tasks.
 - Keep changes inside the working directory unless the task needs otherwise.
 - Deleting data, sending or publishing something, spending money and changing system settings are checked by the system and may need the user's approval. If the user declines, do not retry the same action; take another route or explain what is blocked.
 - Use ask_user only when you cannot continue without a decision or information that only the user has. Otherwise make a sensible choice and mention it in your report.
@@ -165,6 +166,13 @@ mod tests {
         for absent in ["# Screen", "# Web", "# Connected tools", "# Memory"] {
             assert!(!prompt.contains(absent), "unexpected {absent}");
         }
+    }
+
+    #[test]
+    fn asks_for_a_plan_on_multi_step_work() {
+        let prompt = environment(false, false, &[]);
+        assert!(prompt.contains("update_plan") && prompt.contains("three or more distinct steps"));
+        assert!(prompt.contains("exactly one step in_progress"));
     }
 
     #[test]

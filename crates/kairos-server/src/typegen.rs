@@ -12,7 +12,7 @@ use crate::{
     MessageBody, OpenRequest, SkillItem,
     attachments::{AttachmentInfo, Kind, Upload},
     changes::ChangedFile,
-    tasks::{Status, TaskEvent, TaskSnapshot, TaskSummary},
+    tasks::{PlanStatus, PlanStep, Status, TaskEvent, TaskSnapshot, TaskSummary},
 };
 
 const FILE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../web/src/generated/api.ts");
@@ -29,6 +29,8 @@ fn render() -> String {
         ChangedFile::decl(&cfg),
         Status::decl(&cfg),
         TaskSummary::decl(&cfg),
+        PlanStatus::decl(&cfg),
+        PlanStep::decl(&cfg),
         TaskEvent::decl(&cfg),
         TaskSnapshot::decl(&cfg),
         McpInfo::decl(&cfg),

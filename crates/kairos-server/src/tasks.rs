@@ -149,12 +149,57 @@ pub enum TaskEvent {
     FilesChanged {
         files: Vec<ChangedFile>,
     },
+    /// A screenshot Claude took; `file` is its name in the task's screens folder.
+    Screenshot {
+        file: String,
+    },
+    /// Older screenshots were deleted to stay within the per-task cap.
+    ScreensDropped {
+        #[cfg_attr(test, ts(type = "number"))]
+        count: usize,
+    },
+    /// Claude replaced its plan checklist.
+    Plan {
+        steps: Vec<PlanStep>,
+    },
     Finished {
         status: Status,
         message: String,
         answer: Option<String>,
         transcript: Option<String>,
     },
+}
+
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PlanStatus {
+    Pending,
+    InProgress,
+    Done,
+    Skipped,
+}
+
+/// One line of the plan checklist Claude keeps.
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlanStep {
+    pub text: String,
+    pub status: PlanStatus,
+}
+
+impl From<&agent::PlanStep> for PlanStep {
+    fn from(step: &agent::PlanStep) -> Self {
+        Self {
+            text: step.text.clone(),
+            status: match step.status {
+                agent::PlanStatus::Pending => PlanStatus::Pending,
+                agent::PlanStatus::InProgress => PlanStatus::InProgress,
+                agent::PlanStatus::Done => PlanStatus::Done,
+                agent::PlanStatus::Skipped => PlanStatus::Skipped,
+            },
+        }
+    }
 }
 
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -178,6 +223,9 @@ pub struct TaskSummary {
 pub struct TaskSnapshot {
     pub task: TaskSummary,
     pub events: Vec<TaskEvent>,
+    /// Claude's latest plan checklist for the current run; empty when it made none.
+    #[serde(default)]
+    pub plan: Vec<PlanStep>,
 }
 
 enum PendingKind {
@@ -193,6 +241,7 @@ struct Pending {
 struct TaskState {
     summary: TaskSummary,
     log: Vec<TaskEvent>,
+    plan: Vec<PlanStep>,
     pending: Option<Pending>,
     abort: Option<tokio::task::AbortHandle>,
     /// Held while the task runs; released as soon as it ends or is aborted.
@@ -219,6 +268,7 @@ impl TaskEntry {
             state: Mutex::new(TaskState {
                 summary: snapshot.task,
                 log: snapshot.events,
+                plan: snapshot.plan,
                 pending: None,
                 abort: None,
                 run_lock: None,
@@ -258,10 +308,16 @@ impl TaskEntry {
             TaskEvent::QuestionAsked { .. } => summary.status = Status::WaitingAnswer,
             TaskEvent::ApprovalResolved { .. }
             | TaskEvent::QuestionAnswered { .. }
-            | TaskEvent::Resumed
-            | TaskEvent::UserMessage { .. } => summary.status = Status::Running,
+            | TaskEvent::Resumed => summary.status = Status::Running,
+            TaskEvent::UserMessage { .. } => {
+                summary.status = Status::Running;
+                state.plan.clear(); // A new instruction starts a new plan.
+            }
             TaskEvent::Finished { status, .. } => summary.status = *status,
             _ => {}
+        }
+        if let TaskEvent::Plan { steps } = &event {
+            state.plan = steps.clone();
         }
 
         // Merge streaming deltas so the stored log stays compact.
@@ -269,6 +325,21 @@ impl TaskEntry {
             (Some(TaskEvent::Text { text }), TaskEvent::Text { text: more })
             | (Some(TaskEvent::Thinking { text }), TaskEvent::Thinking { text: more }) => {
                 text.push_str(more)
+            }
+            // A plan is updated many times per run; the log keeps one entry, where it first appeared.
+            _ if matches!(event, TaskEvent::Plan { .. }) => {
+                let run_start = state
+                    .log
+                    .iter()
+                    .rposition(|e| matches!(e, TaskEvent::UserMessage { .. }))
+                    .map_or(0, |at| at + 1);
+                match state.log[run_start..]
+                    .iter()
+                    .position(|e| matches!(e, TaskEvent::Plan { .. }))
+                {
+                    Some(at) => state.log[run_start + at] = event.clone(),
+                    None => state.log.push(event.clone()),
+                }
             }
             _ => state.log.push(event.clone()),
         }
@@ -289,7 +360,11 @@ impl TaskEntry {
 
     fn snapshot(&self) -> TaskSnapshot {
         let state = self.lock();
-        TaskSnapshot { task: state.summary.clone(), events: state.log.clone() }
+        TaskSnapshot {
+            task: state.summary.clone(),
+            events: state.log.clone(),
+            plan: state.plan.clone(),
+        }
     }
 }
 
@@ -314,6 +389,16 @@ impl Host for WebHost {
             AgentEvent::TurnFinished { cost_usd } => TaskEvent::TurnFinished { cost_usd },
             AgentEvent::ServerTool { name } => TaskEvent::ServerTool { name: name.to_owned() },
             AgentEvent::Waiting { reason } => TaskEvent::Waiting { reason: reason.to_owned() },
+            AgentEvent::Screenshot { file, dropped, .. } => {
+                self.entry.push(TaskEvent::Screenshot { file: file.to_owned() });
+                if dropped > 0 {
+                    self.entry.push(TaskEvent::ScreensDropped { count: dropped });
+                }
+                return;
+            }
+            AgentEvent::Plan { steps } => {
+                TaskEvent::Plan { steps: steps.iter().map(PlanStep::from).collect() }
+            }
         };
         self.entry.push(event);
     }
@@ -428,6 +513,12 @@ impl TaskManager {
         attachments::attachment_path(&entry.dir, name).ok_or(TaskError::NotFound)
     }
 
+    /// A screenshot saved for a task, if `name` is one of its files.
+    pub fn screen_file(&self, id: &str, name: &str) -> Result<PathBuf, TaskError> {
+        let entry = self.find(id)?;
+        screen_path(&entry.dir, name).ok_or(TaskError::NotFound)
+    }
+
     /// The file or folder to open for a task. Only places inside the task's
     /// working folder or its own directory qualify, after links are resolved.
     pub fn open_target(&self, id: &str, path: Option<&str>) -> Result<PathBuf, TaskError> {
@@ -485,7 +576,11 @@ impl TaskManager {
     ) -> Result<(TaskSnapshot, broadcast::Receiver<TaskEvent>), TaskError> {
         let entry = self.find(id)?;
         let state = entry.lock();
-        let snapshot = TaskSnapshot { task: state.summary.clone(), events: state.log.clone() };
+        let snapshot = TaskSnapshot {
+            task: state.summary.clone(),
+            events: state.log.clone(),
+            plan: state.plan.clone(),
+        };
         let receiver = entry.events.subscribe();
         drop(state);
         Ok((snapshot, receiver))
@@ -558,7 +653,10 @@ impl TaskManager {
         let mut summary = summary;
         summary.attachments = attached.iter().map(|file| file.info.clone()).collect();
         let lock = acquire_lock(&dir)?;
-        let entry = TaskEntry::new(TaskSnapshot { task: summary.clone(), events: Vec::new() }, dir);
+        let entry = TaskEntry::new(
+            TaskSnapshot { task: summary.clone(), events: Vec::new(), plan: Vec::new() },
+            dir,
+        );
         entry.lock().run_lock = Some(lock);
         entry.save();
         tasks.push(entry.clone());
@@ -890,6 +988,17 @@ impl TaskManager {
             let _ = self.halt(&id, Status::Interrupted, SHUTDOWN_MESSAGE);
         }
     }
+}
+
+/// A screenshot inside the task's screens folder: a plain name like `0007.png`.
+fn screen_path(task_dir: &Path, name: &str) -> Option<PathBuf> {
+    let digits = name.strip_suffix(".png")?;
+    if digits.len() < 4 || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let root = task_dir.join(agent::SCREENS_DIR).canonicalize().ok()?;
+    let path = root.join(name).canonicalize().ok()?;
+    (path.starts_with(&root) && path.is_file()).then_some(path)
 }
 
 fn acquire_lock(dir: &Path) -> Result<TaskLock, TaskError> {

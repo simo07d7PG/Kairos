@@ -1,6 +1,8 @@
 import { useState } from "react";
 import { TOOL_LABEL } from "./format";
 import { Icon, type IconName } from "./icons";
+import { editorPath } from "./preview";
+import { ScreenStrip, ScreenThumb } from "./Screens";
 import { liveLabel, stepCategory, summarizeSteps, type Step } from "./timeline";
 
 const CATEGORY_ICON: Record<string, IconName> = {
@@ -22,11 +24,18 @@ function stepIcon(step: Step): IconName {
 
 /** Consecutive steps folded into one row that expands to show each of them. */
 export function StepGroup({
+  taskId,
   steps,
   running,
   active,
   waiting,
+  onOpenScreen,
+  onPreviewPath,
 }: {
+  taskId: string;
+  onOpenScreen: (file: string) => void;
+  /** Opens a file the step touched in the preview panel. */
+  onPreviewPath: (path: string) => void;
   steps: Step[];
   running: boolean;
   /** The task is still running (as opposed to merely showing history). */
@@ -37,6 +46,7 @@ export function StepGroup({
   const [open, setOpen] = useState(false);
   const live = running && active;
   const failed = steps.some((step) => step.kind === "tool" && step.ok === false);
+  const screens = steps.flatMap((step) => (step.kind === "tool" ? step.screens : []));
   const label = live ? (waiting ? "사용자 응답을 기다리는 중" : liveLabel(steps)) : summarizeSteps(steps);
   return (
     <div className={`step-group ${live ? "live" : ""} ${open ? "open" : ""}`}>
@@ -54,11 +64,12 @@ export function StepGroup({
         {live && <span className="step-count">{summarizeSteps(steps)}</span>}
         {!live && failed && <span className="step-flag">일부 실패</span>}
       </button>
+      {!open && <ScreenStrip taskId={taskId} files={screens} onOpen={onOpenScreen} />}
       {open && (
         <ol className="step-list">
           {steps.map((step, index) => (
             <li key={index}>
-              <StepRow step={step} />
+              <StepRow taskId={taskId} step={step} onOpenScreen={onOpenScreen} onPreviewPath={onPreviewPath} />
             </li>
           ))}
         </ol>
@@ -67,7 +78,17 @@ export function StepGroup({
   );
 }
 
-function StepRow({ step }: { step: Step }) {
+function StepRow({
+  taskId,
+  step,
+  onOpenScreen,
+  onPreviewPath,
+}: {
+  taskId: string;
+  step: Step;
+  onOpenScreen: (file: string) => void;
+  onPreviewPath: (path: string) => void;
+}) {
   if (step.kind === "thinking") {
     return (
       <details className="step">
@@ -95,26 +116,54 @@ function StepRow({ step }: { step: Step }) {
     );
   }
   const state = step.ok === null ? "running" : step.ok ? "ok" : "failed";
+  const file = step.name === "str_replace_based_edit_tool" ? editorPath(step.summary) : null;
   const line = (
     <>
       <span className="step-icon">
         <Icon name={stepIcon(step)} size={14} />
       </span>
       <span className="step-name">{TOOL_LABEL[step.name] ?? step.name}</span>
-      <code className="step-summary">{step.summary}</code>
+      {file ? (
+        <span className="step-summary">
+          <span className="step-verb">{file.verb}</span>
+          <button
+            type="button"
+            className="path-chip"
+            title="미리 보기"
+            onClick={(event) => {
+              event.preventDefault();
+              onPreviewPath(file.path);
+            }}
+          >
+            {file.path}
+          </button>
+        </span>
+      ) : (
+        <code className="step-summary">{step.summary}</code>
+      )}
       <span className={`step-state ${state}`} role="img" aria-label={state === "ok" ? "성공" : state === "failed" ? "실패" : "실행 중"}>
         {state === "ok" ? <Icon name="check" size={13} /> : state === "failed" ? <Icon name="x" size={13} /> : <span className="spinner small" aria-hidden="true" />}
       </span>
     </>
   );
-  return step.output ? (
+  const shots = step.screens.length > 0 && (
+    <div className="step-shots">
+      {step.screens.map((name) => (
+        <ScreenThumb key={name} taskId={taskId} file={name} onOpen={onOpenScreen} />
+      ))}
+    </div>
+  );
+  const hasOutput = step.output !== "" && !(step.screens.length > 0 && step.output === "[image]");
+  return hasOutput ? (
     <details className={`step ${state}`}>
       <summary>{line}</summary>
+      {shots}
       <pre>{step.output}</pre>
     </details>
   ) : (
     <div className={`step ${state}`}>
       <div className="step-line">{line}</div>
+      {shots}
     </div>
   );
 }

@@ -57,6 +57,7 @@ export const TOOL_LABEL: Record<string, string> = {
   mcp: "연결 도구",
   memory: "기억",
   skill: "스킬",
+  update_plan: "계획",
 };
 
 const SERVER_TOOL_LABEL: Record<string, string> = {

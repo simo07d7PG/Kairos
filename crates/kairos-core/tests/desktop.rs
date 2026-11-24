@@ -889,3 +889,87 @@ async fn a_declined_first_skill_save_writes_nothing() {
     assert!(!fixture.dirs.root.join("skills-history").exists());
     assert_eq!(results(&server, 1)[0]["is_error"], true);
 }
+
+fn saved_screens(task_dir: &std::path::Path) -> Vec<String> {
+    let mut names: Vec<String> = fs::read_dir(task_dir.join("screens"))
+        .map(|entries| {
+            entries.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect()
+        })
+        .unwrap_or_default();
+    names.sort();
+    names
+}
+
+fn screenshot_events(host: &TestHost) -> Vec<String> {
+    host.events().into_iter().filter(|e| e.starts_with("Screenshot")).collect()
+}
+
+#[tokio::test]
+async fn screenshots_are_saved_and_reported_to_the_host() {
+    let fixture = fixture();
+    let server = MockServer::start(vec![
+        screenshot_turn("s1"),
+        MockReply::Stream(message_stream(
+            vec![computer("z1", "zoom", json!({"region": [0, 0, 10, 10]}))],
+            "tool_use",
+        )),
+        done(),
+    ])
+    .await;
+    let host = TestHost::default();
+    let report = run(&fixture, &server, &host).await;
+    assert_eq!(report.outcome, Outcome::Completed { answer: "Finished.".to_owned() });
+
+    assert_eq!(saved_screens(&report.task_dir), ["0001.png", "0002.png"]);
+    let bytes = fs::read(report.task_dir.join("screens/0001.png")).expect("file");
+    assert_eq!(bytes, b"\x89PNG fake");
+    let events = screenshot_events(&host);
+    assert_eq!(events.len(), 2, "{events:?}");
+    assert!(events[0].contains("file: \"0001.png\"") && events[0].contains("dropped: 0"));
+    assert!(events[1].contains("file: \"0002.png\""));
+    // The report comes before the tool's own finish, so the UI can attach it to that step.
+    let all = host.events();
+    let shot = all.iter().position(|e| e.starts_with("Screenshot")).expect("shot");
+    let finished = all.iter().position(|e| e.starts_with("ToolFinished")).expect("finished");
+    assert!(shot < finished);
+    // The model still gets the image itself.
+    assert_eq!(images_in(&server.requests()[1].body["messages"]), 1);
+}
+
+#[tokio::test]
+async fn saved_screenshots_outlive_the_placeholders_in_the_history() {
+    let mut fixture = fixture();
+    fixture.settings.max_images = 2;
+    let mut replies: Vec<MockReply> = (1..=5).map(|i| screenshot_turn(&format!("s{i}"))).collect();
+    replies.push(done());
+    let server = MockServer::start(replies).await;
+    let host = TestHost::default();
+    let report = run(&fixture, &server, &host).await;
+
+    // Old images left the conversation...
+    let stored: Value = serde_json::from_str(
+        &fs::read_to_string(report.task_dir.join("transcript.json")).expect("transcript"),
+    )
+    .expect("json");
+    assert!(images_in(&stored["messages"]) < 5);
+    // ...but every file is still on disk.
+    assert_eq!(saved_screens(&report.task_dir).len(), 5);
+    assert_eq!(screenshot_events(&host).len(), 5);
+}
+
+#[tokio::test]
+async fn a_resumed_task_keeps_numbering_after_its_saved_screens() {
+    let fixture = fixture();
+    let server = MockServer::start(vec![screenshot_turn("s1"), done()]).await;
+    let first = run(&fixture, &server, &TestHost::default()).await;
+    assert_eq!(saved_screens(&first.task_dir), ["0001.png"]);
+
+    let id = first.task_dir.file_name().expect("name").to_string_lossy().into_owned();
+    let transcript = agent::Transcript::load(&first.task_dir).expect("transcript");
+    let server = MockServer::start(vec![screenshot_turn("s2"), done()]).await;
+    let host = TestHost::default();
+    let resume = transcript.into_resume().with_follow_up("again");
+    let task = Task { id: Some(&id), resume: Some(resume), ..Task::new("do it", &fixture.workdir) };
+    let report = run_task(&fixture, &server, &host, task).await;
+    assert_eq!(saved_screens(&report.task_dir), ["0001.png", "0002.png"]);
+}

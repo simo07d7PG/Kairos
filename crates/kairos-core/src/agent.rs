@@ -9,7 +9,12 @@
 //! batches once too many pile up (see `images`).
 
 mod images;
+mod plan;
+mod screens;
 mod tools;
+
+pub use plan::{PlanStatus, PlanStep};
+pub use screens::{DIR as SCREENS_DIR, MAX_KEPT as MAX_SCREENS};
 
 use std::{
     collections::BTreeMap,
@@ -167,6 +172,17 @@ pub enum AgentEvent<'a> {
     /// The task is waiting, e.g. for the user to stop typing.
     Waiting {
         reason: &'a str,
+    },
+    /// A screenshot Claude took was saved as `file` in the task's screens folder.
+    Screenshot {
+        file: &'a str,
+        path: &'a Path,
+        /// Older screenshots deleted to stay within the per-task cap.
+        dropped: usize,
+    },
+    /// Claude replaced its plan checklist.
+    Plan {
+        steps: &'a [PlanStep],
     },
 }
 
@@ -486,9 +502,10 @@ pub async fn run<H: Host>(
         editor: &editor,
         workdir: task.workdir,
         task_id: &id,
+        screens_dir: task_dir.join(SCREENS_DIR),
         stop_baseline: toolbox.desktop.as_ref().map_or(0, |d| d.stop_presses()),
     };
-    let mut state = tools::TaskState::default();
+    let mut state = tools::TaskState::new(screens::next_number(&ctx.screens_dir));
     // A resumed task counts what it read before the interruption.
     if tools::has_outside_content(&messages) {
         state.saw_outside_content();

@@ -103,6 +103,14 @@ impl Fixture {
     }
 }
 
+/// Removes the `\\?\` prefix `canonicalize` adds on Windows.
+fn plain(path: PathBuf) -> PathBuf {
+    match path.to_string_lossy().strip_prefix(r"\\?\") {
+        Some(rest) if !rest.starts_with("UNC\\") => PathBuf::from(rest),
+        _ => path,
+    }
+}
+
 fn settings() -> Settings {
     Settings {
         model: "claude-opus-5-5".to_owned(),
@@ -531,7 +539,8 @@ async fn results_open_only_inside_the_working_or_task_folder() {
     fs::write(fixture.workdir.join("run.bat"), "echo").expect("bat");
     let outside = fixture.temp.path().join("outside.txt");
     fs::write(&outside, "x").expect("outside");
-    let root = fixture.workdir.canonicalize().expect("canonical");
+    // The server hands the opener paths without the `\\?\` prefix Windows adds.
+    let root = plain(fixture.workdir.canonicalize().expect("canonical"));
 
     // Relative and absolute paths both work and reach the opener unchanged.
     let (status, _) = open(&fixture, &id, json!({"path": "out/report.pdf"})).await;

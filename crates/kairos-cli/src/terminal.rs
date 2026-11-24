@@ -133,7 +133,12 @@ impl Host for TerminalHost {
                 self.switch_to(Last::Tool);
                 print!("  {DIM}… waiting: {reason}{DIM:#}\n");
             }
+            AgentEvent::Screenshot { path, .. } => {
+                self.switch_to(Last::Tool);
+                print!("  {DIM}saved {}{DIM:#}\n", path.display());
+            }
             AgentEvent::BlockStarted { .. }
+            | AgentEvent::Plan { .. }
             | AgentEvent::TurnStarted { .. }
             | AgentEvent::TurnFinished { .. } => {}
         }

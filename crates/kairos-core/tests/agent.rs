@@ -208,7 +208,12 @@ async fn completes_a_task_with_the_editor_and_shell() {
         first["tools"].as_array().expect("tools").iter().map(|t| t["name"].clone()).collect();
     assert_eq!(
         tool_names,
-        [json!("shell"), json!("str_replace_based_edit_tool"), json!("ask_user")]
+        [
+            json!("shell"),
+            json!("str_replace_based_edit_tool"),
+            json!("ask_user"),
+            json!("update_plan")
+        ]
     );
     assert!(first.get("temperature").is_none());
 
@@ -1006,4 +1011,61 @@ async fn skills_are_absent_when_turned_off() {
     assert!(!system_text(&requests[0].body).contains("# Skills"));
     assert_eq!(tool_results(&requests[1].body)[0]["is_error"], true);
     assert!(!fixture.dirs.skills.join("weekly-report").exists());
+}
+
+#[tokio::test]
+async fn the_plan_tool_round_trips_and_reaches_the_host() {
+    let fixture = fixture();
+    let plan = |id: &str, steps: Value| tool_use(id, "update_plan", json!({"steps": steps}));
+    let server = MockServer::start(vec![
+        MockReply::Stream(message_stream(
+            vec![plan(
+                "p1",
+                json!([
+                    {"text": "Read the notes", "status": "in_progress"},
+                    {"text": "Write the summary", "status": "pending"},
+                ]),
+            )],
+            "tool_use",
+        )),
+        MockReply::Stream(message_stream(
+            vec![
+                plan(
+                    "p2",
+                    json!([
+                        {"text": "Read the notes", "status": "done"},
+                        {"text": "Write the summary", "status": "in_progress"},
+                    ]),
+                ),
+                // Malformed input is an error result and sends nothing to the host.
+                plan("p3", json!([{"text": "x", "status": "finished"}])),
+            ],
+            "tool_use",
+        )),
+        MockReply::Stream(message_stream(vec![text("All done.")], "end_turn")),
+    ])
+    .await;
+    let host = TestHost::allowing();
+
+    let report = run(&fixture, &server, &host, "Summarize my notes").await;
+    assert_eq!(report.outcome, Outcome::Completed { answer: "All done.".to_owned() });
+    assert!(host.approvals().is_empty(), "the plan needs no approval");
+
+    let requests = server.requests();
+    let first = &requests[0].body;
+    let offered =
+        first["tools"].as_array().expect("tools").iter().any(|t| t["name"] == "update_plan");
+    assert!(offered);
+    assert!(system_text(first).contains("update_plan"));
+
+    let results = requests[1].body["messages"][2]["content"].as_array().expect("results").clone();
+    assert_eq!(results[0]["content"], "Plan updated: 0 of 2 steps finished.");
+    let results = requests[2].body["messages"][4]["content"].as_array().expect("results").clone();
+    assert_eq!(results[0]["content"], "Plan updated: 1 of 2 steps finished.");
+    assert_eq!(results[1]["is_error"], true);
+
+    let plans: Vec<String> = host.events().into_iter().filter(|e| e.starts_with("Plan")).collect();
+    assert_eq!(plans.len(), 2, "{plans:?}");
+    assert!(plans[0].contains("Read the notes") && plans[0].contains("InProgress"));
+    assert!(plans[1].contains("Done") && plans[1].contains("Write the summary"));
 }

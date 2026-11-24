@@ -168,6 +168,45 @@ export function pictureUrl(path: string): Promise<string> {
   return url;
 }
 
+export type FetchedFile =
+  | { kind: "ok"; contentType: string; blob: Blob }
+  | { kind: "too_large"; size: number | null; message: string };
+
+/** The URL of one of a task's saved screenshots (fetch it with [`pictureUrl`], which sends the token). */
+export function screenPath(taskId: string, file: string): string {
+  return `/api/tasks/${encodeURIComponent(taskId)}/screens/${encodeURIComponent(file)}`;
+}
+
+/** A file of the task for the preview panel. Over the server's size cap it comes back as `too_large`. */
+export async function fetchTaskFile(taskId: string, path: string, from: "work" | "attachments"): Promise<FetchedFile> {
+  const query = new URLSearchParams({ path });
+  if (from === "attachments") query.set("from", "attachments");
+  const response = await fetch(`/api/tasks/${encodeURIComponent(taskId)}/file?${query.toString()}`, {
+    headers: { Authorization: `Bearer ${token ?? ""}` },
+  });
+  if (response.status === 401) throw new AuthError("접근 토큰이 없거나 맞지 않습니다.");
+  if (response.status === 413) {
+    let data: { error?: string; size?: number } = {};
+    try {
+      data = (await response.json()) as { error?: string; size?: number };
+    } catch {
+      // Size and message stay unknown.
+    }
+    return { kind: "too_large", size: data.size ?? null, message: data.error ?? "파일이 커서 미리 볼 수 없습니다." };
+  }
+  if (!response.ok) {
+    let message = `파일을 불러오지 못했습니다 (${response.status}).`;
+    try {
+      const data = (await response.json()) as { error?: string };
+      if (data.error) message = data.error;
+    } catch {
+      // Keep the generic message.
+    }
+    throw new Error(message);
+  }
+  return { kind: "ok", contentType: response.headers.get("Content-Type") ?? "", blob: await response.blob() };
+}
+
 export interface StreamHandlers {
   onSnapshot: (snapshot: TaskSnapshot) => void;
   onEvent: (event: TaskEvent) => void;

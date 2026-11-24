@@ -278,7 +278,15 @@ export function blockedReason(attachments: Attachments): string | null {
   return null;
 }
 
-function Picture({ taskId, item }: { taskId: string; item: AttachmentInfo }) {
+function Picture({
+  taskId,
+  item,
+  onPreview,
+}: {
+  taskId: string;
+  item: AttachmentInfo;
+  onPreview?: (item: AttachmentInfo) => void;
+}) {
   const [url, setUrl] = useState<string | null>(null);
   const [failed, setFailed] = useState(false);
   useEffect(() => {
@@ -291,17 +299,23 @@ function Picture({ taskId, item }: { taskId: string; item: AttachmentInfo }) {
       live = false;
     };
   }, [taskId, item.name]);
-  if (failed) return <FileChip item={item} />;
-  return (
-    <span className="sent-picture" title={`${item.name} · ${formatSize(item.size)}`}>
-      {url ? <img src={url} alt={item.name} /> : <span className="sent-picture-wait" aria-hidden="true" />}
+  if (failed) return <FileChip item={item} onPreview={onPreview} />;
+  const content = url ? <img src={url} alt={item.name} /> : <span className="sent-picture-wait" aria-hidden="true" />;
+  const title = `${item.name} · ${formatSize(item.size)}`;
+  return onPreview ? (
+    <button type="button" className="sent-picture" title={`${title} · 미리 보기`} onClick={() => onPreview(item)}>
+      {content}
+    </button>
+  ) : (
+    <span className="sent-picture" title={title}>
+      {content}
     </span>
   );
 }
 
-function FileChip({ item }: { item: AttachmentInfo }) {
-  return (
-    <span className="file-chip sent" title={item.name}>
+function FileChip({ item, onPreview }: { item: AttachmentInfo; onPreview?: (item: AttachmentInfo) => void }) {
+  const inner = (
+    <>
       <span className="file-icon">
         <Icon name="file" size={16} />
       </span>
@@ -309,17 +323,38 @@ function FileChip({ item }: { item: AttachmentInfo }) {
         <span className="file-name">{item.name}</span>
         <span className="file-sub">{formatSize(item.size)}</span>
       </span>
+    </>
+  );
+  return onPreview ? (
+    <button type="button" className="file-chip sent clickable" title={`${item.name} · 미리 보기`} onClick={() => onPreview(item)}>
+      {inner}
+    </button>
+  ) : (
+    <span className="file-chip sent" title={item.name}>
+      {inner}
     </span>
   );
 }
 
 /** The attachments of a message in the conversation: thumbnails for pictures, chips for the rest. */
-export function SentAttachments({ taskId, items }: { taskId: string; items: AttachmentInfo[] }) {
+export function SentAttachments({
+  taskId,
+  items,
+  onPreview,
+}: {
+  taskId: string;
+  items: AttachmentInfo[];
+  onPreview?: (item: AttachmentInfo) => void;
+}) {
   if (items.length === 0) return null;
   return (
     <div className="sent-attachments" aria-label="첨부한 파일">
       {items.map((item) =>
-        item.kind === "image" ? <Picture key={item.name} taskId={taskId} item={item} /> : <FileChip key={item.name} item={item} />,
+        item.kind === "image" ? (
+          <Picture key={item.name} taskId={taskId} item={item} onPreview={onPreview} />
+        ) : (
+          <FileChip key={item.name} item={item} onPreview={onPreview} />
+        ),
       )}
     </div>
   );

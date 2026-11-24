@@ -171,6 +171,7 @@ export function App() {
           <TaskView
             key={selected}
             taskId={selected}
+            dataDir={info?.data_dir ?? null}
             onAuthError={onAuthError}
             onSummary={onSummary}
             onDeleted={onDeleted}
