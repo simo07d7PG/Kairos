@@ -8,7 +8,10 @@ use std::{fs, path::Path};
 use ts_rs::{Config, TS};
 
 use crate::{
-    AnswerBody, ApprovalBody, CreateTask, Info, KeyBody, McpInfo, MessageBody, SkillItem,
+    AnswerBody, ApprovalBody, CreateTask, FolderChoice, FolderRequest, Info, KeyBody, McpInfo,
+    MessageBody, OpenRequest, SkillItem,
+    attachments::{AttachmentInfo, Kind, Upload},
+    changes::ChangedFile,
     tasks::{Status, TaskEvent, TaskSnapshot, TaskSummary},
 };
 
@@ -20,6 +23,10 @@ const HEADER: &str = "// Generated from the Rust API types in crates/kairos-serv
 fn render() -> String {
     let cfg = Config::default();
     let decls = [
+        Kind::decl(&cfg),
+        AttachmentInfo::decl(&cfg),
+        Upload::decl(&cfg),
+        ChangedFile::decl(&cfg),
         Status::decl(&cfg),
         TaskSummary::decl(&cfg),
         TaskEvent::decl(&cfg),
@@ -32,6 +39,9 @@ fn render() -> String {
         MessageBody::decl(&cfg),
         ApprovalBody::decl(&cfg),
         AnswerBody::decl(&cfg),
+        OpenRequest::decl(&cfg),
+        FolderRequest::decl(&cfg),
+        FolderChoice::decl(&cfg),
     ];
     let mut out = String::from(HEADER);
     for decl in decls {

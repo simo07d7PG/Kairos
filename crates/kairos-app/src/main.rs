@@ -127,7 +127,9 @@ fn open_window(app: &tauri::App, failure: Option<&str>) -> tauri::Result<Webview
     let mut builder = WebviewWindowBuilder::new(app, WINDOW, WebviewUrl::App(page.into()))
         .title("Kairos")
         .inner_size(1200.0, 800.0)
-        .min_inner_size(640.0, 480.0);
+        .min_inner_size(640.0, 480.0)
+        // Without this WebView2 hands file drops to the app, and the page never sees them.
+        .disable_drag_drop_handler();
     if let Some(message) = failure {
         builder = builder.initialization_script(error_script(message));
     }

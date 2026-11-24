@@ -1,16 +1,17 @@
 // Turns the task's event log into the items shown on screen.
 
 import { serverToolLabel, waitingLabel } from "./format";
-import type { Status, TaskEvent } from "./types";
+import type { AttachmentInfo, ChangedFile, Status, TaskEvent } from "./types";
 
 export type Item =
-  | { kind: "user"; text: string }
+  | { kind: "user"; text: string; attachments: AttachmentInfo[] }
   | { kind: "text"; text: string }
   | { kind: "thinking"; text: string }
   | { kind: "tool"; name: string; summary: string; ok: boolean | null; output: string }
   | { kind: "approval"; id: number; action: string; reasons: string[]; approved: boolean | null }
   | { kind: "question"; id: number; question: string; answered: boolean; answer: string | null }
   | { kind: "notice"; text: string }
+  | { kind: "files"; files: ChangedFile[] }
   | { kind: "server"; name: string }
   | { kind: "result"; status: Status; message: string; transcript: string | null };
 
@@ -86,7 +87,10 @@ export function apply(timeline: Timeline, event: TaskEvent): Timeline {
       items.push({ kind: "notice", text: "이어서 진행합니다." });
       break;
     case "user_message":
-      items.push({ kind: "user", text: event.text });
+      items.push({ kind: "user", text: event.text, attachments: event.attachments ?? [] });
+      break;
+    case "files_changed":
+      items.push({ kind: "files", files: event.files });
       break;
     case "turn_finished":
       costUsd = event.cost_usd;
@@ -109,10 +113,10 @@ export type Step = Extract<Item, { kind: "thinking" | "tool" | "server" }>;
 
 /** What the conversation view draws: steps are folded into groups. */
 export type Block =
-  | { kind: "user"; text: string }
+  | { kind: "user"; text: string; attachments: AttachmentInfo[] }
   | { kind: "text"; text: string }
   | { kind: "steps"; steps: Step[]; running: boolean }
-  | Extract<Item, { kind: "approval" | "question" | "notice" | "result" }>;
+  | Extract<Item, { kind: "approval" | "question" | "notice" | "files" | "result" }>;
 
 /** Tools that already have their own card, so they are not shown as steps. */
 const CARD_TOOLS: ReadonlySet<string> = new Set(["ask_user"]);

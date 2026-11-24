@@ -4,20 +4,37 @@
 //! `kairos serve`, because the server can run commands on this computer:
 //! without the token, any web page open in the browser could send it
 //! requests. Request bodies must be JSON, which browsers will not send
-//! cross-site without permission.
+//! cross-site without permission. Uploads are the exception: they are raw
+//! bytes, but still need the token header, which browsers also refuse to send
+//! cross-site without a permission check.
 
+mod attachments;
+mod changes;
 mod keys;
+mod native;
 mod start;
 mod tasks;
 #[cfg(test)]
 mod typegen;
 mod web;
 
-use std::{fs, future::Future, io, net::SocketAddr, path::Path, sync::Arc};
+use std::{
+    fs,
+    future::Future,
+    io,
+    net::SocketAddr,
+    path::{Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+};
 
+pub use attachments::{AttachmentInfo, Kind as AttachmentKind, Upload};
 use axum::{
     Json, Router,
-    extract::{Path as UrlPath, Request, State},
+    body::Body,
+    extract::{Path as UrlPath, Query, Request, State},
     http::{StatusCode, header},
     middleware::{self, Next},
     response::{
@@ -26,9 +43,11 @@ use axum::{
     },
     routing::{get, post, put},
 };
+pub use changes::ChangedFile;
 use futures_util::{Stream, StreamExt, stream};
 use kairos_core::secrets::KeySource;
 pub use keys::{KeyStore, SystemKeyStore};
+pub use native::{FolderPicker, Opener, SystemFolderPicker, SystemOpener};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 pub use start::{Listen, Server, start};
@@ -44,11 +63,36 @@ pub struct AppState {
     tasks: Arc<TaskManager>,
     token: Arc<str>,
     keys: Arc<dyn KeyStore>,
+    picker: Arc<dyn FolderPicker>,
+    opener: Arc<dyn Opener>,
+    /// Set while the folder dialog is open; a second request is refused.
+    dialog_open: Arc<AtomicBool>,
 }
 
 impl AppState {
     pub fn new(tasks: TaskManager, token: String) -> Self {
-        Self { tasks: Arc::new(tasks), token: token.into(), keys: Arc::new(SystemKeyStore) }
+        Self {
+            tasks: Arc::new(tasks),
+            token: token.into(),
+            keys: Arc::new(SystemKeyStore),
+            picker: Arc::new(SystemFolderPicker),
+            opener: Arc::new(SystemOpener),
+            dialog_open: Arc::default(),
+        }
+    }
+
+    /// Replaces the native folder dialog.
+    #[must_use]
+    pub fn with_folder_picker(mut self, picker: Arc<dyn FolderPicker>) -> Self {
+        self.picker = picker;
+        self
+    }
+
+    /// Replaces how files and folders are opened on the desktop.
+    #[must_use]
+    pub fn with_opener(mut self, opener: Arc<dyn Opener>) -> Self {
+        self.opener = opener;
+        self
     }
 
     /// Replaces where `/api/key` saves the key.
@@ -86,6 +130,10 @@ pub fn router(state: AppState) -> Router {
         .route("/tasks/{id}/stop", post(stop_task))
         .route("/tasks/{id}/resume", post(resume_task))
         .route("/tasks/{id}/messages", post(send_message))
+        .route("/tasks/{id}/open", post(open_in_desktop))
+        .route("/tasks/{id}/attachments/{name}", get(attachment))
+        .route("/uploads", post(upload))
+        .route("/dialogs/folder", post(pick_folder))
         .route("/tasks/{id}/approvals/{request}", post(approve))
         .route("/tasks/{id}/answers/{request}", post(answer))
         .route_layer(middleware::from_fn_with_state(state.clone(), require_token))
@@ -168,6 +216,7 @@ fn task_error(failure: TaskError) -> Response {
     match failure {
         TaskError::NotFound => error(StatusCode::NOT_FOUND, "해당 업무가 없습니다."),
         TaskError::BadRequest(message) => error(StatusCode::BAD_REQUEST, &message),
+        TaskError::Forbidden(message) => error(StatusCode::FORBIDDEN, &message),
         TaskError::Conflict(message) => error(StatusCode::CONFLICT, &message),
         TaskError::Unavailable(message) => error(StatusCode::SERVICE_UNAVAILABLE, &message),
     }
@@ -187,6 +236,8 @@ struct Info {
     key_source: Option<&'static str>,
     /// Whether this PC can save a key from the UI.
     can_save_key: bool,
+    /// Whether the server can open the native folder dialog.
+    folder_dialog: bool,
     per_task_usd: f64,
     daily_usd: f64,
     max_running_tasks: usize,
@@ -218,6 +269,7 @@ async fn info(State(state): State<AppState>) -> Json<Info> {
             KeySource::CredentialManager => "store",
         }),
         can_save_key: state.keys.supported(),
+        folder_dialog: state.picker.available(),
         per_task_usd: settings.per_task_usd,
         daily_usd: settings.daily_usd,
         max_running_tasks: tasks.max_running(),
@@ -334,6 +386,9 @@ struct CreateTask {
     workdir: Option<String>,
     #[serde(default)]
     ask_every_command: bool,
+    /// Ids returned by `POST /api/uploads`.
+    #[serde(default)]
+    uploads: Vec<String>,
 }
 
 async fn create_task(State(state): State<AppState>, Json(body): Json<CreateTask>) -> Response {
@@ -341,6 +396,7 @@ async fn create_task(State(state): State<AppState>, Json(body): Json<CreateTask>
         prompt: body.prompt,
         workdir: body.workdir.map(|dir| dir.trim().into()),
         ask_every_command: body.ask_every_command,
+        uploads: body.uploads,
     };
     match state.tasks().start(request) {
         Ok(summary) => (StatusCode::CREATED, Json(summary)).into_response(),
@@ -398,6 +454,9 @@ async fn resume_task(State(state): State<AppState>, UrlPath(id): UrlPath<String>
 #[derive(Deserialize)]
 struct MessageBody {
     text: String,
+    /// Ids returned by `POST /api/uploads`.
+    #[serde(default)]
+    uploads: Vec<String>,
 }
 
 async fn send_message(
@@ -405,7 +464,7 @@ async fn send_message(
     UrlPath(id): UrlPath<String>,
     Json(body): Json<MessageBody>,
 ) -> Response {
-    match state.tasks().send_message(&id, &body.text) {
+    match state.tasks().send_message(&id, &body.text, &body.uploads) {
         Ok(summary) => Json(summary).into_response(),
         Err(error) => task_error(error),
     }
@@ -442,5 +501,168 @@ async fn answer(
     match state.tasks().answer(&id, request, body.answer) {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(error) => task_error(error),
+    }
+}
+
+#[derive(Deserialize)]
+struct UploadQuery {
+    #[serde(default)]
+    name: String,
+}
+
+/// Stores one file, sent as the raw request body with its name in `?name=`.
+/// The content type the client claims is ignored.
+async fn upload(
+    State(state): State<AppState>,
+    Query(query): Query<UploadQuery>,
+    body: Body,
+) -> Response {
+    let bytes = match axum::body::to_bytes(body, attachments::MAX_FILE_BYTES).await {
+        Ok(bytes) => bytes,
+        Err(_) => {
+            return task_error(TaskError::BadRequest(attachments::UploadError::TooLarge.message()));
+        }
+    };
+    let name = query.name;
+    // Writing a large file must not hold up the server's other requests.
+    let stored = tokio::task::spawn_blocking(move || state.tasks().upload(&name, &bytes)).await;
+    match stored {
+        Ok(Ok(upload)) => (StatusCode::CREATED, Json(upload)).into_response(),
+        Ok(Err(failure)) => task_error(failure),
+        Err(_) => error(StatusCode::INTERNAL_SERVER_ERROR, "파일을 저장하지 못했습니다."),
+    }
+}
+
+/// An attachment of a task, for the timeline's thumbnails. Only plain file
+/// names inside that task's attachments folder are served.
+async fn attachment(
+    State(state): State<AppState>,
+    UrlPath((id, name)): UrlPath<(String, String)>,
+) -> Response {
+    let path = match state.tasks().attachment_file(&id, &name) {
+        Ok(path) => path,
+        Err(failure) => return task_error(failure),
+    };
+    let Ok(bytes) = tokio::fs::read(&path).await else {
+        return error(StatusCode::NOT_FOUND, "파일을 읽을 수 없습니다.");
+    };
+    // The type comes from the bytes, and anything but a picture is a download.
+    let kind = attachments::image_type(&bytes[..bytes.len().min(32)]);
+    let mut response = Response::new(Body::from(bytes));
+    let headers = response.headers_mut();
+    headers.insert(
+        header::CONTENT_TYPE,
+        header::HeaderValue::from_static(kind.unwrap_or("application/octet-stream")),
+    );
+    headers.insert(header::X_CONTENT_TYPE_OPTIONS, header::HeaderValue::from_static("nosniff"));
+    headers
+        .insert(header::CACHE_CONTROL, header::HeaderValue::from_static("private, max-age=3600"));
+    if kind.is_none() {
+        headers.insert(header::CONTENT_DISPOSITION, header::HeaderValue::from_static("attachment"));
+    }
+    response
+}
+
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, ts(rename = "OpenBody"))]
+#[derive(Deserialize)]
+struct OpenRequest {
+    /// Absolute, or relative to the working folder. The working folder itself when omitted.
+    #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
+    path: Option<String>,
+    /// Show the file in the file manager instead of opening it.
+    #[serde(default)]
+    reveal: bool,
+}
+
+async fn open_in_desktop(
+    State(state): State<AppState>,
+    UrlPath(id): UrlPath<String>,
+    Json(body): Json<OpenRequest>,
+) -> Response {
+    let target = match state.tasks().open_target(&id, body.path.as_deref()) {
+        Ok(path) => path,
+        Err(failure) => return task_error(failure),
+    };
+    // Opening would start a program; showing it in its folder is safe.
+    if !body.reveal && target.is_file() && native::runs_code(&target) {
+        return error(
+            StatusCode::FORBIDDEN,
+            "실행 파일은 바로 열지 않습니다. '폴더에서 보기'를 사용하세요.",
+        );
+    }
+    let opener = state.opener.clone();
+    let reveal = body.reveal;
+    let done = tokio::task::spawn_blocking(move || {
+        if reveal { opener.reveal(&target) } else { opener.open(&target) }
+    })
+    .await;
+    match done {
+        Ok(Ok(())) => StatusCode::NO_CONTENT.into_response(),
+        Ok(Err(failure)) => {
+            tracing::warn!(error = %failure, "cannot open a path");
+            error(StatusCode::INTERNAL_SERVER_ERROR, "파일을 열지 못했습니다. 로그를 확인하세요.")
+        }
+        Err(_) => error(StatusCode::INTERNAL_SERVER_ERROR, "파일을 열지 못했습니다."),
+    }
+}
+
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, ts(rename = "FolderDialogBody"))]
+#[derive(Deserialize)]
+struct FolderRequest {
+    /// Folder the dialog starts in.
+    #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
+    start: Option<String>,
+}
+
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, ts(rename = "FolderDialogResult"))]
+#[derive(Serialize)]
+struct FolderChoice {
+    /// The chosen folder, or null when the dialog was cancelled.
+    path: Option<String>,
+}
+
+/// Clears the "dialog open" flag however the request ends.
+struct DialogGuard(Arc<AtomicBool>);
+
+impl Drop for DialogGuard {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
+async fn pick_folder(State(state): State<AppState>, body: Option<Json<FolderRequest>>) -> Response {
+    if !state.picker.available() {
+        return error(
+            StatusCode::NOT_IMPLEMENTED,
+            "이 PC에서는 폴더 선택 창을 쓸 수 없습니다. 폴더 경로를 직접 입력하세요.",
+        );
+    }
+    if state.dialog_open.swap(true, Ordering::AcqRel) {
+        return error(StatusCode::CONFLICT, "폴더 선택 창이 이미 열려 있습니다.");
+    }
+    let guard = DialogGuard(state.dialog_open.clone());
+    let start = body.and_then(|Json(body)| body.start).map(PathBuf::from);
+    let picker = state.picker.clone();
+    // The dialog waits for the user, so it runs on a thread of its own.
+    let chosen = tokio::task::spawn_blocking(move || {
+        let _guard = guard;
+        picker.pick(start.as_deref())
+    })
+    .await;
+    match chosen {
+        Ok(Ok(path)) => Json(FolderChoice {
+            path: path.map(|path| tasks::strip_verbatim(path).display().to_string()),
+        })
+        .into_response(),
+        Ok(Err(failure)) => {
+            tracing::warn!(error = %failure, "folder dialog failed");
+            error(StatusCode::INTERNAL_SERVER_ERROR, "폴더 선택 창을 열지 못했습니다.")
+        }
+        Err(_) => error(StatusCode::INTERNAL_SERVER_ERROR, "폴더 선택 창을 열지 못했습니다."),
     }
 }

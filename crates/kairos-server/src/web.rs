@@ -49,7 +49,7 @@ fn respond(path: &str, body: &'static [u8], immutable: bool) -> Response {
     headers.insert(
         header::CONTENT_SECURITY_POLICY,
         HeaderValue::from_static(
-            "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'",
+            "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; frame-ancestors 'none'",
         ),
     );
     let cache = if immutable { "public, max-age=31536000, immutable" } else { "no-cache" };

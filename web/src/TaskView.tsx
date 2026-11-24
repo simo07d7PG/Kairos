@@ -1,13 +1,15 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ApprovalCard, QuestionCard, ResultLine } from "./Cards";
+import { SentAttachments } from "./Attachments";
 import { ChatComposer } from "./ChatComposer";
 import { Markdown } from "./Markdown";
+import { ResultFiles } from "./ResultFiles";
 import { StepGroup } from "./Steps";
 import { AuthError, api, followTask } from "./api";
 import { STATUS_LABEL, formatCost, statusTone, titleOf } from "./format";
 import { Icon } from "./icons";
 import { apply, build, emptyTimeline, toBlocks, type Block, type Timeline } from "./timeline";
-import { ACTIVE, RESUMABLE, type TaskSummary } from "./types";
+import { ACTIVE, RESUMABLE, type AttachmentInfo, type TaskSummary } from "./types";
 
 interface Props {
   taskId: string;
@@ -119,11 +121,11 @@ export function TaskView({ taskId, onAuthError, onSummary, onDeleted }: Props) {
     }
   }
 
-  async function send(text: string): Promise<boolean> {
+  async function send(text: string, uploads: string[]): Promise<boolean> {
     setSending(true);
     setError(null);
     try {
-      const next = await api.sendMessage(taskId, text);
+      const next = await api.sendMessage(taskId, text, uploads);
       stickToBottom.current = true;
       setSummary((current) => (current ? { ...current, status: next.status } : current));
       return true;
@@ -167,6 +169,7 @@ export function TaskView({ taskId, onAuthError, onSummary, onDeleted }: Props) {
           canResume={resumable}
           canDelete={!active}
           onResume={() => void run(() => api.resume(taskId))}
+          onOpenFolder={() => void run(() => api.open(taskId, null, false))}
           onDelete={() => void remove()}
         />
       </header>
@@ -174,12 +177,11 @@ export function TaskView({ taskId, onAuthError, onSummary, onDeleted }: Props) {
       <div className="conv-body">
       <div className="conv-scroll" ref={scroller} onScroll={onScroll}>
         <div className="conv-column">
-          <div className="user-turn">
-            <div className="user-bubble">{summary.prompt}</div>
-          </div>
+          <UserTurn taskId={taskId} text={summary.prompt} attachments={summary.attachments ?? []} />
           {blocks.map((block, index) => (
             <BlockView
               key={index}
+              taskId={taskId}
               block={block}
               active={active}
               waiting={waiting}
@@ -235,7 +237,19 @@ export function TaskView({ taskId, onAuthError, onSummary, onDeleted }: Props) {
   );
 }
 
+function UserTurn({ taskId, text, attachments }: { taskId: string; text: string; attachments: AttachmentInfo[] }) {
+  return (
+    <div className="user-turn">
+      <div className="user-stack">
+        <SentAttachments taskId={taskId} items={attachments} />
+        <div className="user-bubble">{text}</div>
+      </div>
+    </div>
+  );
+}
+
 interface BlockProps {
+  taskId: string;
   block: Block;
   active: boolean;
   waiting: boolean;
@@ -243,14 +257,10 @@ interface BlockProps {
   onAnswer: (id: number, answer: string) => void;
 }
 
-function BlockView({ block, active, waiting, onApprove, onAnswer }: BlockProps) {
+function BlockView({ taskId, block, active, waiting, onApprove, onAnswer }: BlockProps) {
   switch (block.kind) {
     case "user":
-      return (
-        <div className="user-turn">
-          <div className="user-bubble">{block.text}</div>
-        </div>
-      );
+      return <UserTurn taskId={taskId} text={block.text} attachments={block.attachments} />;
     case "text":
       return (
         <div className="assistant-text">
@@ -265,6 +275,8 @@ function BlockView({ block, active, waiting, onApprove, onAnswer }: BlockProps) 
       return <QuestionCard item={block} active={active} onAnswer={onAnswer} />;
     case "notice":
       return <p className="notice">{block.text}</p>;
+    case "files":
+      return <ResultFiles taskId={taskId} files={block.files} />;
     case "result":
       return <ResultLine item={block} />;
   }
@@ -276,6 +288,7 @@ function TaskMenu({
   canResume,
   canDelete,
   onResume,
+  onOpenFolder,
   onDelete,
 }: {
   workdir: string;
@@ -283,6 +296,7 @@ function TaskMenu({
   canResume: boolean;
   canDelete: boolean;
   onResume: () => void;
+  onOpenFolder: () => void;
   onDelete: () => void;
 }) {
   const [open, setOpen] = useState(false);
@@ -330,6 +344,16 @@ function TaskMenu({
             <code>{workdir}</code>
             {askEveryCommand && <span className="menu-info-label">모든 명령을 실행 전에 확인합니다</span>}
           </div>
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              setOpen(false);
+              onOpenFolder();
+            }}
+          >
+            <Icon name="external" size={16} /> 작업 폴더 열기
+          </button>
           {canResume && (
             <button
               type="button"

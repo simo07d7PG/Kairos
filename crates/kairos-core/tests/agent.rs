@@ -711,6 +711,104 @@ async fn a_completed_task_continues_with_a_follow_up_message() {
     assert_eq!(transcript.turns, 2);
 }
 
+fn png_block() -> kairos_llm::Block {
+    kairos_llm::Block(kairos_llm::Block::png_image("AAAA".to_owned()))
+}
+
+#[tokio::test]
+async fn extra_content_joins_the_first_user_message() {
+    let fixture = fixture();
+    let server =
+        MockServer::start(vec![MockReply::Stream(message_stream(vec![text("ok")], "end_turn"))])
+            .await;
+    agent::run(
+        &client(&server),
+        &fixture.settings,
+        &fixture.toolbox,
+        &TestHost::allowing(),
+        &fixture.dirs,
+        Task {
+            extra: vec![kairos_llm::Block::text("Attached: a.png"), png_block()],
+            ..Task::new("Look at this", &fixture.workdir)
+        },
+    )
+    .await
+    .expect("run");
+    let content = server.requests()[0].body["messages"][0]["content"].clone();
+    assert_eq!(content[0]["text"], "Look at this");
+    assert_eq!(content[1]["text"], "Attached: a.png");
+    assert_eq!(content[2]["type"], "image");
+}
+
+#[tokio::test]
+async fn attached_images_count_toward_the_image_limit() {
+    let mut fixture = fixture();
+    fixture.settings.max_images = 2;
+    let server =
+        MockServer::start(vec![MockReply::Stream(message_stream(vec![text("ok")], "end_turn"))])
+            .await;
+    agent::run(
+        &client(&server),
+        &fixture.settings,
+        &fixture.toolbox,
+        &TestHost::allowing(),
+        &fixture.dirs,
+        Task {
+            extra: vec![png_block(), png_block(), png_block()],
+            ..Task::new("Look", &fixture.workdir)
+        },
+    )
+    .await
+    .expect("run");
+    let content =
+        server.requests()[0].body["messages"][0]["content"].as_array().cloned().expect("content");
+    let images = content.iter().filter(|block| block["type"] == "image").count();
+    assert_eq!(images, 1, "cut down to half the limit: {content:?}");
+    assert!(content[1]["text"].as_str().is_some_and(|t| t.contains("An image was here")));
+}
+
+#[tokio::test]
+async fn a_follow_up_can_carry_attachment_content() {
+    let fixture = fixture();
+    let host = TestHost::allowing();
+    let first =
+        MockServer::start(vec![MockReply::Stream(message_stream(vec![text("Done.")], "end_turn"))])
+            .await;
+    let report = agent::run(
+        &client(&first),
+        &fixture.settings,
+        &fixture.toolbox,
+        &host,
+        &fixture.dirs,
+        Task { id: Some("task-1"), ..Task::new("Start", &fixture.workdir) },
+    )
+    .await
+    .expect("first run");
+    let transcript = Transcript::load(&report.task_dir).expect("transcript");
+    let second =
+        MockServer::start(vec![MockReply::Stream(message_stream(vec![text("ok")], "end_turn"))])
+            .await;
+    let resume = transcript
+        .into_resume()
+        .with_follow_up("See this")
+        .with_follow_up_content(vec![kairos_llm::Block::text("Attached: b.txt"), png_block()]);
+    agent::run(
+        &client(&second),
+        &fixture.settings,
+        &fixture.toolbox,
+        &host,
+        &fixture.dirs,
+        Task { id: Some("task-1"), resume: Some(resume), ..Task::new("Start", &fixture.workdir) },
+    )
+    .await
+    .expect("second run");
+    let messages = second.requests()[0].body["messages"].as_array().cloned().expect("messages");
+    let last = messages[2]["content"].as_array().cloned().expect("content");
+    assert_eq!(last[0]["text"], "See this");
+    assert_eq!(last[1]["text"], "Attached: b.txt");
+    assert_eq!(last[2]["type"], "image");
+}
+
 #[tokio::test]
 async fn a_follow_up_answers_pending_tool_calls_in_the_same_message() {
     let fixture = fixture();

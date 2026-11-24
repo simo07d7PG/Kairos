@@ -17,6 +17,7 @@ use std::{
         Arc, Mutex, MutexGuard, PoisonError,
         atomic::{AtomicU64, Ordering},
     },
+    time::SystemTime,
 };
 
 use kairos_core::{
@@ -26,9 +27,14 @@ use kairos_core::{
     task_lock::TaskLock,
     toolbox::Toolbox,
 };
-use kairos_llm::Client;
+use kairos_llm::{Block, Client};
 use serde::{Deserialize, Serialize};
 use tokio::sync::{broadcast, oneshot};
+
+use crate::{
+    attachments::{self, ATTACHMENTS_DIR, Attached, AttachmentInfo, Staging, Upload, UploadError},
+    changes::{self, ChangedFile},
+};
 
 /// Builds a Claude client for a new task, or explains why it cannot.
 pub type ClientFactory = Arc<dyn Fn() -> Result<Client, String> + Send + Sync>;
@@ -136,6 +142,12 @@ pub enum TaskEvent {
     /// The user sent a new message to a task that had ended.
     UserMessage {
         text: String,
+        #[serde(default)]
+        attachments: Vec<AttachmentInfo>,
+    },
+    /// Files the run created or changed in the working folder.
+    FilesChanged {
+        files: Vec<ChangedFile>,
     },
     Finished {
         status: Status,
@@ -156,6 +168,9 @@ pub struct TaskSummary {
     pub turns: u32,
     pub cost_usd: f64,
     pub ask_every_command: bool,
+    /// Files attached to the first prompt.
+    #[serde(default)]
+    pub attachments: Vec<AttachmentInfo>,
 }
 
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -333,6 +348,8 @@ impl Host for WebHost {
 pub enum TaskError {
     NotFound,
     BadRequest(String),
+    /// The request is understood but not allowed.
+    Forbidden(String),
     Conflict(String),
     Unavailable(String),
 }
@@ -341,6 +358,8 @@ pub struct NewTask {
     pub prompt: String,
     pub workdir: Option<PathBuf>,
     pub ask_every_command: bool,
+    /// Ids from `upload`, for files to attach.
+    pub uploads: Vec<String>,
 }
 
 pub struct TaskManager {
@@ -350,6 +369,7 @@ pub struct TaskManager {
     default_workdir: PathBuf,
     client: ClientFactory,
     max_running: usize,
+    staging: Staging,
     tasks: Mutex<Vec<Arc<TaskEntry>>>,
 }
 
@@ -363,6 +383,8 @@ impl TaskManager {
         max_running: usize,
     ) -> Self {
         let tasks = load_saved(&dirs.workspaces);
+        let staging = Staging::new(dirs.root.join("uploads"));
+        staging.sweep();
         Self {
             settings,
             toolbox: Arc::new(toolbox),
@@ -370,6 +392,7 @@ impl TaskManager {
             default_workdir,
             client,
             max_running,
+            staging,
             tasks: Mutex::new(tasks),
         }
     }
@@ -392,6 +415,40 @@ impl TaskManager {
 
     pub fn default_workdir(&self) -> &PathBuf {
         &self.default_workdir
+    }
+
+    /// Stores one uploaded file until a message carries it into a task.
+    pub fn upload(&self, name: &str, bytes: &[u8]) -> Result<Upload, TaskError> {
+        self.staging.stage(name, bytes).map_err(upload_error)
+    }
+
+    /// An image or file attached to a task, if `name` is one.
+    pub fn attachment_file(&self, id: &str, name: &str) -> Result<PathBuf, TaskError> {
+        let entry = self.find(id)?;
+        attachments::attachment_path(&entry.dir, name).ok_or(TaskError::NotFound)
+    }
+
+    /// The file or folder to open for a task. Only places inside the task's
+    /// working folder or its own directory qualify, after links are resolved.
+    pub fn open_target(&self, id: &str, path: Option<&str>) -> Result<PathBuf, TaskError> {
+        let entry = self.find(id)?;
+        let workdir = PathBuf::from(&entry.lock().summary.workdir);
+        let wanted = match path.map(str::trim).filter(|p| !p.is_empty()) {
+            Some(path) => workdir.join(path),
+            None => workdir.clone(),
+        };
+        let resolved = wanted.canonicalize().map_err(|_| {
+            TaskError::BadRequest(
+                "해당 파일이나 폴더가 없습니다. 지워졌거나 옮겨졌을 수 있습니다.".to_owned(),
+            )
+        })?;
+        let allowed = [workdir.canonicalize().ok(), entry.dir.canonicalize().ok()];
+        if !allowed.iter().flatten().any(|root| resolved.starts_with(root)) {
+            return Err(TaskError::Forbidden(
+                "이 업무의 작업 폴더 밖에 있는 파일은 열 수 없습니다.".to_owned(),
+            ));
+        }
+        Ok(crate::tasks::strip_verbatim(resolved))
     }
 
     /// Whether a client can be built, i.e. an API key is available.
@@ -460,6 +517,7 @@ impl TaskManager {
             workdir.canonicalize().ok().filter(|dir| dir.is_dir()).map(strip_verbatim).ok_or_else(
                 || TaskError::BadRequest(format!("{} 폴더가 없습니다.", workdir.display())),
             )?;
+        let staged = self.staging.find(&request.uploads).map_err(upload_error)?;
         let client = (self.client)().map_err(TaskError::Unavailable)?;
 
         let now = chrono::Local::now();
@@ -484,11 +542,21 @@ impl TaskManager {
             turns: 0,
             cost_usd: 0.0,
             ask_every_command: request.ask_every_command,
+            attachments: Vec::new(),
         };
         let dir = self.dirs.workspaces.join(&id);
         fs::create_dir_all(&dir).map_err(|error| {
             TaskError::Unavailable(format!("{} 폴더를 만들 수 없습니다: {error}", dir.display()))
         })?;
+        let attached = match self.staging.claim(staged, &dir.join(ATTACHMENTS_DIR)) {
+            Ok(files) => files,
+            Err(error) => {
+                let _ = fs::remove_dir_all(&dir);
+                return Err(upload_error(error));
+            }
+        };
+        let mut summary = summary;
+        summary.attachments = attached.iter().map(|file| file.info.clone()).collect();
         let lock = acquire_lock(&dir)?;
         let entry = TaskEntry::new(TaskSnapshot { task: summary.clone(), events: Vec::new() }, dir);
         entry.lock().run_lock = Some(lock);
@@ -496,18 +564,24 @@ impl TaskManager {
         tasks.push(entry.clone());
         drop(tasks);
 
-        self.spawn(&entry, client, request.ask_every_command, prompt, workdir, None);
+        let extra = attachments::claude_content(&absolute(&attached));
+        self.spawn(&entry, client, request.ask_every_command, prompt, workdir, None, extra);
         tracing::info!(%id, "task started");
         Ok(summary)
     }
 
     /// Continues a task that ended before finishing, from its transcript.
     pub fn resume(&self, id: &str) -> Result<TaskSummary, TaskError> {
-        self.continue_task(id, None)
+        self.continue_task(id, None, Vec::new())
     }
 
     /// Adds a user message to a task that has ended and runs it again.
-    pub fn send_message(&self, id: &str, text: &str) -> Result<TaskSummary, TaskError> {
+    pub fn send_message(
+        &self,
+        id: &str,
+        text: &str,
+        uploads: &[String],
+    ) -> Result<TaskSummary, TaskError> {
         let text = text.trim();
         if text.is_empty() {
             return Err(TaskError::BadRequest("메시지를 입력하세요.".to_owned()));
@@ -517,10 +591,15 @@ impl TaskManager {
                 "메시지가 {MAX_PROMPT_CHARS}자를 넘습니다."
             )));
         }
-        self.continue_task(id, Some(text.to_owned()))
+        self.continue_task(id, Some(text.to_owned()), uploads.to_vec())
     }
 
-    fn continue_task(&self, id: &str, follow_up: Option<String>) -> Result<TaskSummary, TaskError> {
+    fn continue_task(
+        &self,
+        id: &str,
+        follow_up: Option<String>,
+        uploads: Vec<String>,
+    ) -> Result<TaskSummary, TaskError> {
         let entry = self.find(id)?;
         let summary = entry.lock().summary.clone();
         if summary.status.is_active() {
@@ -538,6 +617,7 @@ impl TaskManager {
                 workdir.display()
             )));
         }
+        let staged = self.staging.find(&uploads).map_err(upload_error)?;
         // Without a transcript the task never finished a turn; start over.
         let resume = if entry.dir.join(Transcript::FILE).exists() {
             let transcript = Transcript::load(&entry.dir).map_err(|error| {
@@ -552,19 +632,26 @@ impl TaskManager {
             // The first prompt is the conversation so far.
             (None, Some(text)) => Some(
                 Resume {
-                    messages: vec![kairos_llm::Message::user_text(&summary.prompt)],
+                    messages: vec![kairos_llm::Message::user(first_message(
+                        &summary.prompt,
+                        attachments::claude_content(&absolute(&attachments::describe(
+                            &entry.dir,
+                            &summary.attachments,
+                        ))),
+                    ))],
                     system: None,
                     turns: 0,
                     cost_usd: 0.0,
                     started_at: None,
                     follow_up: None,
+                    follow_up_content: Vec::new(),
                 }
                 .with_follow_up(text),
             ),
             (resume, None) => resume,
         };
         let client = (self.client)().map_err(TaskError::Unavailable)?;
-        {
+        let attached = {
             // Held so the capacity check and the status change are one step.
             let tasks = self.tasks();
             if !tasks.iter().any(|known| Arc::ptr_eq(known, &entry)) {
@@ -577,14 +664,35 @@ impl TaskManager {
             {
                 return Err(TaskError::Conflict("이미 다시 시작한 업무입니다.".to_owned()));
             }
-            state.run_lock = Some(acquire_lock(&entry.dir)?);
+            // Last step that can fail, so a refusal above leaves the uploads where they were.
+            let lock = acquire_lock(&entry.dir)?;
+            let attached = self
+                .staging
+                .claim(staged, &entry.dir.join(ATTACHMENTS_DIR))
+                .map_err(upload_error)?;
+            state.run_lock = Some(lock);
             state.summary.status = Status::Running;
-        }
+            attached
+        };
+        let resume = resume.map(|resume| {
+            resume.with_follow_up_content(attachments::claude_content(&absolute(&attached)))
+        });
         entry.push(match follow_up {
-            Some(text) => TaskEvent::UserMessage { text },
+            Some(text) => TaskEvent::UserMessage {
+                text,
+                attachments: attached.iter().map(|file| file.info.clone()).collect(),
+            },
             None => TaskEvent::Resumed,
         });
-        self.spawn(&entry, client, summary.ask_every_command, summary.prompt, workdir, resume);
+        self.spawn(
+            &entry,
+            client,
+            summary.ask_every_command,
+            summary.prompt,
+            workdir,
+            resume,
+            Vec::new(),
+        );
         tracing::info!(%id, "task resumed");
         Ok(entry.lock().summary.clone())
     }
@@ -601,6 +709,7 @@ impl TaskManager {
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn spawn(
         &self,
         entry: &Arc<TaskEntry>,
@@ -609,6 +718,7 @@ impl TaskManager {
         prompt: String,
         workdir: PathBuf,
         resume: Option<Resume>,
+        extra: Vec<Block>,
     ) {
         let mut settings = self.settings.clone();
         if ask_every_command {
@@ -622,9 +732,12 @@ impl TaskManager {
             state.run += 1;
             (state.summary.id.clone(), state.run)
         };
+        // Messages before this run's own were already there, so their edits are not this run's.
+        let earlier_messages = resume.as_ref().map_or(0, |resume| resume.messages.len());
+        let started = SystemTime::now();
         let handle = tokio::spawn(async move {
             let host = WebHost { entry: task_entry.clone() };
-            let task = Task { id: Some(&id), resume, ..Task::new(&prompt, &workdir) };
+            let task = Task { id: Some(&id), resume, extra, ..Task::new(&prompt, &workdir) };
             let result = agent::run(&client, &settings, &toolbox, &host, &dirs, task).await;
             {
                 let mut state = task_entry.lock();
@@ -633,6 +746,23 @@ impl TaskManager {
                 }
                 // Release before reporting, so a resume right after the report is not refused.
                 state.run_lock = None;
+            }
+            let dir = task_entry.dir.clone();
+            let files = tokio::task::spawn_blocking(move || {
+                let edited = Transcript::load(&dir)
+                    .map(|t| {
+                        changes::edited_paths(&t.messages[earlier_messages.min(t.messages.len())..])
+                    })
+                    .unwrap_or_default();
+                changes::collect(&workdir, started, &edited)
+            })
+            .await
+            .unwrap_or_default();
+            if task_entry.lock().run != run {
+                return;
+            }
+            if !files.is_empty() {
+                task_entry.push(TaskEvent::FilesChanged { files });
             }
             task_entry.push(finished_event(result));
         });
@@ -888,8 +1018,33 @@ fn load_saved(workspaces: &Path) -> Vec<Arc<TaskEntry>> {
         .collect()
 }
 
+fn upload_error(error: UploadError) -> TaskError {
+    match error {
+        UploadError::Io(_) => TaskError::Unavailable(error.message()),
+        other => TaskError::BadRequest(other.message()),
+    }
+}
+
+/// The user's text, then the attachment note and images.
+fn first_message(prompt: &str, extra: Vec<Block>) -> Vec<Block> {
+    let mut content = vec![Block::text(prompt)];
+    content.extend(extra);
+    content
+}
+
+/// The same files with absolute paths, so tools can open them from any folder.
+fn absolute(files: &[Attached]) -> Vec<Attached> {
+    files
+        .iter()
+        .map(|file| Attached {
+            path: std::path::absolute(&file.path).unwrap_or_else(|_| file.path.clone()),
+            ..file.clone()
+        })
+        .collect()
+}
+
 /// Removes the `\\?\` prefix `canonicalize` adds on Windows.
-fn strip_verbatim(path: PathBuf) -> PathBuf {
+pub(crate) fn strip_verbatim(path: PathBuf) -> PathBuf {
     let text = path.to_string_lossy();
     match text.strip_prefix(r"\\?\") {
         Some(rest) if !rest.starts_with("UNC\\") => PathBuf::from(rest),

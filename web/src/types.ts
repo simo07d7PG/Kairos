@@ -4,15 +4,22 @@
 import type { Status } from "./generated/api";
 
 export type {
+  AttachmentInfo,
+  ChangedFile,
   CreateTaskBody,
+  FolderDialogResult,
   Info,
+  Kind,
   McpInfo,
+  MessageBody,
+  OpenBody,
   SaveKeyBody,
   Skill,
   Status,
   TaskEvent,
   TaskSnapshot,
   TaskSummary,
+  Upload,
 } from "./generated/api";
 
 export const ACTIVE: ReadonlySet<Status> = new Set(["running", "waiting_approval", "waiting_answer"]);

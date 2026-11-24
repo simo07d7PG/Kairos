@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { AuthError, api, clearToken, initToken } from "./api";
+import { useBlockStrayDrops } from "./Attachments";
 import { Home } from "./Home";
 import { Icon } from "./icons";
 import { KeyGate } from "./KeyForm";
@@ -33,6 +34,7 @@ export function App() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [focusSignal, setFocusSignal] = useState(0);
   const narrow = useNarrow();
+  useBlockStrayDrops();
 
   const onAuthError = useCallback(() => {
     clearToken();

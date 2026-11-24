@@ -1,8 +1,16 @@
 import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 import { api } from "./api";
-import { folderName } from "./format";
+import {
+  AttachButton,
+  StagedChips,
+  blockedReason,
+  pasteImages,
+  useAttachments,
+  useDropZone,
+} from "./Attachments";
+import { FolderChip } from "./FolderChip";
 import { Icon } from "./icons";
-import { KEYS, readStored, writeStored } from "./storage";
+import { KEYS, readStored, rememberFolder, writeStored } from "./storage";
 import type { Info, TaskSummary } from "./types";
 import { isSendKey, useAutoGrow } from "./useAutoGrow";
 
@@ -31,21 +39,18 @@ function describeTools(info: Info): string {
 export function Home({ info, focusSignal, onStarted }: Props) {
   const [prompt, setPrompt] = useState("");
   const [workdir, setWorkdir] = useState(() => readStored(KEYS.workdir) ?? "");
-  const [editingDir, setEditingDir] = useState(false);
+  const [recentSignal, setRecentSignal] = useState(0);
   const [askEveryCommand, setAskEveryCommand] = useState(() => readStored(KEYS.askEveryCommand) === "1");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const input = useRef<HTMLTextAreaElement>(null);
-  const dirInput = useRef<HTMLInputElement>(null);
+  const attachments = useAttachments();
+  const drop = useDropZone(attachments.add, !busy);
   useAutoGrow(input, prompt, 320);
 
   useEffect(() => {
     input.current?.focus();
   }, [focusSignal]);
-
-  useEffect(() => {
-    if (editingDir) dirInput.current?.select();
-  }, [editingDir]);
 
   function changeWorkdir(value: string) {
     setWorkdir(value);
@@ -60,12 +65,15 @@ export function Home({ info, focusSignal, onStarted }: Props) {
 
   async function submit(event?: FormEvent) {
     event?.preventDefault();
-    if (!prompt.trim() || busy) return;
+    if (!prompt.trim() || busy || attachments.uploading || attachments.failed) return;
     setBusy(true);
     setError(null);
     try {
-      const task = await api.start(prompt, workdir, askEveryCommand);
+      const task = await api.start(prompt, workdir, askEveryCommand, attachments.ids);
+      if (task.workdir) rememberFolder(task.workdir);
+      setRecentSignal((value) => value + 1);
       setPrompt("");
+      attachments.clear();
       onStarted(task);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -81,8 +89,7 @@ export function Home({ info, focusSignal, onStarted }: Props) {
     }
   }
 
-  const defaultDir = info?.default_workdir ?? "";
-  const shownDir = workdir.trim() || defaultDir;
+  const blocked = blockedReason(attachments);
 
   return (
     <div className="home">
@@ -98,7 +105,13 @@ export function Home({ info, focusSignal, onStarted }: Props) {
           ))}
         {info?.desktop && <p className="hint">화면 조작이 켜져 있습니다. 언제든 Ctrl+Alt+Esc로 멈출 수 있습니다.</p>}
 
-        <form className="prompt-card" onSubmit={submit}>
+        <form className={`prompt-card ${drop.dragging ? "dragging" : ""}`} onSubmit={submit} {...drop.handlers}>
+          {drop.dragging && (
+            <div className="drop-hint" aria-hidden="true">
+              <Icon name="paperclip" size={20} /> 여기에 놓으면 첨부합니다
+            </div>
+          )}
+          <StagedChips attachments={attachments} />
           <label className="sr-only" htmlFor="prompt">
             업무 내용
           </label>
@@ -108,42 +121,20 @@ export function Home({ info, focusSignal, onStarted }: Props) {
             value={prompt}
             onChange={(event) => setPrompt(event.target.value)}
             onKeyDown={onKeyDown}
+            onPaste={(event) => pasteImages(event, attachments.add)}
             placeholder="Kairos에게 맡길 업무를 적어 주세요"
             rows={3}
             autoFocus
           />
           <div className="prompt-bar">
-            {editingDir ? (
-              <input
-                ref={dirInput}
-                className="dir-input"
-                value={workdir}
-                onChange={(event) => changeWorkdir(event.target.value)}
-                onBlur={() => setEditingDir(false)}
-                onKeyDown={(event) => {
-                  if (event.key === "Enter" || event.key === "Escape") {
-                    event.preventDefault();
-                    event.stopPropagation();
-                    setEditingDir(false);
-                    input.current?.focus();
-                  }
-                }}
-                placeholder={defaultDir || "기본 폴더"}
-                aria-label="작업 폴더 경로"
-                spellCheck={false}
-              />
-            ) : (
-              <button
-                type="button"
-                className="chip-button"
-                onClick={() => setEditingDir(true)}
-                title={workdir.trim() ? `작업 폴더: ${workdir}` : `기본 작업 폴더: ${defaultDir}`}
-                aria-label={`작업 폴더 ${shownDir || "기본 폴더"}, 눌러서 바꾸기`}
-              >
-                <Icon name="folder" size={15} />
-                <span className="chip-text">{shownDir ? folderName(shownDir) : "기본 폴더"}</span>
-              </button>
-            )}
+            <AttachButton onFiles={attachments.add} disabled={busy} />
+            <FolderChip
+              info={info}
+              workdir={workdir}
+              onChange={changeWorkdir}
+              onDone={() => input.current?.focus()}
+              recentSignal={recentSignal}
+            />
             <button
               type="button"
               className={`chip-button toggle ${askEveryCommand ? "on" : ""}`}
@@ -158,9 +149,9 @@ export function Home({ info, focusSignal, onStarted }: Props) {
             <button
               type="submit"
               className="send-button"
-              disabled={!prompt.trim() || busy}
+              disabled={!prompt.trim() || busy || blocked !== null}
               aria-label={busy ? "시작하는 중" : "보내기"}
-              title="보내기 (Enter)"
+              title={blocked ?? "보내기 (Enter)"}
             >
               <Icon name="send" size={18} />
             </button>

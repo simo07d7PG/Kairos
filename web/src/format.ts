@@ -155,3 +155,23 @@ export function sidebarMark(status: Status): { tone: Tone; label: string; pulse:
       return { tone: "bad", label: STATUS_LABEL[status], pulse: false };
   }
 }
+
+/** "12 KB", "3.4 MB". */
+export function formatSize(bytes: number): string {
+  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  if (bytes >= 1024) return `${Math.round(bytes / 1024)} KB`;
+  return `${bytes} B`;
+}
+
+/** Files that run code when opened; the server refuses to open them, so no 열기 button is offered. */
+const PROGRAM = /\.(exe|com|scr|bat|cmd|ps1|psm1|vbs|vbe|js|jse|wsf|wsh|msi|msp|lnk|url|hta|cpl|reg|jar|dll|sh|desktop|appimage|app|command|pif|gadget|inf|scf)$/i;
+
+export function runsCode(name: string): boolean {
+  return PROGRAM.test(name);
+}
+
+/** Splits "out/report.pdf" into the folder part ("out/") and the file name. */
+export function splitPath(relative: string): { dir: string; base: string } {
+  const index = relative.lastIndexOf("/");
+  return index < 0 ? { dir: "", base: relative } : { dir: relative.slice(0, index + 1), base: relative.slice(index + 1) };
+}

@@ -3,12 +3,16 @@
 
 import type {
   CreateTaskBody,
+  FolderDialogResult,
   Info,
+  MessageBody,
+  OpenBody,
   SaveKeyBody,
   Skill,
   TaskEvent,
   TaskSnapshot,
   TaskSummary,
+  Upload,
 } from "./types";
 
 const TOKEN_KEY = "kairos.token";
@@ -82,22 +86,87 @@ export const api = {
   skills: () => request<Skill[]>("GET", "/api/skills"),
   tasks: () => request<TaskSummary[]>("GET", "/api/tasks"),
   task: (id: string) => request<TaskSnapshot>("GET", `/api/tasks/${encodeURIComponent(id)}`),
-  start: (prompt: string, workdir: string, askEveryCommand: boolean) =>
+  start: (prompt: string, workdir: string, askEveryCommand: boolean, uploads: string[]) =>
     request<TaskSummary>("POST", "/api/tasks", {
       prompt,
       workdir: workdir.trim() || null,
       ask_every_command: askEveryCommand,
+      uploads,
     } satisfies CreateTaskBody),
   stop: (id: string) => request<void>("POST", `/api/tasks/${encodeURIComponent(id)}/stop`),
   remove: (id: string) => request<void>("DELETE", `/api/tasks/${encodeURIComponent(id)}`),
   resume: (id: string) => request<TaskSummary>("POST", `/api/tasks/${encodeURIComponent(id)}/resume`),
-  sendMessage: (id: string, text: string) =>
-    request<TaskSummary>("POST", `/api/tasks/${encodeURIComponent(id)}/messages`, { text }),
+  sendMessage: (id: string, text: string, uploads: string[]) =>
+    request<TaskSummary>("POST", `/api/tasks/${encodeURIComponent(id)}/messages`, {
+      text,
+      uploads,
+    } satisfies MessageBody),
+  /** Opens a result in its default app, or shows it in the file manager. No path: the working folder. */
+  open: (id: string, path: string | null, reveal: boolean) =>
+    request<void>("POST", `/api/tasks/${encodeURIComponent(id)}/open`, { path, reveal } satisfies OpenBody),
+  /** Opens the native folder dialog on the PC that runs the server. `path` is null when cancelled. */
+  pickFolder: (start: string | null) =>
+    request<FolderDialogResult>("POST", "/api/dialogs/folder", { start }),
   approve: (id: string, requestId: number, approved: boolean) =>
     request<void>("POST", `/api/tasks/${encodeURIComponent(id)}/approvals/${requestId}`, { approved }),
   answer: (id: string, requestId: number, answer: string) =>
     request<void>("POST", `/api/tasks/${encodeURIComponent(id)}/answers/${requestId}`, { answer }),
 };
+
+export interface UploadHandle {
+  result: Promise<Upload>;
+  abort: () => void;
+}
+
+/** Sends one file as the raw request body. `fetch` cannot report upload progress, so this uses XHR. */
+export function uploadFile(file: File, onProgress: (fraction: number) => void): UploadHandle {
+  const xhr = new XMLHttpRequest();
+  const result = new Promise<Upload>((resolve, reject) => {
+    xhr.open("POST", `/api/uploads?name=${encodeURIComponent(file.name)}`);
+    xhr.setRequestHeader("Authorization", `Bearer ${token ?? ""}`);
+    xhr.setRequestHeader("Content-Type", "application/octet-stream");
+    xhr.upload.onprogress = (event) => {
+      if (event.lengthComputable) onProgress(event.loaded / event.total);
+    };
+    xhr.onerror = () => reject(new Error("서버에 연결하지 못했습니다."));
+    xhr.onabort = () => reject(new Error("취소했습니다."));
+    xhr.onload = () => {
+      if (xhr.status >= 200 && xhr.status < 300) {
+        resolve(JSON.parse(xhr.responseText) as Upload);
+        return;
+      }
+      let message = `올리지 못했습니다 (${xhr.status}).`;
+      try {
+        const data = JSON.parse(xhr.responseText) as { error?: string };
+        if (data.error) message = data.error;
+      } catch {
+        // Keep the generic message.
+      }
+      reject(xhr.status === 401 ? new AuthError(message) : new Error(message));
+    };
+    xhr.send(file);
+  });
+  return { result, abort: () => xhr.abort() };
+}
+
+const pictures = new Map<string, Promise<string>>();
+
+/**
+ * An object URL for a picture the server holds, fetched with the token
+ * because `<img src>` cannot send it. Kept for the life of the page.
+ */
+export function pictureUrl(path: string): Promise<string> {
+  let url = pictures.get(path);
+  if (!url) {
+    url = fetch(path, { headers: { Authorization: `Bearer ${token ?? ""}` } }).then(async (response) => {
+      if (!response.ok) throw new Error(`picture failed (${response.status})`);
+      return URL.createObjectURL(await response.blob());
+    });
+    url.catch(() => pictures.delete(path));
+    pictures.set(path, url);
+  }
+  return url;
+}
 
 export interface StreamHandlers {
   onSnapshot: (snapshot: TaskSnapshot) => void;

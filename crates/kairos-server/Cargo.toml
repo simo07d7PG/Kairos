@@ -14,6 +14,7 @@ workspace = true
 [dependencies]
 anyhow.workspace = true
 axum.workspace = true
+base64.workspace = true
 chrono.workspace = true
 futures-util.workspace = true
 getrandom.workspace = true
@@ -33,3 +34,7 @@ kairos-llm = { workspace = true, features = ["testing"] }
 tempfile.workspace = true
 tower.workspace = true
 ts-rs.workspace = true
+
+# The native folder dialog is only used on Windows, so Linux builds need no GTK or portal stack.
+[target.'cfg(windows)'.dependencies]
+rfd = { version = "0.17", default-features = false }

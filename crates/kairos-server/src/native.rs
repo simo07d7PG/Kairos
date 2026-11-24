@@ -1,0 +1,150 @@
+//! Things only this PC can do for the window: pick a folder in the system
+//! dialog, and open a file or folder in the desktop. The page has no access
+//! to either, so the server does them on request.
+//!
+//! Both sit behind traits so tests can replace them.
+
+use std::path::{Path, PathBuf};
+
+/// Chooses a folder with a native dialog.
+pub trait FolderPicker: Send + Sync {
+    /// Whether this PC can show the dialog at all.
+    fn available(&self) -> bool;
+
+    /// Blocks until the user chooses a folder (`Some`) or cancels (`None`).
+    fn pick(&self, start: Option<&Path>) -> Result<Option<PathBuf>, String>;
+}
+
+/// Opens things in the desktop's default programs.
+pub trait Opener: Send + Sync {
+    /// Opens a file with its default app, or a folder in the file manager.
+    fn open(&self, path: &Path) -> Result<(), String>;
+
+    /// Shows the file selected in the file manager.
+    fn reveal(&self, path: &Path) -> Result<(), String>;
+}
+
+/// The system folder dialog on Windows; unavailable elsewhere, where the
+/// server usually has no desktop to show it on.
+pub struct SystemFolderPicker;
+
+impl FolderPicker for SystemFolderPicker {
+    fn available(&self) -> bool {
+        cfg!(windows)
+    }
+
+    #[cfg(windows)]
+    fn pick(&self, start: Option<&Path>) -> Result<Option<PathBuf>, String> {
+        let mut dialog = rfd::FileDialog::new().set_title("작업 폴더 선택");
+        if let Some(start) = start.filter(|dir| dir.is_dir()) {
+            dialog = dialog.set_directory(start);
+        }
+        Ok(dialog.pick_folder())
+    }
+
+    #[cfg(not(windows))]
+    fn pick(&self, _start: Option<&Path>) -> Result<Option<PathBuf>, String> {
+        Err("이 PC에서는 폴더 선택 창을 쓸 수 없습니다.".to_owned())
+    }
+}
+
+/// Opens through the desktop shell. Paths are passed as arguments, never
+/// joined into a command line for a shell to interpret.
+pub struct SystemOpener;
+
+impl Opener for SystemOpener {
+    fn open(&self, path: &Path) -> Result<(), String> {
+        launch(&mut command_open(path))
+    }
+
+    fn reveal(&self, path: &Path) -> Result<(), String> {
+        launch(&mut command_reveal(path))
+    }
+}
+
+fn launch(command: &mut std::process::Command) -> Result<(), String> {
+    use std::process::Stdio;
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        // Explorer reports failure through its exit code even when it worked, so it is not awaited.
+        .map(drop)
+        .map_err(|error| format!("{}: {error}", command.get_program().to_string_lossy()))
+}
+
+#[cfg(windows)]
+fn command_open(path: &Path) -> std::process::Command {
+    // Explorer takes the path as one argument and opens it as a double-click would.
+    let mut command = std::process::Command::new("explorer.exe");
+    command.arg(path);
+    command
+}
+
+#[cfg(windows)]
+fn command_reveal(path: &Path) -> std::process::Command {
+    use std::os::windows::process::CommandExt;
+    let mut command = std::process::Command::new("explorer.exe");
+    // `/select,` and the quoted path must form one argument; a Windows path cannot contain `"`.
+    command.raw_arg(format!("/select,\"{}\"", path.display()));
+    command
+}
+
+#[cfg(target_os = "macos")]
+fn command_open(path: &Path) -> std::process::Command {
+    let mut command = std::process::Command::new("open");
+    command.arg(path);
+    command
+}
+
+#[cfg(target_os = "macos")]
+fn command_reveal(path: &Path) -> std::process::Command {
+    let mut command = std::process::Command::new("open");
+    command.arg("-R").arg(path);
+    command
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+fn command_open(path: &Path) -> std::process::Command {
+    let mut command = std::process::Command::new("xdg-open");
+    command.arg(path);
+    command
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+fn command_reveal(path: &Path) -> std::process::Command {
+    // Most Linux file managers cannot select a file, so show its folder.
+    let target = if path.is_dir() { path } else { path.parent().unwrap_or(path) };
+    command_open(target)
+}
+
+/// Extensions that run code when opened. A result file with one of these is
+/// shown in its folder instead of being launched.
+const PROGRAM_EXTENSIONS: &[&str] = &[
+    "exe", "com", "scr", "bat", "cmd", "ps1", "psm1", "vbs", "vbe", "js", "jse", "wsf", "wsh",
+    "msi", "msp", "lnk", "url", "hta", "cpl", "reg", "jar", "dll", "sh", "desktop", "appimage",
+    "app", "command", "pif", "gadget", "inf", "scf",
+];
+
+/// Whether opening this file could start a program.
+pub fn runs_code(path: &Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| PROGRAM_EXTENSIONS.contains(&ext.to_ascii_lowercase().as_str()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn programs_are_recognized_by_extension() {
+        for name in ["a.exe", "A.BAT", "x.ps1", "t.lnk", "run.sh"] {
+            assert!(runs_code(Path::new(name)), "{name}");
+        }
+        for name in ["a.txt", "b.pdf", "c.xlsx", "noext", "exe"] {
+            assert!(!runs_code(Path::new(name)), "{name}");
+        }
+    }
+}

@@ -233,11 +233,15 @@ pub struct Task<'a> {
     pub id: Option<&'a str>,
     /// Continue an earlier run of this task instead of starting fresh.
     pub resume: Option<Resume>,
+    /// Extra content (attachment notes, images) added to the first user
+    /// message of a fresh task. Ignored when resuming; use
+    /// [`Resume::with_follow_up_content`] there.
+    pub extra: Vec<Block>,
 }
 
 impl<'a> Task<'a> {
     pub fn new(prompt: &'a str, workdir: &'a Path) -> Self {
-        Self { prompt, workdir, id: None, resume: None }
+        Self { prompt, workdir, id: None, resume: None, extra: Vec::new() }
     }
 }
 
@@ -254,6 +258,8 @@ pub struct Resume {
     /// A new instruction from the user. It continues the conversation as
     /// a new user turn, in place of the note that the task was interrupted.
     pub follow_up: Option<String>,
+    /// Blocks sent with the follow-up, after its text (attachments).
+    pub follow_up_content: Vec<Block>,
 }
 
 impl Resume {
@@ -261,6 +267,13 @@ impl Resume {
     #[must_use]
     pub fn with_follow_up(mut self, text: impl Into<String>) -> Self {
         self.follow_up = Some(text.into());
+        self
+    }
+
+    /// Adds blocks, such as attachment notes and images, to the follow-up.
+    #[must_use]
+    pub fn with_follow_up_content(mut self, content: Vec<Block>) -> Self {
+        self.follow_up_content = content;
         self
     }
 }
@@ -309,6 +322,7 @@ impl Transcript {
             cost_usd: self.cost_usd,
             started_at: Some(self.started_at),
             follow_up: None,
+            follow_up_content: Vec::new(),
         }
     }
 }
@@ -341,7 +355,11 @@ Things may have changed in the meantime, so check the current state before you c
 /// Makes a stored conversation ready to continue: answers tool calls that
 /// never ran, then adds the user's follow-up, or a note that the task was
 /// interrupted when there is none.
-fn prepare_resume(mut messages: Vec<Message>, follow_up: Option<&str>) -> Vec<Message> {
+fn prepare_resume(
+    mut messages: Vec<Message>,
+    follow_up: Option<&str>,
+    extra: Vec<Block>,
+) -> Vec<Message> {
     let closing = follow_up.unwrap_or(RESUMED_NOTE);
     let pending: Option<Vec<Block>> =
         messages.last().filter(|m| m.role == kairos_llm::Role::Assistant).map(|last| {
@@ -364,13 +382,19 @@ fn prepare_resume(mut messages: Vec<Message>, follow_up: Option<&str>) -> Vec<Me
     match pending {
         Some(mut content) => {
             content.push(Block::text(closing));
+            content.extend(extra);
             messages.push(Message::user(content));
         }
         None => match messages.last_mut() {
             Some(last) if last.role == kairos_llm::Role::User => {
-                last.content.push(Block::text(closing))
+                last.content.push(Block::text(closing));
+                last.content.extend(extra);
             }
-            _ => messages.push(Message::user_text(closing)),
+            _ => {
+                let mut content = vec![Block::text(closing)];
+                content.extend(extra);
+                messages.push(Message::user(content));
+            }
         },
     }
     messages
@@ -421,10 +445,18 @@ pub async fn run<H: Host>(
     let date = started.format("%Y-%m-%d (%A)").to_string();
     let (stored_system, mut messages, prior_turns, mut cost_usd) = match resume {
         Some(resume) => {
-            let messages = prepare_resume(resume.messages, resume.follow_up.as_deref());
+            let messages = prepare_resume(
+                resume.messages,
+                resume.follow_up.as_deref(),
+                resume.follow_up_content,
+            );
             (resume.system, messages, resume.turns, resume.cost_usd)
         }
-        None => (None, vec![Message::user_text(task.prompt)], 0, 0.0),
+        None => {
+            let mut content = vec![Block::text(task.prompt)];
+            content.append(&mut task.extra);
+            (None, vec![Message::user(content)], 0, 0.0)
+        }
     };
     let system = stored_system.unwrap_or_else(|| {
         // Read once, so the prompt stays the same for the whole task.
