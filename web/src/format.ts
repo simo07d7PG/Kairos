@@ -176,3 +176,8 @@ export function splitPath(relative: string): { dir: string; base: string } {
   const index = relative.lastIndexOf("/");
   return index < 0 ? { dir: "", base: relative } : { dir: relative.slice(0, index + 1), base: relative.slice(index + 1) };
 }
+
+/** What lists and the header call a conversation: its title, or the prompt's first line for old data. */
+export function displayTitle(task: { title?: string; prompt: string }): string {
+  return task.title?.trim() || titleOf(task.prompt);
+}

@@ -17,7 +17,7 @@ import {
   safeBlobType,
   type PreviewKind,
   type PreviewTarget,
-} from "./preview";
+} from "./previewKind";
 
 /** Most lines of text shown; longer files show the start and say so. */
 const MAX_LINES = 2000;

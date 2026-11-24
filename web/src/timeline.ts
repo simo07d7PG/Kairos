@@ -4,7 +4,7 @@ import { serverToolLabel, waitingLabel } from "./format";
 import type { AttachmentInfo, ChangedFile, PlanStep, Status, TaskEvent } from "./types";
 
 export type Item =
-  | { kind: "user"; text: string; attachments: AttachmentInfo[] }
+  | { kind: "user"; text: string; attachments: AttachmentInfo[]; steered: boolean }
   | { kind: "text"; text: string }
   | { kind: "thinking"; text: string }
   | { kind: "tool"; name: string; summary: string; ok: boolean | null; output: string; screens: string[] }
@@ -65,7 +65,7 @@ export function apply(timeline: Timeline, event: TaskEvent): Timeline {
       break;
     case "plan": {
       // A plan changes many times in a run; it keeps the place where it first appeared.
-      const runStart = items.map((item) => item.kind).lastIndexOf("user") + 1;
+      const runStart = items.map((item) => (item.kind === "user" && !item.steered ? "run" : "")).lastIndexOf("run") + 1;
       const at = items.findIndex((item, i) => i >= runStart && item.kind === "plan");
       if (at >= 0) items[at] = { kind: "plan", steps: event.steps };
       else items.push({ kind: "plan", steps: event.steps });
@@ -108,7 +108,7 @@ export function apply(timeline: Timeline, event: TaskEvent): Timeline {
       items.push({ kind: "notice", text: "이어서 진행합니다." });
       break;
     case "user_message":
-      items.push({ kind: "user", text: event.text, attachments: event.attachments ?? [] });
+      items.push({ kind: "user", text: event.text, attachments: event.attachments ?? [], steered: event.steered ?? false });
       break;
     case "files_changed":
       items.push({ kind: "files", files: event.files });
@@ -119,7 +119,11 @@ export function apply(timeline: Timeline, event: TaskEvent): Timeline {
     case "finished":
       items.push({ kind: "result", status: event.status, message: event.message, transcript: event.transcript });
       break;
+    // Handled by the view, which owns the log: these never change the items.
     case "turn_started":
+    case "queue":
+    case "summary":
+    case "rewound":
       break;
   }
   return { items, costUsd };
@@ -134,7 +138,7 @@ export type Step = Extract<Item, { kind: "thinking" | "tool" | "server" }>;
 
 /** What the conversation view draws: steps are folded into groups. */
 export type Block =
-  | { kind: "user"; text: string; attachments: AttachmentInfo[] }
+  | { kind: "user"; text: string; attachments: AttachmentInfo[]; steered: boolean }
   | { kind: "text"; text: string }
   | { kind: "steps"; steps: Step[]; running: boolean }
   | Extract<Item, { kind: "approval" | "question" | "notice" | "files" | "plan" | "result" }>;

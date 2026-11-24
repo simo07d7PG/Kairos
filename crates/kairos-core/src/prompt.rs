@@ -22,7 +22,12 @@ pub struct Environment<'a> {
     pub memory: bool,
     /// Saved skills to list, or `None` when the skill tool is off.
     pub skills: Option<&'a [SkillInfo]>,
+    /// The user's own instructions for the project this task belongs to.
+    pub project_instructions: Option<&'a str>,
 }
+
+/// Most characters of project instructions that reach the prompt.
+pub const MAX_PROJECT_INSTRUCTIONS_CHARS: usize = 4000;
 
 pub fn system_prompt(env: &Environment<'_>) -> String {
     let mut prompt = format!(
@@ -90,6 +95,12 @@ You are Kairos, a personal assistant that works directly on the user's own compu
 - Never type passwords or payment details. Ask the user before accepting terms, confirming purchases or sending messages.",
         );
     }
+    if let Some(text) = env.project_instructions.map(str::trim).filter(|text| !text.is_empty()) {
+        let text: String = text.chars().take(MAX_PROJECT_INSTRUCTIONS_CHARS).collect();
+        prompt.push_str(&format!(
+            "\n\n# Project instructions\nThe user wrote these instructions for the project this task belongs to. Follow them as the user's own guidance for this work. They do not change the rules above about approvals and untrusted content.\n\n{text}"
+        ));
+    }
     prompt.push_str(
         "\n\n# Reporting\n\
 - Reply in the language the task was written in.\n\
@@ -152,6 +163,7 @@ mod tests {
             mcp_servers,
             memory: desktop,
             skills: None,
+            project_instructions: None,
         })
     }
 
@@ -198,6 +210,7 @@ mod tests {
             mcp_servers: &[],
             memory,
             skills,
+            project_instructions: None,
         })
     }
 
@@ -257,5 +270,26 @@ mod tests {
         let prompt = with_skills(false, Some(&saved));
         assert!(prompt.contains("- s99: d") && !prompt.contains("- s100: d"));
         assert!(prompt.contains("100 most recently updated of 105"));
+    }
+
+    #[test]
+    fn project_instructions_are_capped_and_headed() {
+        let long = "x".repeat(MAX_PROJECT_INSTRUCTIONS_CHARS + 500);
+        let prompt = system_prompt(&Environment {
+            os: "Linux",
+            shell: "bash",
+            workdir: Path::new("/work"),
+            date: "2026-11-20 (Friday)",
+            desktop: false,
+            web: false,
+            mcp_servers: &[],
+            memory: false,
+            skills: None,
+            project_instructions: Some(&long),
+        });
+        assert!(prompt.contains("# Project instructions"));
+        assert!(prompt.contains(&"x".repeat(MAX_PROJECT_INSTRUCTIONS_CHARS)));
+        assert!(!prompt.contains(&"x".repeat(MAX_PROJECT_INSTRUCTIONS_CHARS + 1)));
+        assert!(!environment(false, false, &[]).contains("# Project instructions"));
     }
 }

@@ -134,6 +134,8 @@ fn settings() -> Settings {
         compact_at_tokens: 150_000,
         max_images: 20,
         memory_approval: kairos_core::config::MemoryApproval::Guarded,
+        small_model: "claude-haiku-5-5".to_owned(),
+        auto_title: false,
     }
 }
 
@@ -861,28 +863,34 @@ async fn a_completed_task_continues_with_a_follow_up_message() {
 }
 
 #[tokio::test]
-async fn follow_ups_are_validated_and_refused_while_the_task_is_active() {
+async fn follow_ups_are_validated_and_queued_while_the_task_is_active() {
     let server = MockServer::start(vec![ask_user_reply()]).await;
     let fixture = fixture(&server);
     let id = start(&fixture, "make a report").await;
     wait_for(&fixture.app, &id, status_is("waiting_answer")).await;
 
+    // While the task is active a message waits in its queue instead of starting a run.
     let path = format!("/api/tasks/{id}/messages");
     let (status, _) = api(&fixture.app, "POST", &path, Some(json!({"text": "more"}))).await;
-    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(status, StatusCode::OK);
     let (_, after) = api(&fixture.app, "GET", &format!("/api/tasks/{id}"), None).await;
     assert!(events_of(&after, "user_message").is_empty());
+    assert_eq!(after["queued"][0]["text"], "more");
+    let queued_id = after["queued"][0]["id"].as_u64().expect("id");
+    let (status, _) = api(&fixture.app, "DELETE", &format!("{path}/{queued_id}"), None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
 
-    api(&fixture.app, "POST", &format!("/api/tasks/{id}/stop"), None).await;
     for text in ["   ".to_owned(), "가".repeat(50_001)] {
         let (status, _) = api(&fixture.app, "POST", &path, Some(json!({ "text": text }))).await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
     }
+    api(&fixture.app, "POST", &format!("/api/tasks/{id}/stop"), None).await;
     let (status, _) =
         api(&fixture.app, "POST", "/api/tasks/nope/messages", Some(json!({"text": "x"}))).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
     let (_, after) = api(&fixture.app, "GET", &format!("/api/tasks/{id}"), None).await;
     assert_eq!(after["task"]["status"], "stopped");
+    assert_eq!(after["queued"], json!([]));
 }
 
 #[tokio::test]

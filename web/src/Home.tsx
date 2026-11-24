@@ -11,11 +11,13 @@ import {
 import { FolderChip } from "./FolderChip";
 import { Icon } from "./icons";
 import { KEYS, readStored, rememberFolder, writeStored } from "./storage";
-import type { Info, TaskSummary } from "./types";
+import type { Info, Project, TaskSummary } from "./types";
 import { isSendKey, useAutoGrow } from "./useAutoGrow";
 
 interface Props {
   info: Info | null;
+  /** Conversations started here belong to this project and begin in its folder. */
+  project: Project | null;
   /** Changes whenever the user asks for a new conversation, to refocus the input. */
   focusSignal: number;
   onStarted: (task: TaskSummary) => void;
@@ -36,7 +38,7 @@ function describeTools(info: Info): string {
   return parts.join(" · ");
 }
 
-export function Home({ info, focusSignal, onStarted }: Props) {
+export function Home({ info, project, focusSignal, onStarted }: Props) {
   const [prompt, setPrompt] = useState("");
   const [workdir, setWorkdir] = useState(() => readStored(KEYS.workdir) ?? "");
   const [recentSignal, setRecentSignal] = useState(0);
@@ -51,6 +53,13 @@ export function Home({ info, focusSignal, onStarted }: Props) {
   useEffect(() => {
     input.current?.focus();
   }, [focusSignal]);
+
+  // A project's folder is preselected; without one the last folder used comes back.
+  const projectId = project?.id ?? null;
+  const projectFolder = project?.workdir ?? null;
+  useEffect(() => {
+    setWorkdir(projectFolder ?? readStored(KEYS.workdir) ?? "");
+  }, [projectId, projectFolder]);
 
   function changeWorkdir(value: string) {
     setWorkdir(value);
@@ -69,7 +78,7 @@ export function Home({ info, focusSignal, onStarted }: Props) {
     setBusy(true);
     setError(null);
     try {
-      const task = await api.start(prompt, workdir, askEveryCommand, attachments.ids);
+      const task = await api.start(prompt, workdir, askEveryCommand, attachments.ids, projectId);
       if (task.workdir) rememberFolder(task.workdir);
       setRecentSignal((value) => value + 1);
       setPrompt("");
@@ -96,6 +105,15 @@ export function Home({ info, focusSignal, onStarted }: Props) {
       <div className="home-inner">
         <h1>무엇을 맡길까요?</h1>
         {info && <p className="home-sub">{describeTools(info)}</p>}
+        {project && (
+          <p className="home-project">
+            <Icon name="folder" size={14} />
+            <span>
+              프로젝트 <strong>{project.name}</strong>에서 시작합니다
+              {project.instructions.trim() ? " · 프로젝트 지침이 적용됩니다" : ""}
+            </span>
+          </p>
+        )}
         {info?.mcp
           .filter((server) => server.error)
           .map((server) => (

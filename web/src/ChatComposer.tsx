@@ -19,10 +19,10 @@ interface Props {
   onStop: () => void;
 }
 
-function placeholder(status: Status, active: boolean): string {
-  if (status === "waiting_approval") return "위의 승인 요청에 먼저 응답해 주세요";
-  if (status === "waiting_answer") return "위의 질문에 답해 주세요";
-  if (active) return "작업 중입니다. 끝나면 이어서 지시할 수 있어요";
+export function placeholder(status: Status, active: boolean): string {
+  if (status === "waiting_approval") return "승인 요청은 위 카드에서 응답하세요 (메시지는 그 뒤에 전달)";
+  if (status === "waiting_answer") return "질문은 위 카드에서 답하세요 (메시지는 그 뒤에 전달)";
+  if (active) return "작업 중에도 지시를 보낼 수 있어요";
   return "이어서 지시할 내용을 적어 주세요";
 }
 
@@ -31,7 +31,7 @@ export function ChatComposer({ status, active, busy, onSend, onStop }: Props) {
   const [text, setText] = useState("");
   const input = useRef<HTMLTextAreaElement>(null);
   const attachments = useAttachments();
-  const drop = useDropZone(attachments.add, !active);
+  const drop = useDropZone(attachments.add, true);
   useAutoGrow(input, text, 220);
 
   // Focus when the conversation opens, and again once it can take input.
@@ -43,7 +43,7 @@ export function ChatComposer({ status, active, busy, onSend, onStop }: Props) {
 
   async function submit(event?: FormEvent) {
     event?.preventDefault();
-    if (!text.trim() || active || busy || attachments.uploading || attachments.failed) return;
+    if (!text.trim() || busy || attachments.uploading || attachments.failed) return;
     if (await onSend(text, attachments.ids)) {
       setText("");
       attachments.clear();
@@ -68,7 +68,7 @@ export function ChatComposer({ status, active, busy, onSend, onStop }: Props) {
       )}
       <StagedChips attachments={attachments} />
       <div className="composer-row">
-      <AttachButton onFiles={attachments.add} disabled={active} />
+      <AttachButton onFiles={attachments.add} disabled={busy} />
       <label className="sr-only" htmlFor="follow-up">
         메시지
       </label>
@@ -81,23 +81,21 @@ export function ChatComposer({ status, active, busy, onSend, onStop }: Props) {
         onPaste={(event) => pasteImages(event, attachments.add)}
         placeholder={placeholder(status, active)}
         rows={1}
-        disabled={active}
       />
-      {active ? (
+      {active && (
         <button type="button" className="send-button stop" onClick={onStop} aria-label="중단" title="중단">
           <Icon name="stop" size={18} />
         </button>
-      ) : (
-        <button
-          type="submit"
-          className="send-button"
-          disabled={!text.trim() || busy || blocked !== null}
-          aria-label="보내기"
-          title={blocked ?? "보내기 (Enter)"}
-        >
-          <Icon name="send" size={18} />
-        </button>
       )}
+      <button
+        type="submit"
+        className="send-button"
+        disabled={!text.trim() || busy || blocked !== null}
+        aria-label={active ? "추가 지시 보내기" : "보내기"}
+        title={blocked ?? (active ? "추가 지시 보내기 (Enter)" : "보내기 (Enter)")}
+      >
+        <Icon name="send" size={18} />
+      </button>
       </div>
     </form>
   );

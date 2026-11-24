@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { TOOL_LABEL } from "./format";
 import { Icon, type IconName } from "./icons";
-import { editorPath } from "./preview";
+import { editorPath } from "./previewKind";
 import { ScreenStrip, ScreenThumb } from "./Screens";
 import { liveLabel, stepCategory, summarizeSteps, type Step } from "./timeline";
 

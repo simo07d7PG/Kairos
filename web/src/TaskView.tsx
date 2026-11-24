@@ -1,6 +1,10 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ApprovalCard, QuestionCard, ResultLine } from "./Cards";
 import { CopyButton } from "./CodeBlock";
+import { copyText } from "./clipboard";
+import { downloadText } from "./download";
+import { conversationMarkdown, exportFileName } from "./exportMarkdown";
+import { highlightFirstMatch } from "./findInPage";
 import { SentAttachments } from "./Attachments";
 import { ChatComposer } from "./ChatComposer";
 import { Markdown } from "./Markdown";
@@ -10,28 +14,35 @@ import { ResultFiles } from "./ResultFiles";
 import { ScreenViewer } from "./Screens";
 import { StepGroup } from "./Steps";
 import { AuthError, api, followTask } from "./api";
-import { STATUS_LABEL, formatCost, statusTone, titleOf } from "./format";
+import { STATUS_LABEL, displayTitle, formatCost, statusTone } from "./format";
 import { Icon } from "./icons";
-import { attachmentTarget, workFileTarget, type PreviewTarget } from "./preview";
+import { attachmentTarget, workFileTarget, type PreviewTarget } from "./previewKind";
 import { apply, build, emptyTimeline, screenFiles, toBlocks, type Block, type Timeline } from "./timeline";
-import { ACTIVE, RESUMABLE, type AttachmentInfo, type PlanStep, type TaskSummary } from "./types";
+import { ACTIVE, RESUMABLE, type AttachmentInfo, type PlanStep, type Project, type QueuedMessage, type TaskSummary } from "./types";
 
 interface Props {
   taskId: string;
   /** The server's data folder, so attachments can be opened from the preview. */
   dataDir: string | null;
+  projects: Project[];
+  /** A search to show the first match of once the conversation has loaded. */
+  find: { query: string; nonce: number } | null;
   onAuthError: () => void;
   onSummary: (summary: TaskSummary) => void;
   onDeleted: () => void;
 }
 
-export function TaskView({ taskId, dataDir, onAuthError, onSummary, onDeleted }: Props) {
+export function TaskView({ taskId, dataDir, projects, find, onAuthError, onSummary, onDeleted }: Props) {
   const [summary, setSummary] = useState<TaskSummary | null>(null);
   const [timeline, setTimeline] = useState<Timeline>(emptyTimeline);
   const [error, setError] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
   const [showJump, setShowJump] = useState(false);
   const [plan, setPlan] = useState<PlanStep[]>([]);
+  const [queued, setQueued] = useState<QueuedMessage[]>([]);
+  const [renaming, setRenaming] = useState(false);
+  const [redo, setRedo] = useState<"edit" | "regenerate" | null>(null);
+  const [flash, setFlash] = useState<string | null>(null);
   const [preview, setPreview] = useState<PreviewTarget | null>(null);
   const [viewing, setViewing] = useState<string | null>(null);
   const scroller = useRef<HTMLDivElement>(null);
@@ -41,6 +52,9 @@ export function TaskView({ taskId, dataDir, onAuthError, onSummary, onDeleted }:
     const controller = new AbortController();
     setSummary(null);
     setPlan([]);
+    setQueued([]);
+    setRedo(null);
+    setRenaming(false);
     setTimeline(emptyTimeline);
     setError(null);
     stickToBottom.current = true;
@@ -50,12 +64,28 @@ export function TaskView({ taskId, dataDir, onAuthError, onSummary, onDeleted }:
         onSnapshot: (snapshot) => {
           setSummary(snapshot.task);
           setPlan(snapshot.plan ?? []);
+          setQueued(snapshot.queued ?? []);
           setTimeline(build(snapshot.events));
         },
         onEvent: (event) => {
+          if (event.type === "queue") {
+            setQueued(event.messages);
+            return;
+          }
+          if (event.type === "summary") {
+            setSummary(event.task);
+            return;
+          }
+          if (event.type === "rewound") {
+            // The last turn is being run again: what remains of the log replaces the timeline.
+            setTimeline(build(event.events));
+            setPlan([]);
+            setSummary((current) => (current ? { ...current, status: "running" } : current));
+            return;
+          }
           setTimeline((current) => apply(current, event));
           if (event.type === "plan") setPlan(event.steps);
-          if (event.type === "user_message") setPlan([]);
+          if (event.type === "user_message" && !event.steered) setPlan([]);
           setSummary((current) => {
             if (!current) return current;
             const next = { ...current };
@@ -91,6 +121,32 @@ export function TaskView({ taskId, dataDir, onAuthError, onSummary, onDeleted }:
     const element = scroller.current;
     if (element && stickToBottom.current) element.scrollTop = element.scrollHeight;
   }, [timeline]);
+
+  // Opened from a search result: scroll to the first match and mark it for a moment.
+  const loaded = summary !== null;
+  useEffect(() => {
+    if (!find || !loaded) return;
+    let clear: (() => void) | null = null;
+    let remove: ReturnType<typeof setTimeout> | undefined;
+    const start = setTimeout(() => {
+      const root = scroller.current;
+      if (!root) return;
+      clear = highlightFirstMatch(root, find.query);
+      if (clear !== null) stickToBottom.current = false;
+      remove = setTimeout(() => clear?.(), 3500);
+    }, 120);
+    return () => {
+      clearTimeout(start);
+      clearTimeout(remove);
+      clear?.();
+    };
+  }, [find, loaded]);
+
+  useEffect(() => {
+    if (!flash) return;
+    const timer = setTimeout(() => setFlash(null), 2200);
+    return () => clearTimeout(timer);
+  }, [flash]);
 
   function onScroll() {
     const element = scroller.current;
@@ -135,6 +191,55 @@ export function TaskView({ taskId, dataDir, onAuthError, onSummary, onDeleted }:
     }
   }
 
+  async function patch(change: Parameters<typeof api.update>[1]) {
+    await run(async () => {
+      const next = await api.update(taskId, change);
+      setSummary(next);
+    });
+  }
+
+  async function redoWith(action: () => Promise<TaskSummary>) {
+    setSending(true);
+    setError(null);
+    try {
+      const next = await action();
+      stickToBottom.current = true;
+      setRedo(null);
+      setSummary((current) => (current ? { ...current, status: next.status } : current));
+    } catch (err) {
+      fail(err);
+    } finally {
+      setSending(false);
+    }
+  }
+
+  async function copyConversation() {
+    if (!summary) return;
+    const ok = await copyText(markdown());
+    setFlash(ok ? "대화를 Markdown으로 복사했습니다" : "복사하지 못했습니다");
+  }
+
+  function markdown(): string {
+    const current = summary as TaskSummary;
+    return conversationMarkdown({
+      title: displayTitle(current),
+      createdAt: current.created_at,
+      prompt: current.prompt,
+      attachments: current.attachments ?? [],
+      items: timeline.items,
+    });
+  }
+
+  function exportConversation() {
+    if (!summary) return;
+    downloadText(exportFileName(displayTitle(summary), summary.created_at), markdown());
+    setFlash("Markdown 파일로 내보냈습니다");
+  }
+
+  async function cancelQueued(id: number) {
+    await run(() => api.cancelQueued(taskId, id));
+  }
+
   async function send(text: string, uploads: string[]): Promise<boolean> {
     setSending(true);
     setError(null);
@@ -153,6 +258,9 @@ export function TaskView({ taskId, dataDir, onAuthError, onSummary, onDeleted }:
 
   const active = summary ? ACTIVE.has(summary.status) : false;
   const blocks = useMemo(() => toBlocks(timeline.items, active), [timeline.items, active]);
+  // Only the last user turn can be edited, and only its last answer run again.
+  const lastUser = useMemo(() => blocks.reduce((at, block, index) => (block.kind === "user" ? index : at), -1), [blocks]);
+  const lastAnswer = useMemo(() => blocks.reduce((at, block, index) => (block.kind === "text" ? index : at), -1), [blocks]);
   const screens = useMemo(() => screenFiles(timeline.items), [timeline.items]);
   const closeViewer = useCallback(() => setViewing(null), []);
   const closePreview = useCallback(() => setPreview(null), []);
@@ -182,14 +290,51 @@ export function TaskView({ taskId, dataDir, onAuthError, onSummary, onDeleted }:
     <div className={`task-layout ${preview ? "with-preview" : ""}`}>
     <div className="conv">
       <header className="conv-header">
-        <h1 className="conv-name" title={summary.prompt}>
-          {titleOf(summary.prompt)}
-        </h1>
+        {renaming ? (
+          <TitleEditor
+            initial={displayTitle(summary)}
+            onDone={(value) => {
+              setRenaming(false);
+              if (value !== null && value !== displayTitle(summary)) void patch({ title: value });
+            }}
+          />
+        ) : (
+          <h1
+            className="conv-name"
+            title={`${summary.prompt}\n(두 번 눌러 이름 바꾸기)`}
+            onDoubleClick={() => setRenaming(true)}
+          >
+            {displayTitle(summary)}
+          </h1>
+        )}
+        <button
+          type="button"
+          className={`icon-button star-button ${summary.starred ? "on" : ""}`}
+          aria-pressed={summary.starred}
+          aria-label={summary.starred ? "즐겨찾기 해제" : "즐겨찾기"}
+          title={summary.starred ? "즐겨찾기 해제" : "즐겨찾기"}
+          onClick={() => void patch({ starred: !summary.starred })}
+        >
+          <Icon name="star" size={17} filled={summary.starred} />
+        </button>
         <span className={`chip ${statusTone(summary.status)}`}>{STATUS_LABEL[summary.status]}</span>
         <span className="meta">
           {summary.turns}회 · {formatCost(timeline.costUsd || summary.cost_usd)}
         </span>
+        {flash && (
+          <span className="flash" role="status">
+            {flash}
+          </span>
+        )}
         <TaskMenu
+          projects={projects}
+          projectId={summary.project_id}
+          starred={summary.starred}
+          onRename={() => setRenaming(true)}
+          onStar={() => void patch({ starred: !summary.starred })}
+          onMove={(id) => void patch({ project_id: id ?? "" })}
+          onCopy={() => void copyConversation()}
+          onExport={exportConversation}
           workdir={summary.workdir}
           askEveryCommand={summary.ask_every_command}
           canResume={resumable}
@@ -208,12 +353,45 @@ export function TaskView({ taskId, dataDir, onAuthError, onSummary, onDeleted }:
             text={summary.prompt}
             attachments={summary.attachments ?? []}
             onPreview={previewAttachment}
+            redo={
+              lastUser === -1 && !active
+                ? {
+                    editing: redo === "edit",
+                    busy: sending,
+                    onStart: () => setRedo("edit"),
+                    onCancel: () => setRedo(null),
+                    onSave: (text) => void redoWith(() => api.editLast(taskId, text)),
+                  }
+                : null
+            }
           />
           {blocks.map((block, index) => (
             <BlockView
               key={index}
               taskId={taskId}
               block={block}
+              redoUser={
+                block.kind === "user" && index === lastUser && !active
+                  ? {
+                      editing: redo === "edit",
+                      busy: sending,
+                      onStart: () => setRedo("edit"),
+                      onCancel: () => setRedo(null),
+                      onSave: (text) => void redoWith(() => api.editLast(taskId, text)),
+                    }
+                  : null
+              }
+              redoAnswer={
+                block.kind === "text" && index === lastAnswer && index > lastUser && !active
+                  ? {
+                      confirming: redo === "regenerate",
+                      busy: sending,
+                      onStart: () => setRedo("regenerate"),
+                      onCancel: () => setRedo(null),
+                      onConfirm: () => void redoWith(() => api.regenerate(taskId)),
+                    }
+                  : null
+              }
               active={active}
               waiting={waiting}
               onApprove={approve}
@@ -222,6 +400,16 @@ export function TaskView({ taskId, dataDir, onAuthError, onSummary, onDeleted }:
               onPreviewPath={previewPath}
               onPreviewAttachment={previewAttachment}
               onOpenScreen={setViewing}
+            />
+          ))}
+          {queued.map((message) => (
+            <QueuedTurn
+              key={message.id}
+              taskId={taskId}
+              message={message}
+              active={active}
+              onPreview={previewAttachment}
+              onCancel={() => void cancelQueued(message.id)}
             />
           ))}
           {summary.status === "running" && (
@@ -276,24 +464,184 @@ export function TaskView({ taskId, dataDir, onAuthError, onSummary, onDeleted }:
   );
 }
 
+interface UserRedo {
+  editing: boolean;
+  busy: boolean;
+  onStart: () => void;
+  onCancel: () => void;
+  onSave: (text: string) => void;
+}
+
+interface AnswerRedo {
+  confirming: boolean;
+  busy: boolean;
+  onStart: () => void;
+  onCancel: () => void;
+  onConfirm: () => void;
+}
+
 function UserTurn({
   taskId,
   text,
   attachments,
+  steered = false,
+  redo = null,
   onPreview,
 }: {
   taskId: string;
   text: string;
   attachments: AttachmentInfo[];
+  steered?: boolean;
+  redo?: UserRedo | null;
   onPreview: (item: AttachmentInfo) => void;
 }) {
   return (
     <div className="user-turn">
       <div className="user-stack">
         <SentAttachments taskId={taskId} items={attachments} onPreview={onPreview} />
-        <div className="user-bubble">{text}</div>
+        {redo?.editing ? (
+          <EditBox text={text} hasAttachments={attachments.length > 0} redo={redo} />
+        ) : (
+          <>
+            {steered && <span className="turn-label">실행 중 추가 지시</span>}
+            <div className="user-bubble">{text}</div>
+            {redo && (
+              <div className="turn-actions">
+                <button type="button" className="copy-button subtle" onClick={redo.onStart} aria-label="메시지 수정">
+                  <Icon name="pencil" size={14} />
+                  <span>수정</span>
+                </button>
+              </div>
+            )}
+          </>
+        )}
       </div>
     </div>
+  );
+}
+
+function EditBox({ text, hasAttachments, redo }: { text: string; hasAttachments: boolean; redo: UserRedo }) {
+  const [value, setValue] = useState(text);
+  const input = useRef<HTMLTextAreaElement>(null);
+  useEffect(() => {
+    const element = input.current;
+    if (!element) return;
+    element.focus();
+    element.setSelectionRange(element.value.length, element.value.length);
+  }, []);
+  useEffect(() => {
+    const element = input.current;
+    if (!element) return;
+    element.style.height = "auto";
+    element.style.height = `${Math.min(element.scrollHeight, 320)}px`;
+  }, [value]);
+  const changed = value.trim() !== "" && value.trim() !== text.trim();
+  return (
+    <div className="edit-box">
+      <label className="sr-only" htmlFor="edit-last">
+        메시지 수정
+      </label>
+      <textarea
+        id="edit-last"
+        ref={input}
+        value={value}
+        rows={2}
+        onChange={(event) => setValue(event.target.value)}
+        onKeyDown={(event) => {
+          if (event.key === "Escape") {
+            event.stopPropagation();
+            redo.onCancel();
+          } else if (event.key === "Enter" && (event.ctrlKey || event.metaKey) && value.trim()) {
+            event.preventDefault();
+            redo.onSave(value);
+          }
+        }}
+      />
+      <p className="redo-note">
+        저장하면 이 메시지 뒤의 답변이 지워지고 이 메시지부터 다시 실행합니다. 이미 바뀐 파일은 되돌려지지 않습니다.
+        {hasAttachments ? " 첨부 파일은 그대로 유지됩니다." : ""} 지금까지 쓴 비용은 그대로 합산됩니다.
+      </p>
+      <div className="redo-actions">
+        <button type="button" className="secondary compact" onClick={redo.onCancel}>
+          취소
+        </button>
+        <button
+          type="button"
+          className="primary compact"
+          disabled={redo.busy || !value.trim()}
+          onClick={() => redo.onSave(value)}
+          title={changed ? undefined : "내용이 같아도 다시 실행합니다"}
+        >
+          저장하고 다시 실행
+        </button>
+      </div>
+    </div>
+  );
+}
+
+/** A message sent while the task runs that the assistant has not taken yet. */
+function QueuedTurn({
+  taskId,
+  message,
+  active,
+  onPreview,
+  onCancel,
+}: {
+  taskId: string;
+  message: QueuedMessage;
+  active: boolean;
+  onPreview: (item: AttachmentInfo) => void;
+  onCancel: () => void;
+}) {
+  return (
+    <div className="user-turn queued">
+      <div className="user-stack">
+        <SentAttachments taskId={taskId} items={message.attachments} onPreview={onPreview} />
+        <div className="user-bubble pending">{message.text}</div>
+        <div className="pending-row">
+          <span className="pending-label">
+            {active ? "보내는 중 · 다음 단계 전에 전달됩니다" : "대기 중 · 다음에 보낼 때 함께 전달됩니다"}
+          </span>
+          <button type="button" className="copy-button subtle" onClick={onCancel} aria-label="보낼 메시지 취소">
+            <Icon name="x" size={13} />
+            <span>취소</span>
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function TitleEditor({ initial, onDone }: { initial: string; onDone: (value: string | null) => void }) {
+  const [value, setValue] = useState(initial);
+  const input = useRef<HTMLInputElement>(null);
+  const finished = useRef(false);
+  useEffect(() => {
+    input.current?.focus();
+    input.current?.select();
+  }, []);
+  function finish(save: boolean) {
+    if (finished.current) return;
+    finished.current = true;
+    onDone(save ? value : null);
+  }
+  return (
+    <input
+      ref={input}
+      className="title-input"
+      value={value}
+      maxLength={100}
+      aria-label="대화 이름"
+      onChange={(event) => setValue(event.target.value)}
+      onKeyDown={(event) => {
+        if (event.key === "Enter") finish(true);
+        else if (event.key === "Escape") {
+          event.stopPropagation();
+          finish(false);
+        }
+      }}
+      onBlur={() => finish(true)}
+    />
   );
 }
 
@@ -302,6 +650,8 @@ interface BlockProps {
   block: Block;
   active: boolean;
   waiting: boolean;
+  redoUser: UserRedo | null;
+  redoAnswer: AnswerRedo | null;
   onApprove: (id: number, approved: boolean) => void;
   onAnswer: (id: number, answer: string) => void;
   onPreview: (target: PreviewTarget) => void;
@@ -315,6 +665,8 @@ function BlockView({
   block,
   active,
   waiting,
+  redoUser,
+  redoAnswer,
   onApprove,
   onAnswer,
   onPreview,
@@ -324,14 +676,45 @@ function BlockView({
 }: BlockProps) {
   switch (block.kind) {
     case "user":
-      return <UserTurn taskId={taskId} text={block.text} attachments={block.attachments} onPreview={onPreviewAttachment} />;
+      return (
+        <UserTurn
+          taskId={taskId}
+          text={block.text}
+          attachments={block.attachments}
+          steered={block.steered}
+          redo={redoUser}
+          onPreview={onPreviewAttachment}
+        />
+      );
     case "text":
       return (
         <div className="assistant-text">
           <Markdown text={block.text} />
           <div className="answer-actions">
             <CopyButton text={block.text} label="답변 복사" className="copy-button subtle" />
+            {redoAnswer && !redoAnswer.confirming && (
+              <button type="button" className="copy-button subtle" onClick={redoAnswer.onStart} aria-label="답변 다시 생성">
+                <Icon name="refresh" size={14} />
+                <span>다시 생성</span>
+              </button>
+            )}
           </div>
+          {redoAnswer?.confirming && (
+            <div className="redo-confirm" role="alertdialog" aria-label="다시 생성 확인">
+              <p>
+                마지막 사용자 메시지부터 다시 실행합니다. 이 답변과 그 사이의 작업 기록이 지워집니다. 이미 바뀐 파일은
+                되돌려지지 않고, 지금까지 쓴 비용은 그대로 합산됩니다.
+              </p>
+              <div className="redo-actions">
+                <button type="button" className="secondary compact" onClick={redoAnswer.onCancel}>
+                  취소
+                </button>
+                <button type="button" className="primary compact" disabled={redoAnswer.busy} onClick={redoAnswer.onConfirm}>
+                  다시 생성
+                </button>
+              </div>
+            </div>
+          )}
         </div>
       );
     case "steps":
@@ -362,6 +745,14 @@ function BlockView({
 }
 
 function TaskMenu({
+  projects,
+  projectId,
+  starred,
+  onRename,
+  onStar,
+  onMove,
+  onCopy,
+  onExport,
   workdir,
   askEveryCommand,
   canResume,
@@ -370,6 +761,14 @@ function TaskMenu({
   onOpenFolder,
   onDelete,
 }: {
+  projects: Project[];
+  projectId: string | null;
+  starred: boolean;
+  onRename: () => void;
+  onStar: () => void;
+  onMove: (id: string | null) => void;
+  onCopy: () => void;
+  onExport: () => void;
   workdir: string;
   askEveryCommand: boolean;
   canResume: boolean;
@@ -402,6 +801,11 @@ function TaskMenu({
     };
   }, [open]);
 
+  const item = (action: () => void) => () => {
+    setOpen(false);
+    action();
+  };
+
   return (
     <div className="menu-root" ref={root}>
       <button
@@ -423,38 +827,51 @@ function TaskMenu({
             <code>{workdir}</code>
             {askEveryCommand && <span className="menu-info-label">모든 명령을 실행 전에 확인합니다</span>}
           </div>
-          <button
-            type="button"
-            role="menuitem"
-            onClick={() => {
-              setOpen(false);
-              onOpenFolder();
-            }}
-          >
+          <button type="button" role="menuitem" onClick={item(onRename)}>
+            <Icon name="pencil" size={16} /> 이름 바꾸기
+          </button>
+          <button type="button" role="menuitem" onClick={item(onStar)}>
+            <Icon name="star" size={16} filled={starred} /> {starred ? "즐겨찾기 해제" : "즐겨찾기에 추가"}
+          </button>
+          <button type="button" role="menuitem" onClick={item(onCopy)}>
+            <Icon name="copy" size={16} /> 대화 복사
+          </button>
+          <button type="button" role="menuitem" onClick={item(onExport)}>
+            <Icon name="download" size={16} /> 내보내기 (.md)
+          </button>
+          {(projects.length > 0 || projectId) && (
+            <>
+              <p className="menu-heading">프로젝트로 이동</p>
+              {projects.map((project) => (
+                <button
+                  key={project.id}
+                  type="button"
+                  role="menuitemradio"
+                  aria-checked={project.id === projectId}
+                  disabled={project.id === projectId}
+                  onClick={item(() => onMove(project.id))}
+                >
+                  <Icon name={project.id === projectId ? "check" : "folder"} size={16} /> {project.name}
+                </button>
+              ))}
+              {projectId && (
+                <button type="button" role="menuitem" onClick={item(() => onMove(null))}>
+                  <Icon name="x" size={16} /> 프로젝트에서 빼기
+                </button>
+              )}
+            </>
+          )}
+          <div className="menu-sep" />
+          <button type="button" role="menuitem" onClick={item(onOpenFolder)}>
             <Icon name="external" size={16} /> 작업 폴더 열기
           </button>
           {canResume && (
-            <button
-              type="button"
-              role="menuitem"
-              onClick={() => {
-                setOpen(false);
-                onResume();
-              }}
-            >
+            <button type="button" role="menuitem" onClick={item(onResume)}>
               <Icon name="refresh" size={16} /> 이어서 진행
             </button>
           )}
           {canDelete && (
-            <button
-              type="button"
-              role="menuitem"
-              className="danger-item"
-              onClick={() => {
-                setOpen(false);
-                onDelete();
-              }}
-            >
+            <button type="button" role="menuitem" className="danger-item" onClick={item(onDelete)}>
               <Icon name="trash" size={16} /> 삭제
             </button>
           )}

@@ -11,6 +11,7 @@ use kairos_core::{
     DataDirs,
     agent::{
         self, AgentEvent, ApprovalRequest, BudgetScope, Host, Outcome, Settings, Task, Transcript,
+        UserMessage,
     },
     config::{
         ApprovalCategory, DesktopApproval, Effort, McpApproval, MemoryApproval, ShellApproval,
@@ -19,7 +20,7 @@ use kairos_core::{
     usage::Ledger,
 };
 use kairos_llm::{
-    Client, ClientOptions,
+    Block, Client, ClientOptions,
     testing::{MockReply, MockServer, message_stream, message_stream_with},
 };
 use serde_json::{Value, json};
@@ -31,9 +32,20 @@ struct TestHost {
     approvals: Mutex<Vec<ApprovalRequest>>,
     questions: Mutex<Vec<String>>,
     events: Mutex<Vec<String>>,
+    /// Messages the user "typed" while the task runs; each is handed over once.
+    queued: Mutex<Vec<UserMessage>>,
 }
 
 impl TestHost {
+    fn queue(&self, text: &str) {
+        let message = UserMessage { content: vec![Block::text(text)] };
+        self.queued.lock().unwrap_or_else(PoisonError::into_inner).push(message);
+    }
+
+    fn still_queued(&self) -> usize {
+        self.queued.lock().unwrap_or_else(PoisonError::into_inner).len()
+    }
+
     fn allowing() -> Self {
         Self { allow: true, ..Self::default() }
     }
@@ -60,6 +72,10 @@ impl Host for TestHost {
     async fn ask(&self, question: &str) -> Option<String> {
         self.questions.lock().unwrap_or_else(PoisonError::into_inner).push(question.to_owned());
         self.answer.clone()
+    }
+
+    fn take_user_messages(&self) -> Vec<UserMessage> {
+        std::mem::take(&mut *self.queued.lock().unwrap_or_else(PoisonError::into_inner))
     }
 }
 
@@ -101,6 +117,8 @@ fn fixture() -> Fixture {
         compact_at_tokens: 150_000,
         max_images: 20,
         memory_approval: MemoryApproval::Guarded,
+        small_model: "claude-haiku-5-5".to_owned(),
+        auto_title: false,
     };
     Fixture { _temp: temp, workdir, dirs, settings, toolbox: Toolbox::default() }
 }
@@ -1068,4 +1086,308 @@ async fn the_plan_tool_round_trips_and_reaches_the_host() {
     assert_eq!(plans.len(), 2, "{plans:?}");
     assert!(plans[0].contains("Read the notes") && plans[0].contains("InProgress"));
     assert!(plans[1].contains("Done") && plans[1].contains("Write the summary"));
+}
+
+#[tokio::test]
+async fn a_queued_message_is_delivered_with_the_tool_results() {
+    let fixture = fixture();
+    let server = MockServer::start(vec![
+        MockReply::Stream(message_stream(vec![shell("t1", "echo one")], "tool_use")),
+        MockReply::Stream(message_stream(vec![text("Both done.")], "end_turn")),
+    ])
+    .await;
+    let host = TestHost::allowing();
+    host.queue("Also mention the date");
+
+    let report = run(&fixture, &server, &host, "Say one").await;
+    assert_eq!(report.outcome, Outcome::Completed { answer: "Both done.".to_owned() });
+    assert_eq!(host.still_queued(), 0);
+
+    let requests = server.requests();
+    assert_eq!(requests.len(), 2);
+    let messages = requests[1].body["messages"].as_array().expect("messages");
+    assert_eq!(messages.len(), 3, "the message joins the results, no extra turn");
+    let content = messages[2]["content"].as_array().expect("content");
+    assert_eq!(content[0]["type"], "tool_result");
+    assert_eq!(content[1]["text"], "Also mention the date");
+    // The first request was sent before the message existed in the conversation.
+    assert_eq!(requests[0].body["messages"].as_array().expect("messages").len(), 1);
+}
+
+#[tokio::test]
+async fn a_queued_message_after_a_plain_answer_is_a_new_turn() {
+    let fixture = fixture();
+    let server = MockServer::start(vec![
+        MockReply::Stream(message_stream(vec![text("First answer.")], "end_turn")),
+        MockReply::Stream(message_stream(vec![text("Second answer.")], "end_turn")),
+    ])
+    .await;
+    let host = TestHost::allowing();
+    host.queue("One more thing");
+
+    let report = run(&fixture, &server, &host, "Question").await;
+    assert_eq!(report.outcome, Outcome::Completed { answer: "Second answer.".to_owned() });
+    assert_eq!(report.turns, 2);
+
+    let messages = server.requests()[1].body["messages"].as_array().expect("messages").clone();
+    assert_eq!(messages.len(), 3);
+    assert_eq!(messages[1]["role"], "assistant");
+    assert_eq!(messages[2]["role"], "user");
+    assert_eq!(messages[2]["content"][0]["text"], "One more thing");
+    let transcript = Transcript::load(&report.task_dir).expect("transcript");
+    assert_eq!(transcript.messages.len(), 4, "saved with the delivered message");
+}
+
+#[tokio::test]
+async fn a_message_not_reached_stays_with_the_host() {
+    let mut fixture = fixture();
+    fixture.settings.per_task_usd = 0.0;
+    let server = MockServer::start(vec![MockReply::Stream(message_stream(
+        vec![shell("t1", "echo one")],
+        "tool_use",
+    ))])
+    .await;
+    let host = TestHost::allowing();
+    host.queue("Not yet");
+    let report = run(&fixture, &server, &host, "Go").await;
+    assert!(matches!(report.outcome, Outcome::BudgetExceeded { .. }));
+    // The loop never took it, so the host can still turn it into a follow-up run.
+    assert_eq!(host.still_queued(), 1);
+    assert_eq!(server.requests().len(), 1);
+}
+
+/// Runs "Make it" (with a shell call), then a follow-up, and returns the transcript.
+async fn two_turn_transcript(fixture: &Fixture) -> Transcript {
+    let host = TestHost::allowing();
+    let first = MockServer::start(vec![
+        MockReply::Stream(message_stream(vec![shell("t1", "echo made")], "tool_use")),
+        MockReply::Stream(message_stream(vec![text("Made it.")], "end_turn")),
+    ])
+    .await;
+    let report = agent::run(
+        &client(&first),
+        &fixture.settings,
+        &fixture.toolbox,
+        &host,
+        &fixture.dirs,
+        Task { id: Some("task-1"), ..Task::new("Make it", &fixture.workdir) },
+    )
+    .await
+    .expect("first run");
+    let transcript = Transcript::load(&report.task_dir).expect("transcript");
+    let second = MockServer::start(vec![
+        MockReply::Stream(message_stream(vec![shell("t2", "echo more")], "tool_use")),
+        MockReply::Stream(message_stream(vec![text("More.")], "end_turn")),
+    ])
+    .await;
+    let report = agent::run(
+        &client(&second),
+        &fixture.settings,
+        &fixture.toolbox,
+        &host,
+        &fixture.dirs,
+        Task {
+            id: Some("task-1"),
+            resume: Some(transcript.into_resume().with_follow_up("Add more")),
+            ..Task::new("Make it", &fixture.workdir)
+        },
+    )
+    .await
+    .expect("second run");
+    Transcript::load(&report.task_dir).expect("transcript")
+}
+
+async fn run_resume(fixture: &Fixture, resume: agent::Resume) -> (MockServer, agent::Report) {
+    let server = MockServer::start(vec![MockReply::Stream(message_stream(
+        vec![text("Redone.")],
+        "end_turn",
+    ))])
+    .await;
+    let report = agent::run(
+        &client(&server),
+        &fixture.settings,
+        &fixture.toolbox,
+        &TestHost::allowing(),
+        &fixture.dirs,
+        Task { id: Some("task-1"), resume: Some(resume), ..Task::new("Make it", &fixture.workdir) },
+    )
+    .await
+    .expect("redo run");
+    (server, report)
+}
+
+#[tokio::test]
+async fn regenerating_drops_the_last_turn_and_keeps_earlier_ones() {
+    let fixture = fixture();
+    let transcript = two_turn_transcript(&fixture).await;
+    assert_eq!(transcript.messages.len(), 8);
+    let turns_before = transcript.turns;
+    let cost_before = transcript.cost_usd;
+
+    let rewound = transcript.rewind_last_turn(None).expect("rewind");
+    assert_eq!(rewound.text, "Add more");
+    assert!(!rewound.first);
+    let (server, report) = run_resume(&fixture, rewound.resume).await;
+
+    let messages = server.requests()[0].body["messages"].as_array().expect("messages").clone();
+    // Earlier turns intact; the superseded turn (its tool call included) is gone.
+    assert_eq!(messages.len(), 5, "{messages:#?}");
+    assert_eq!(messages[0]["content"][0]["text"], "Make it");
+    assert_eq!(
+        messages[1]["content"].as_array().expect("blocks").last().expect("block")["id"],
+        "t1"
+    );
+    assert_eq!(messages[2]["content"][0]["type"], "tool_result");
+    assert_eq!(messages[3]["content"][0]["text"], "Made it.");
+    assert_eq!(messages[4]["content"][0]["text"], "Add more");
+    assert!(!serde_json::to_string(&messages).expect("json").contains("t2"));
+    // Turns and cost so far still count.
+    assert_eq!(report.turns, turns_before + 1);
+    assert!(report.cost_usd > cost_before);
+}
+
+#[tokio::test]
+async fn editing_the_first_prompt_restarts_from_an_empty_conversation() {
+    let fixture = fixture();
+    let host = TestHost::allowing();
+    let first = MockServer::start(vec![
+        MockReply::Stream(message_stream(vec![shell("t1", "echo made")], "tool_use")),
+        MockReply::Stream(message_stream(vec![text("Made it.")], "end_turn")),
+    ])
+    .await;
+    let report = agent::run(
+        &client(&first),
+        &fixture.settings,
+        &fixture.toolbox,
+        &host,
+        &fixture.dirs,
+        Task { id: Some("task-1"), ..Task::new("Make it", &fixture.workdir) },
+    )
+    .await
+    .expect("first run");
+    let transcript = Transcript::load(&report.task_dir).expect("transcript");
+
+    let rewound = transcript.rewind_last_turn(Some("Make something else")).expect("rewind");
+    assert!(rewound.first);
+    assert_eq!(rewound.text, "Make it");
+    let (server, _) = run_resume(&fixture, rewound.resume).await;
+    let messages = server.requests()[0].body["messages"].as_array().expect("messages").clone();
+    assert_eq!(messages.len(), 1);
+    assert_eq!(messages[0]["content"][0]["text"], "Make something else");
+}
+
+#[tokio::test]
+async fn a_steering_message_inside_the_tool_results_can_be_edited() {
+    let fixture = fixture();
+    let server = MockServer::start(vec![
+        MockReply::Stream(message_stream(vec![shell("t1", "echo one")], "tool_use")),
+        MockReply::Stream(message_stream(vec![text("Done.")], "end_turn")),
+    ])
+    .await;
+    let host = TestHost::allowing();
+    host.queue("Use bullet points");
+    let report = run(&fixture, &server, &host, "Say one").await;
+    let transcript = Transcript::load(&report.task_dir).expect("transcript");
+
+    let rewound = transcript.rewind_last_turn(Some("Use a table")).expect("rewind");
+    assert_eq!(rewound.text, "Use bullet points");
+    assert!(!rewound.first);
+    let (server, _) = run_resume(&fixture, rewound.resume).await;
+    let messages = server.requests()[0].body["messages"].as_array().expect("messages").clone();
+    assert_eq!(messages.len(), 3, "the call keeps its result");
+    let content = messages[2]["content"].as_array().expect("content");
+    assert_eq!(content.len(), 2);
+    assert_eq!(content[0]["type"], "tool_result");
+    assert_eq!(content[1]["text"], "Use a table");
+}
+
+#[test]
+fn rewinding_needs_a_user_message() {
+    let transcript = Transcript {
+        task: "x".to_owned(),
+        model: "m".to_owned(),
+        workdir: String::new(),
+        started_at: "2026-01-01T00:00:00+00:00".to_owned(),
+        turns: 0,
+        cost_usd: 0.0,
+        outcome: None,
+        system: None,
+        messages: Vec::new(),
+    };
+    assert!(transcript.rewind_last_turn(None).is_none());
+}
+
+fn title_ledger(fixture: &Fixture) -> Ledger {
+    Ledger::new(fixture.dirs.usage.clone())
+}
+
+#[tokio::test]
+async fn a_title_is_one_small_request_and_counts_in_the_ledger() {
+    let fixture = fixture();
+    let server = MockServer::start(vec![MockReply::Stream(message_stream(
+        vec![text("\"월별 지출 정리\"\n설명은 필요 없음")],
+        "end_turn",
+    ))])
+    .await;
+    let ledger = title_ledger(&fixture);
+    let title = agent::title::generate(
+        &client(&server),
+        "claude-haiku-5-5",
+        "영수증을 읽고 월별 지출을 정리해줘",
+        &ledger,
+        20.0,
+    )
+    .await;
+    assert_eq!(title.as_deref(), Some("월별 지출 정리"));
+    let requests = server.requests();
+    assert_eq!(requests.len(), 1);
+    let body = &requests[0].body;
+    assert_eq!(body["model"], "claude-haiku-5-5");
+    assert!(body["max_tokens"].as_u64().expect("max_tokens") <= 100);
+    assert!(body.get("tools").is_none_or(|tools| tools.as_array().is_some_and(Vec::is_empty)));
+    assert_eq!(body["messages"][0]["content"][0]["text"], "영수증을 읽고 월별 지출을 정리해줘");
+    assert!(ledger.today() > 0.0, "the request is counted");
+}
+
+#[tokio::test]
+async fn titles_are_skipped_without_budget_and_fall_back_on_failure() {
+    let fixture = fixture();
+    let ledger = title_ledger(&fixture);
+    let server = MockServer::start(vec![MockReply::status(500, "api_error", "down")]).await;
+    // Budget spent: no request at all.
+    ledger.add(25.0).expect("ledger");
+    let skipped =
+        agent::title::generate(&client(&server), "claude-haiku-5-5", "Hello", &ledger, 20.0).await;
+    assert_eq!(skipped, None);
+    assert!(server.requests().is_empty());
+    // Budget left but the request fails: nothing, quietly.
+    let failed =
+        agent::title::generate(&client(&server), "claude-haiku-5-5", "Hello", &ledger, 30.0).await;
+    assert_eq!(failed, None);
+    assert_eq!(server.requests().len(), 1);
+}
+
+#[tokio::test]
+async fn project_instructions_join_the_system_prompt() {
+    let fixture = fixture();
+    let server =
+        MockServer::start(vec![MockReply::Stream(message_stream(vec![text("ok")], "end_turn"))])
+            .await;
+    agent::run(
+        &client(&server),
+        &fixture.settings,
+        &fixture.toolbox,
+        &TestHost::allowing(),
+        &fixture.dirs,
+        Task {
+            project_instructions: Some("Always answer in formal Korean."),
+            ..Task::new("Hi", &fixture.workdir)
+        },
+    )
+    .await
+    .expect("run");
+    let system = system_text(&server.requests()[0].body);
+    assert!(system.contains("# Project instructions"));
+    assert!(system.contains("Always answer in formal Korean."));
+    assert!(system.find("# Project instructions") < system.find("# Reporting"));
 }

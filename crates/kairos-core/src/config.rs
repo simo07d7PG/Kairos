@@ -48,6 +48,10 @@ pub struct LlmConfig {
     /// Summarize older turns once the input reaches this many tokens
     /// (at least 50000); 0 turns compaction off.
     pub compact_at_tokens: u32,
+    /// Cheap model for small side requests such as conversation titles.
+    pub small_model: String,
+    /// Name new conversations with one small request to `small_model`.
+    pub auto_title: bool,
 }
 
 impl Default for LlmConfig {
@@ -60,6 +64,8 @@ impl Default for LlmConfig {
             max_turns: 60,
             refusal_fallback: true,
             compact_at_tokens: 150_000,
+            small_model: "claude-haiku-5-5".to_owned(),
+            auto_title: true,
         }
     }
 }
@@ -578,6 +584,9 @@ mod tests {
         assert_eq!(config.policy.shell, ShellApproval::Auto);
         assert_eq!(config.llm.max_tokens, 64_000);
         assert!(config.llm.refusal_fallback);
+        assert_eq!(config.llm.small_model, "claude-haiku-5-5");
+        assert!(config.llm.auto_title);
+        assert!(!parse("[llm]\nauto_title = false").expect("parses").llm.auto_title);
         assert_eq!(config.tools.shell_timeout_secs, 120);
         assert_eq!(config.tools.max_images, 20);
         assert_eq!(config.policy.memory, MemoryApproval::Guarded);

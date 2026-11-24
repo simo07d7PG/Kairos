@@ -176,6 +176,8 @@ fn fixture_with(desktop: FakeDesktop) -> Fixture {
         compact_at_tokens: 150_000,
         max_images: 20,
         memory_approval: MemoryApproval::Guarded,
+        small_model: "claude-haiku-5-5".to_owned(),
+        auto_title: false,
     };
     Fixture {
         _temp: temp,

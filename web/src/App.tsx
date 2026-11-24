@@ -4,11 +4,12 @@ import { useBlockStrayDrops } from "./Attachments";
 import { Home } from "./Home";
 import { Icon } from "./icons";
 import { KeyGate } from "./KeyForm";
+import { ProjectDialog } from "./ProjectDialog";
 import { Settings } from "./Settings";
 import { Sidebar } from "./Sidebar";
 import { KEYS, readStored, writeStored } from "./storage";
 import { TaskView } from "./TaskView";
-import type { Info, TaskSummary } from "./types";
+import type { Info, Project, TaskSummary } from "./types";
 
 const NARROW = "(max-width: 760px)";
 
@@ -27,6 +28,12 @@ export function App() {
   const [token, setToken] = useState<string | null>(() => initToken());
   const [info, setInfo] = useState<Info | null>(null);
   const [tasks, setTasks] = useState<TaskSummary[]>([]);
+  const [projects, setProjects] = useState<Project[]>([]);
+  const [project, setProject] = useState<string | null>(() => readStored(KEYS.project));
+  /** Project being edited (`false`: dialog closed, `null`: creating a new one). */
+  const [editing, setEditing] = useState<Project | null | false>(false);
+  /** A search the user opened a result from, so the conversation can show the match. */
+  const [find, setFind] = useState<{ query: string; nonce: number } | null>(null);
   const [selected, setSelected] = useState<string | null>(() => readStored(KEYS.selected));
   const [collapsed, setCollapsed] = useState(() => readStored(KEYS.sidebarCollapsed) === "1");
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -43,9 +50,10 @@ export function App() {
 
   const refresh = useCallback(async () => {
     try {
-      const [nextInfo, nextTasks] = await Promise.all([api.info(), api.tasks()]);
+      const [nextInfo, nextTasks, nextProjects] = await Promise.all([api.info(), api.tasks(), api.projects()]);
       setInfo(nextInfo);
       setTasks(nextTasks);
+      setProjects(nextProjects);
       setOffline(false);
     } catch (err) {
       if (err instanceof AuthError) onAuthError();
@@ -74,11 +82,34 @@ export function App() {
     document.title = needsUser ? "● 확인 필요 - Kairos" : "Kairos";
   }, [needsUser]);
 
-  const select = useCallback((id: string | null) => {
+  const select = useCallback((id: string | null, query?: string) => {
     setSelected(id);
     writeStored(KEYS.selected, id);
     setDrawerOpen(false);
+    setFind(query ? { query, nonce: Date.now() } : null);
   }, []);
+
+  const chooseProject = useCallback((id: string | null) => {
+    setProject(id);
+    writeStored(KEYS.project, id);
+  }, []);
+
+  // A project that was deleted (here or elsewhere) no longer filters the list.
+  useEffect(() => {
+    if (info && project && !projects.some((item) => item.id === project)) chooseProject(null);
+  }, [info, projects, project, chooseProject]);
+
+  const rename = useCallback(
+    async (id: string, title: string) => {
+      try {
+        const summary = await api.update(id, { title });
+        setTasks((current) => current.map((task) => (task.id === id ? summary : task)));
+      } catch (err) {
+        if (err instanceof AuthError) onAuthError();
+      }
+    },
+    [onAuthError],
+  );
 
   const newConversation = useCallback(() => {
     select(null);
@@ -139,10 +170,22 @@ export function App() {
       <aside className="sidebar-wrap" aria-hidden={sidebarHidden} inert={sidebarHidden}>
         <Sidebar
           tasks={tasks}
+          projects={projects}
+          project={project}
           selected={selected}
           info={info}
           offline={offline}
           onSelect={select}
+          onProject={chooseProject}
+          onNewProject={() => {
+            setDrawerOpen(false);
+            setEditing(null);
+          }}
+          onEditProject={(item) => {
+            setDrawerOpen(false);
+            setEditing(item);
+          }}
+          onRename={rename}
           onNew={newConversation}
           onToggle={toggleSidebar}
           onSettings={() => {
@@ -172,6 +215,8 @@ export function App() {
             key={selected}
             taskId={selected}
             dataDir={info?.data_dir ?? null}
+            projects={projects}
+            find={find}
             onAuthError={onAuthError}
             onSummary={onSummary}
             onDeleted={onDeleted}
@@ -185,6 +230,7 @@ export function App() {
         ) : (
           <Home
             info={info}
+            project={projects.find((item) => item.id === project) ?? null}
             focusSignal={focusSignal}
             onStarted={(task) => {
               setTasks((current) => [task, ...current.filter((t) => t.id !== task.id)]);
@@ -193,6 +239,29 @@ export function App() {
           />
         )}
       </main>
+      {editing !== false && (
+        <ProjectDialog
+          project={editing}
+          info={info}
+          onAuthError={onAuthError}
+          onClose={() => setEditing(false)}
+          onSaved={(saved) => {
+            setEditing(false);
+            setProjects((current) =>
+              current.some((item) => item.id === saved.id)
+                ? current.map((item) => (item.id === saved.id ? saved : item))
+                : [...current, saved],
+            );
+            chooseProject(saved.id);
+          }}
+          onDeleted={(id) => {
+            setEditing(false);
+            setProjects((current) => current.filter((item) => item.id !== id));
+            if (project === id) chooseProject(null);
+            void refresh();
+          }}
+        />
+      )}
       {settingsOpen && info && (
         <Settings info={info} onChanged={() => void refresh()} onClose={() => setSettingsOpen(false)} />
       )}

@@ -8,11 +8,16 @@ use std::{fs, path::Path};
 use ts_rs::{Config, TS};
 
 use crate::{
-    AnswerBody, ApprovalBody, CreateTask, FolderChoice, FolderRequest, Info, KeyBody, McpInfo,
-    MessageBody, OpenRequest, SkillItem,
+    AnswerBody, ApprovalBody, CreateTask, EditBody, FolderChoice, FolderRequest, Info, KeyBody,
+    McpInfo, MessageBody, OpenRequest, SkillItem,
     attachments::{AttachmentInfo, Kind, Upload},
     changes::ChangedFile,
-    tasks::{PlanStatus, PlanStep, Status, TaskEvent, TaskSnapshot, TaskSummary},
+    projects::{Project, ProjectBody},
+    search::{Field, Hit},
+    tasks::{
+        PlanStatus, PlanStep, QueuedMessage, Status, TaskEvent, TaskPatch, TaskSnapshot,
+        TaskSummary,
+    },
 };
 
 const FILE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../web/src/generated/api.ts");
@@ -31,6 +36,7 @@ fn render() -> String {
         TaskSummary::decl(&cfg),
         PlanStatus::decl(&cfg),
         PlanStep::decl(&cfg),
+        QueuedMessage::decl(&cfg),
         TaskEvent::decl(&cfg),
         TaskSnapshot::decl(&cfg),
         McpInfo::decl(&cfg),
@@ -44,6 +50,12 @@ fn render() -> String {
         OpenRequest::decl(&cfg),
         FolderRequest::decl(&cfg),
         FolderChoice::decl(&cfg),
+        TaskPatch::decl(&cfg),
+        EditBody::decl(&cfg),
+        Field::decl(&cfg),
+        Hit::decl(&cfg),
+        Project::decl(&cfg),
+        ProjectBody::decl(&cfg),
     ];
     let mut out = String::from(HEADER);
     for decl in decls {

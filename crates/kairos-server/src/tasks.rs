@@ -14,18 +14,22 @@ use std::{
     fs,
     path::{Path, PathBuf},
     sync::{
-        Arc, Mutex, MutexGuard, PoisonError,
+        Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak,
         atomic::{AtomicU64, Ordering},
     },
-    time::SystemTime,
+    time::{Duration, Instant, SystemTime},
 };
 
 use kairos_core::{
     DataDirs,
-    agent::{self, AgentEvent, ApprovalRequest, Host, Outcome, Resume, Settings, Task, Transcript},
+    agent::{
+        self, AgentEvent, ApprovalRequest, Host, Outcome, Resume, Settings, Task, Transcript,
+        UserMessage, title,
+    },
     config::ShellApproval,
     task_lock::TaskLock,
     toolbox::Toolbox,
+    usage::Ledger,
 };
 use kairos_llm::{Block, Client};
 use serde::{Deserialize, Serialize};
@@ -34,6 +38,8 @@ use tokio::sync::{broadcast, oneshot};
 use crate::{
     attachments::{self, ATTACHMENTS_DIR, Attached, AttachmentInfo, Staging, Upload, UploadError},
     changes::{self, ChangedFile},
+    projects::{Project, ProjectBody, ProjectError, ProjectStore},
+    search::{self, Field, Hit},
 };
 
 /// Builds a Claude client for a new task, or explains why it cannot.
@@ -44,6 +50,13 @@ const MAX_PROMPT_CHARS: usize = 50_000;
 /// How many saved tasks are loaded at startup, newest first.
 const MAX_LOADED: usize = 200;
 const SNAPSHOT_FILE: &str = "task.json";
+/// Messages that may wait in a running task's queue.
+const MAX_QUEUED: usize = 10;
+const MAX_TITLE_CHARS: usize = 100;
+/// Search stops after this many tasks or this long, whichever comes first.
+const SEARCH_MAX_TASKS: usize = 300;
+const SEARCH_MAX_TIME: Duration = Duration::from_millis(1500);
+const SEARCH_MAX_HITS: usize = 30;
 
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -144,6 +157,21 @@ pub enum TaskEvent {
         text: String,
         #[serde(default)]
         attachments: Vec<AttachmentInfo>,
+        /// Sent while the task was running and delivered at a safe point.
+        #[serde(default)]
+        steered: bool,
+    },
+    /// Live only: the messages waiting to be delivered to the running task.
+    Queue {
+        messages: Vec<QueuedMessage>,
+    },
+    /// Live only: the task's summary changed (title, star, project, prompt).
+    Summary {
+        task: TaskSummary,
+    },
+    /// Live only: the last turn is being run again; this is the log that remains.
+    Rewound {
+        events: Vec<TaskEvent>,
     },
     /// Files the run created or changed in the working folder.
     FilesChanged {
@@ -202,11 +230,34 @@ impl From<&agent::PlanStep> for PlanStep {
     }
 }
 
+/// A message sent to a running task that the agent has not taken yet.
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct QueuedMessage {
+    #[cfg_attr(test, ts(type = "number"))]
+    pub id: u64,
+    pub text: String,
+    #[serde(default)]
+    pub attachments: Vec<AttachmentInfo>,
+}
+
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TaskSummary {
     pub id: String,
+    /// What the user wrote first.
     pub prompt: String,
+    /// Shown in lists and the header: the first line of the prompt until a
+    /// better one is generated or the user renames the conversation.
+    #[serde(default)]
+    pub title: String,
+    /// The user chose the title, so it is never replaced automatically.
+    #[serde(default)]
+    pub title_manual: bool,
+    #[serde(default)]
+    pub starred: bool,
+    #[serde(default)]
+    pub project_id: Option<String>,
     pub workdir: String,
     pub status: Status,
     pub created_at: String,
@@ -226,6 +277,9 @@ pub struct TaskSnapshot {
     /// Claude's latest plan checklist for the current run; empty when it made none.
     #[serde(default)]
     pub plan: Vec<PlanStep>,
+    /// Messages sent to the task that it has not taken yet.
+    #[serde(default)]
+    pub queued: Vec<QueuedMessage>,
 }
 
 enum PendingKind {
@@ -242,6 +296,7 @@ struct TaskState {
     summary: TaskSummary,
     log: Vec<TaskEvent>,
     plan: Vec<PlanStep>,
+    queued: Vec<QueuedMessage>,
     pending: Option<Pending>,
     abort: Option<tokio::task::AbortHandle>,
     /// Held while the task runs; released as soon as it ends or is aborted.
@@ -255,6 +310,7 @@ struct TaskEntry {
     state: Mutex<TaskState>,
     events: broadcast::Sender<TaskEvent>,
     next_request: AtomicU64,
+    next_message: AtomicU64,
     /// The task's directory under `workspaces`.
     dir: PathBuf,
     /// Keeps saves in order.
@@ -264,11 +320,13 @@ struct TaskEntry {
 impl TaskEntry {
     fn new(snapshot: TaskSnapshot, dir: PathBuf) -> Arc<Self> {
         let (events, _) = broadcast::channel(EVENT_BUFFER);
+        let last_message = snapshot.queued.iter().map(|m| m.id).max().unwrap_or(0);
         Arc::new(Self {
             state: Mutex::new(TaskState {
                 summary: snapshot.task,
                 log: snapshot.events,
                 plan: snapshot.plan,
+                queued: snapshot.queued,
                 pending: None,
                 abort: None,
                 run_lock: None,
@@ -276,6 +334,7 @@ impl TaskEntry {
             }),
             events,
             next_request: AtomicU64::new(0),
+            next_message: AtomicU64::new(last_message),
             dir,
             save_lock: Mutex::new(()),
         })
@@ -309,9 +368,11 @@ impl TaskEntry {
             TaskEvent::ApprovalResolved { .. }
             | TaskEvent::QuestionAnswered { .. }
             | TaskEvent::Resumed => summary.status = Status::Running,
-            TaskEvent::UserMessage { .. } => {
+            TaskEvent::UserMessage { steered, .. } => {
                 summary.status = Status::Running;
-                state.plan.clear(); // A new instruction starts a new plan.
+                if !*steered {
+                    state.plan.clear(); // A new instruction starts a new plan.
+                }
             }
             TaskEvent::Finished { status, .. } => summary.status = *status,
             _ => {}
@@ -331,7 +392,7 @@ impl TaskEntry {
                 let run_start = state
                     .log
                     .iter()
-                    .rposition(|e| matches!(e, TaskEvent::UserMessage { .. }))
+                    .rposition(|e| matches!(e, TaskEvent::UserMessage { steered: false, .. }))
                     .map_or(0, |at| at + 1);
                 match state.log[run_start..]
                     .iter()
@@ -358,18 +419,52 @@ impl TaskEntry {
         }
     }
 
+    /// Sends an event that is not part of the saved log, and saves the task.
+    fn live(&self, event: TaskEvent) {
+        let _ = self.events.send(event);
+        self.save();
+    }
+
+    /// Cuts the log back to its first `keep` events and tells watchers what remains.
+    fn rewind(&self, keep: usize) {
+        let events = {
+            let mut state = self.lock();
+            state.log.truncate(keep);
+            state.plan.clear();
+            state.log.clone()
+        };
+        self.live(TaskEvent::Rewound { events });
+    }
+
+    /// Tells watchers the summary changed (rename, star, project) and saves it.
+    fn announce(&self) {
+        let task = self.lock().summary.clone();
+        self.live(TaskEvent::Summary { task });
+    }
+
     fn snapshot(&self) -> TaskSnapshot {
         let state = self.lock();
         TaskSnapshot {
             task: state.summary.clone(),
             events: state.log.clone(),
             plan: state.plan.clone(),
+            queued: state.queued.clone(),
         }
     }
 }
 
 struct WebHost {
     entry: Arc<TaskEntry>,
+}
+
+impl WebHost {
+    /// What Claude receives for a queued message: its text, then its attachments.
+    fn content_of(&self, message: &QueuedMessage) -> Vec<Block> {
+        let files = attachments::describe(&self.entry.dir, &message.attachments);
+        let mut content = vec![Block::text(&message.text)];
+        content.extend(attachments::claude_content(&absolute(&files)));
+        content
+    }
 }
 
 impl Host for WebHost {
@@ -417,6 +512,27 @@ impl Host for WebHost {
         approved
     }
 
+    fn take_user_messages(&self) -> Vec<UserMessage> {
+        let taken = std::mem::take(&mut self.entry.lock().queued);
+        if taken.is_empty() {
+            return Vec::new();
+        }
+        // The queue empties first, then each message appears in the log at the
+        // moment the agent takes it.
+        self.entry.live(TaskEvent::Queue { messages: Vec::new() });
+        taken
+            .iter()
+            .map(|message| {
+                self.entry.push(TaskEvent::UserMessage {
+                    text: message.text.clone(),
+                    attachments: message.attachments.clone(),
+                    steered: true,
+                });
+                UserMessage { content: self.content_of(message) }
+            })
+            .collect()
+    }
+
     async fn ask(&self, question: &str) -> Option<String> {
         let id = self.entry.next_request.fetch_add(1, Ordering::Relaxed) + 1;
         let (sender, receiver) = oneshot::channel();
@@ -426,6 +542,23 @@ impl Host for WebHost {
         self.entry.push(TaskEvent::QuestionAnswered { id, answer: answer.clone() });
         answer
     }
+}
+
+/// Changes to a task's name, star and project. Absent fields stay as they are.
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct TaskPatch {
+    /// An empty title goes back to the default.
+    #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
+    pub title: Option<String>,
+    #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
+    pub starred: Option<bool>,
+    /// A project id; an empty string removes the task from its project.
+    #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
+    pub project_id: Option<String>,
 }
 
 /// What went wrong with a request about a task.
@@ -445,6 +578,29 @@ pub struct NewTask {
     pub ask_every_command: bool,
     /// Ids from `upload`, for files to attach.
     pub uploads: Vec<String>,
+    /// The project the conversation belongs to.
+    pub project_id: Option<String>,
+}
+
+/// Why a task is started again.
+enum Run {
+    /// Go on from where it stopped (or send what waited in the queue).
+    Resume,
+    Message {
+        text: String,
+        uploads: Vec<String>,
+    },
+    /// Cut the last user turn off and run it again, possibly with new text.
+    Rewind {
+        edited: Option<String>,
+    },
+}
+
+/// Why a message could not be queued.
+enum Retry {
+    /// The task ended meanwhile, so the message should start a new run.
+    Ended,
+    Failed(TaskError),
 }
 
 pub struct TaskManager {
@@ -455,7 +611,10 @@ pub struct TaskManager {
     client: ClientFactory,
     max_running: usize,
     staging: Staging,
+    projects: ProjectStore,
     tasks: Mutex<Vec<Arc<TaskEntry>>>,
+    /// Lets a finished run start the follow-up for messages left in its queue.
+    me: OnceLock<Weak<TaskManager>>,
 }
 
 impl TaskManager {
@@ -470,6 +629,7 @@ impl TaskManager {
         let tasks = load_saved(&dirs.workspaces);
         let staging = Staging::new(dirs.root.join("uploads"));
         staging.sweep();
+        let projects = ProjectStore::load(&dirs.root);
         Self {
             settings,
             toolbox: Arc::new(toolbox),
@@ -478,8 +638,16 @@ impl TaskManager {
             client,
             max_running,
             staging,
+            projects,
             tasks: Mutex::new(tasks),
+            me: OnceLock::new(),
         }
+    }
+
+    /// Lets runs that end with messages still queued start the follow-up
+    /// themselves. Called once, where the manager is put in an `Arc`.
+    pub fn bind(self: &Arc<Self>) {
+        let _ = self.me.set(Arc::downgrade(self));
     }
 
     pub fn toolbox(&self) -> &Toolbox {
@@ -580,6 +748,7 @@ impl TaskManager {
             task: state.summary.clone(),
             events: state.log.clone(),
             plan: state.plan.clone(),
+            queued: state.queued.clone(),
         };
         let receiver = entry.events.subscribe();
         drop(state);
@@ -596,7 +765,22 @@ impl TaskManager {
                 "업무 내용이 {MAX_PROMPT_CHARS}자를 넘습니다."
             )));
         }
-        let workdir = match request.workdir.filter(|dir| !dir.as_os_str().is_empty()) {
+        let project =
+            match request.project_id.as_deref().filter(|id| !id.is_empty()) {
+                Some(id) => Some(self.projects.get(id).ok_or_else(|| {
+                    TaskError::BadRequest("해당 프로젝트가 없습니다.".to_owned())
+                })?),
+                None => None,
+            };
+        let requested = request.workdir.filter(|dir| !dir.as_os_str().is_empty()).or_else(|| {
+            // A project's folder is the default for its conversations.
+            project
+                .as_ref()
+                .and_then(|project| project.workdir.as_deref())
+                .map(PathBuf::from)
+                .filter(|dir| dir.is_dir())
+        });
+        let workdir = match requested {
             Some(dir) => dir,
             None => {
                 std::fs::create_dir_all(&self.default_workdir).map_err(|error| {
@@ -631,6 +815,10 @@ impl TaskManager {
         let summary = TaskSummary {
             id: id.clone(),
             prompt: prompt.clone(),
+            title: title::default_title(&prompt),
+            title_manual: false,
+            starred: false,
+            project_id: project.map(|project| project.id),
             workdir: workdir.display().to_string(),
             status: Status::Running,
             created_at: now.to_rfc3339(),
@@ -654,7 +842,12 @@ impl TaskManager {
         summary.attachments = attached.iter().map(|file| file.info.clone()).collect();
         let lock = acquire_lock(&dir)?;
         let entry = TaskEntry::new(
-            TaskSnapshot { task: summary.clone(), events: Vec::new(), plan: Vec::new() },
+            TaskSnapshot {
+                task: summary.clone(),
+                events: Vec::new(),
+                plan: Vec::new(),
+                queued: Vec::new(),
+            },
             dir,
         );
         entry.lock().run_lock = Some(lock);
@@ -663,48 +856,117 @@ impl TaskManager {
         drop(tasks);
 
         let extra = attachments::claude_content(&absolute(&attached));
-        self.spawn(&entry, client, request.ask_every_command, prompt, workdir, None, extra);
+        self.spawn(&entry, client, request.ask_every_command, workdir, None, extra);
+        self.name_with_small_model(&entry, &prompt);
         tracing::info!(%id, "task started");
         Ok(summary)
     }
 
     /// Continues a task that ended before finishing, from its transcript.
     pub fn resume(&self, id: &str) -> Result<TaskSummary, TaskError> {
-        self.continue_task(id, None, Vec::new())
+        self.continue_task(id, Run::Resume)
     }
 
-    /// Adds a user message to a task that has ended and runs it again.
+    /// Sends a message to a task. While the task runs it is queued and the
+    /// agent takes it at its next safe point; otherwise it starts a new run.
     pub fn send_message(
         &self,
         id: &str,
         text: &str,
         uploads: &[String],
     ) -> Result<TaskSummary, TaskError> {
-        let text = text.trim();
-        if text.is_empty() {
-            return Err(TaskError::BadRequest("메시지를 입력하세요.".to_owned()));
+        let text = checked_message(text)?;
+        let entry = self.find(id)?;
+        if entry.lock().summary.status.is_active() {
+            match self.queue_message(&entry, &text, uploads) {
+                Err(Retry::Ended) => {}
+                Ok(summary) => return Ok(summary),
+                Err(Retry::Failed(error)) => return Err(error),
+            }
         }
-        if text.chars().count() > MAX_PROMPT_CHARS {
-            return Err(TaskError::BadRequest(format!(
-                "메시지가 {MAX_PROMPT_CHARS}자를 넘습니다."
-            )));
-        }
-        self.continue_task(id, Some(text.to_owned()), uploads.to_vec())
+        self.continue_task(id, Run::Message { text, uploads: uploads.to_vec() })
     }
 
-    fn continue_task(
+    fn queue_message(
         &self,
-        id: &str,
-        follow_up: Option<String>,
-        uploads: Vec<String>,
-    ) -> Result<TaskSummary, TaskError> {
+        entry: &Arc<TaskEntry>,
+        text: &str,
+        uploads: &[String],
+    ) -> Result<TaskSummary, Retry> {
+        let staged = self.staging.find(uploads).map_err(|e| Retry::Failed(upload_error(e)))?;
+        let mut state = entry.lock();
+        // Checked under the lock that also decides whether the task has ended,
+        // so a message is either queued while the run can still take it or sent
+        // as a new run.
+        if !state.summary.status.is_active() {
+            return Err(Retry::Ended);
+        }
+        if state.queued.len() >= MAX_QUEUED {
+            return Err(Retry::Failed(TaskError::Conflict(format!(
+                "대기 중인 메시지는 {MAX_QUEUED}개까지입니다. 일부를 취소하거나 잠시 기다리세요."
+            ))));
+        }
+        let attached = self
+            .staging
+            .claim(staged, &entry.dir.join(ATTACHMENTS_DIR))
+            .map_err(|e| Retry::Failed(upload_error(e)))?;
+        let id = entry.next_message.fetch_add(1, Ordering::Relaxed) + 1;
+        state.queued.push(QueuedMessage {
+            id,
+            text: text.to_owned(),
+            attachments: attached.iter().map(|file| file.info.clone()).collect(),
+        });
+        let queued = state.queued.clone();
+        let summary = state.summary.clone();
+        drop(state);
+        entry.live(TaskEvent::Queue { messages: queued });
+        Ok(summary)
+    }
+
+    /// Takes back a queued message the agent has not taken yet.
+    pub fn cancel_queued(&self, id: &str, message: u64) -> Result<(), TaskError> {
         let entry = self.find(id)?;
-        let summary = entry.lock().summary.clone();
+        let mut state = entry.lock();
+        let before = state.queued.len();
+        state.queued.retain(|queued| queued.id != message);
+        if state.queued.len() == before {
+            return Err(TaskError::Conflict("이미 전달되었거나 취소된 메시지입니다.".to_owned()));
+        }
+        let queued = state.queued.clone();
+        drop(state);
+        entry.live(TaskEvent::Queue { messages: queued });
+        Ok(())
+    }
+
+    /// Runs the last answer again.
+    pub fn regenerate(&self, id: &str) -> Result<TaskSummary, TaskError> {
+        self.continue_task(id, Run::Rewind { edited: None })
+    }
+
+    /// Replaces the user's last message and runs from there.
+    pub fn edit_last(&self, id: &str, text: &str) -> Result<TaskSummary, TaskError> {
+        let text = checked_message(text)?;
+        self.continue_task(id, Run::Rewind { edited: Some(text) })
+    }
+
+    /// Starts a run for any reason a task can go on: continuing, a new message
+    /// (with whatever waited in the queue), or running the last turn again.
+    fn continue_task(&self, id: &str, run: Run) -> Result<TaskSummary, TaskError> {
+        let entry = self.find(id)?;
+        let (summary, queued) = {
+            let state = entry.lock();
+            (state.summary.clone(), state.queued.clone())
+        };
         if summary.status.is_active() {
             return Err(TaskError::Conflict("업무가 아직 진행 중입니다.".to_owned()));
         }
-        // Without a follow-up only an unfinished task can go on.
-        let allowed = follow_up.is_some() || summary.status.is_resumable();
+        // Messages left in the queue go out first; they make any ended task continuable.
+        let folding = !queued.is_empty() && !matches!(run, Run::Rewind { .. });
+        // Without a message only an unfinished task can go on.
+        let allowed = match run {
+            Run::Resume => summary.status.is_resumable() || folding,
+            Run::Message { .. } | Run::Rewind { .. } => true,
+        };
         if !allowed {
             return Err(TaskError::Conflict("이어서 진행할 수 없는 업무입니다.".to_owned()));
         }
@@ -715,38 +977,73 @@ impl TaskManager {
                 workdir.display()
             )));
         }
+        let (typed, uploads) = match &run {
+            Run::Message { text, uploads } => (Some(text.clone()), uploads.clone()),
+            _ => (None, Vec::new()),
+        };
+        let follow_up = if folding {
+            let mut parts: Vec<String> = queued.iter().map(|m| m.text.clone()).collect();
+            parts.extend(typed.clone());
+            Some(parts.join("\n\n"))
+        } else {
+            typed.clone()
+        };
+        let queued_files: Vec<AttachmentInfo> = if folding {
+            queued.iter().flat_map(|m| m.attachments.clone()).collect()
+        } else {
+            Vec::new()
+        };
         let staged = self.staging.find(&uploads).map_err(upload_error)?;
         // Without a transcript the task never finished a turn; start over.
-        let resume = if entry.dir.join(Transcript::FILE).exists() {
-            let transcript = Transcript::load(&entry.dir).map_err(|error| {
+        let transcript = if entry.dir.join(Transcript::FILE).exists() {
+            Some(Transcript::load(&entry.dir).map_err(|error| {
                 TaskError::Unavailable(format!("업무 기록을 읽을 수 없습니다: {error}"))
-            })?;
-            Some(transcript.into_resume())
+            })?)
         } else {
             None
         };
-        let resume = match (resume, &follow_up) {
-            (Some(resume), Some(text)) => Some(resume.with_follow_up(text)),
+        let first_prompt = |text: &str, files: &[AttachmentInfo]| Resume {
+            messages: Vec::new(),
+            system: None,
+            turns: 0,
+            cost_usd: 0.0,
+            started_at: None,
+            follow_up: Some(text.to_owned()),
+            follow_up_content: attachments::claude_content(&absolute(&attachments::describe(
+                &entry.dir, files,
+            ))),
+        };
+        let mut rewound_text = None;
+        let resume = match (&run, transcript) {
+            (Run::Rewind { edited }, Some(transcript)) => {
+                let rewound = transcript.rewind_last_turn(edited.as_deref()).ok_or_else(|| {
+                    TaskError::BadRequest("다시 실행할 메시지가 없습니다.".to_owned())
+                })?;
+                rewound_text = Some((rewound.text, rewound.first));
+                Some(rewound.resume)
+            }
+            (Run::Rewind { edited }, None) => {
+                let text = edited.clone().unwrap_or_else(|| summary.prompt.clone());
+                rewound_text = Some((summary.prompt.clone(), true));
+                Some(first_prompt(&text, &summary.attachments))
+            }
+            (_, Some(transcript)) => {
+                let resume = transcript.into_resume();
+                Some(match &follow_up {
+                    Some(text) => resume.with_follow_up(text),
+                    None => resume,
+                })
+            }
             // The first prompt is the conversation so far.
-            (None, Some(text)) => Some(
-                Resume {
-                    messages: vec![kairos_llm::Message::user(first_message(
-                        &summary.prompt,
-                        attachments::claude_content(&absolute(&attachments::describe(
-                            &entry.dir,
-                            &summary.attachments,
-                        ))),
-                    ))],
-                    system: None,
-                    turns: 0,
-                    cost_usd: 0.0,
-                    started_at: None,
-                    follow_up: None,
-                    follow_up_content: Vec::new(),
-                }
-                .with_follow_up(text),
-            ),
-            (resume, None) => resume,
+            (_, None) => follow_up.as_ref().map(|text| {
+                let mut resume = first_prompt(&summary.prompt, &summary.attachments);
+                resume.messages = vec![kairos_llm::Message::user(first_message(
+                    &summary.prompt,
+                    std::mem::take(&mut resume.follow_up_content),
+                ))];
+                resume.follow_up = None;
+                resume.with_follow_up(text)
+            }),
         };
         let client = (self.client)().map_err(TaskError::Unavailable)?;
         let attached = {
@@ -758,7 +1055,7 @@ impl TaskManager {
             self.check_capacity(&tasks)?;
             let mut state = entry.lock();
             if state.summary.status.is_active()
-                || (follow_up.is_none() && !state.summary.status.is_resumable())
+                || (matches!(run, Run::Resume) && !folding && !state.summary.status.is_resumable())
             {
                 return Err(TaskError::Conflict("이미 다시 시작한 업무입니다.".to_owned()));
             }
@@ -770,29 +1067,242 @@ impl TaskManager {
                 .map_err(upload_error)?;
             state.run_lock = Some(lock);
             state.summary.status = Status::Running;
+            if folding {
+                let taken: Vec<u64> = queued.iter().map(|m| m.id).collect();
+                state.queued.retain(|m| !taken.contains(&m.id));
+            }
             attached
         };
-        let resume = resume.map(|resume| {
-            resume.with_follow_up_content(attachments::claude_content(&absolute(&attached)))
+        let attached_content = attachments::claude_content(&absolute(&attached));
+        let resume = resume.map(|mut resume| {
+            if !matches!(run, Run::Rewind { .. }) {
+                let mut content = attachments::claude_content(&absolute(&attachments::describe(
+                    &entry.dir,
+                    &queued_files,
+                )));
+                content.extend(attached_content);
+                resume.follow_up_content = content;
+            }
+            resume
         });
-        entry.push(match follow_up {
-            Some(text) => TaskEvent::UserMessage {
-                text,
-                attachments: attached.iter().map(|file| file.info.clone()).collect(),
-            },
-            None => TaskEvent::Resumed,
-        });
-        self.spawn(
-            &entry,
-            client,
-            summary.ask_every_command,
-            summary.prompt,
-            workdir,
-            resume,
-            Vec::new(),
-        );
+        if folding {
+            let remaining = entry.lock().queued.clone();
+            entry.live(TaskEvent::Queue { messages: remaining });
+        }
+        let all_files: Vec<AttachmentInfo> =
+            queued_files.into_iter().chain(attached.iter().map(|file| file.info.clone())).collect();
+        match (&run, follow_up, rewound_text) {
+            (Run::Rewind { edited }, _, Some((old, first))) => {
+                self.rewind_log(&entry, &old, edited.as_deref(), first);
+            }
+            (_, Some(text), _) => {
+                entry.push(TaskEvent::UserMessage { text, attachments: all_files, steered: false });
+            }
+            _ => entry.push(TaskEvent::Resumed),
+        }
+        self.spawn(&entry, client, summary.ask_every_command, workdir, resume, Vec::new());
         tracing::info!(%id, "task resumed");
         Ok(entry.lock().summary.clone())
+    }
+
+    /// Drops the superseded turn from the visible log and shows the message
+    /// that is being run again. The stored conversation was cut by the caller.
+    fn rewind_log(&self, entry: &Arc<TaskEntry>, old: &str, edited: Option<&str>, first: bool) {
+        let (keep, attachments) = {
+            let state = entry.lock();
+            match state.log.iter().rposition(|event| matches!(event, TaskEvent::UserMessage { .. }))
+            {
+                Some(at) if !first => {
+                    let files = match &state.log[at] {
+                        TaskEvent::UserMessage { attachments, .. } => attachments.clone(),
+                        _ => Vec::new(),
+                    };
+                    (at, files)
+                }
+                _ => (0, Vec::new()),
+            }
+        };
+        entry.rewind(keep);
+        let text = edited.unwrap_or(old).to_owned();
+        if first {
+            let mut state = entry.lock();
+            // The first prompt is not an event; it is the summary's prompt.
+            if state.summary.title == title::default_title(&state.summary.prompt)
+                && !state.summary.title_manual
+            {
+                state.summary.title = title::default_title(&text);
+            }
+            state.summary.prompt = text;
+            drop(state);
+            entry.announce();
+        } else {
+            entry.push(TaskEvent::UserMessage { text, attachments, steered: false });
+        }
+    }
+
+    /// Starts a run for messages still queued when a run ended, so none is lost.
+    fn follow_up_queued(&self, entry: &Arc<TaskEntry>) {
+        let (id, waiting) = {
+            let state = entry.lock();
+            (state.summary.id.clone(), !state.queued.is_empty())
+        };
+        if waiting && let Err(error) = self.continue_task(&id, Run::Resume) {
+            // Stays queued; it goes out with the next message.
+            tracing::warn!(?error, %id, "cannot send queued messages as a follow-up");
+        }
+    }
+
+    /// Names the task with one small request to the cheap model, in the
+    /// background. A failure, a spent budget or the config switch leave the
+    /// default title; a name the user chose in the meantime is kept.
+    fn name_with_small_model(&self, entry: &Arc<TaskEntry>, prompt: &str) {
+        if !self.settings.auto_title {
+            return;
+        }
+        let Ok(client) = (self.client)() else {
+            return;
+        };
+        let entry = entry.clone();
+        let prompt = prompt.to_owned();
+        let model = self.settings.small_model.clone();
+        let ledger = Ledger::new(self.dirs.usage.clone());
+        let daily_usd = self.settings.daily_usd;
+        tokio::spawn(async move {
+            let Some(generated) =
+                title::generate(&client, &model, &prompt, &ledger, daily_usd).await
+            else {
+                return;
+            };
+            {
+                let mut state = entry.lock();
+                if state.summary.title_manual {
+                    return;
+                }
+                state.summary.title = generated;
+            }
+            entry.announce();
+        });
+    }
+
+    /// Renames, stars or moves a task. A title the user sets is never replaced
+    /// automatically; an empty one goes back to the default.
+    pub fn update(&self, id: &str, patch: TaskPatch) -> Result<TaskSummary, TaskError> {
+        let entry = self.find(id)?;
+        let project = match patch.project_id.as_deref() {
+            Some("") | None => None,
+            Some(project) => Some(
+                self.projects
+                    .get(project)
+                    .ok_or_else(|| TaskError::BadRequest("해당 프로젝트가 없습니다.".to_owned()))?
+                    .id,
+            ),
+        };
+        let mut state = entry.lock();
+        if let Some(title) = patch.title.as_deref() {
+            let title = title.split_whitespace().collect::<Vec<_>>().join(" ");
+            if title.chars().count() > MAX_TITLE_CHARS {
+                return Err(TaskError::BadRequest(format!(
+                    "제목은 {MAX_TITLE_CHARS}자까지 쓸 수 있습니다."
+                )));
+            }
+            if title.is_empty() {
+                state.summary.title = title::default_title(&state.summary.prompt);
+                state.summary.title_manual = false;
+            } else {
+                state.summary.title = title;
+                state.summary.title_manual = true;
+            }
+        }
+        if let Some(starred) = patch.starred {
+            state.summary.starred = starred;
+        }
+        if let Some(requested) = patch.project_id.as_deref() {
+            state.summary.project_id = if requested.is_empty() { None } else { project };
+        }
+        let summary = state.summary.clone();
+        drop(state);
+        entry.announce();
+        Ok(summary)
+    }
+
+    pub fn projects(&self) -> Vec<Project> {
+        self.projects.list()
+    }
+
+    pub fn create_project(&self, body: ProjectBody) -> Result<Project, TaskError> {
+        self.projects.create(body).map_err(project_error)
+    }
+
+    pub fn update_project(&self, id: &str, body: ProjectBody) -> Result<Project, TaskError> {
+        self.projects.update(id, body).map_err(project_error)
+    }
+
+    /// Deletes a project. Its conversations stay, without a project.
+    pub fn delete_project(&self, id: &str) -> Result<(), TaskError> {
+        self.projects.delete(id).map_err(project_error)?;
+        let entries: Vec<Arc<TaskEntry>> = self.tasks().clone();
+        for entry in entries {
+            let changed = {
+                let mut state = entry.lock();
+                let owned = state.summary.project_id.as_deref() == Some(id);
+                if owned {
+                    state.summary.project_id = None;
+                }
+                owned
+            };
+            if changed {
+                entry.announce();
+            }
+        }
+        Ok(())
+    }
+
+    /// Conversations whose title, prompt, messages or answers contain `query`,
+    /// newest first, one hit each. Bounded: only the newest tasks are looked at
+    /// and the search gives up after a short time.
+    pub fn search(&self, query: &str) -> Vec<Hit> {
+        let query: String = query.chars().take(search::MAX_QUERY_CHARS).collect();
+        let Some(needle) = search::Needle::new(&query) else {
+            return Vec::new();
+        };
+        let started = Instant::now();
+        let entries: Vec<Arc<TaskEntry>> = self.tasks().iter().rev().cloned().collect();
+        let mut hits = Vec::new();
+        for entry in entries.iter().take(SEARCH_MAX_TASKS) {
+            if started.elapsed() > SEARCH_MAX_TIME || hits.len() >= SEARCH_MAX_HITS {
+                break;
+            }
+            let state = entry.lock();
+            let found = needle
+                .snippet(&state.summary.title)
+                .map(|snippet| (Field::Title, snippet))
+                .or_else(|| needle.snippet(&state.summary.prompt).map(|s| (Field::Prompt, s)))
+                .or_else(|| {
+                    state.log.iter().find_map(|event| match event {
+                        TaskEvent::UserMessage { text, .. } => {
+                            needle.snippet(text).map(|s| (Field::User, s))
+                        }
+                        _ => None,
+                    })
+                })
+                .or_else(|| {
+                    state.log.iter().find_map(|event| match event {
+                        TaskEvent::Text { text } => {
+                            needle.snippet(text).map(|s| (Field::Assistant, s))
+                        }
+                        _ => None,
+                    })
+                });
+            if let Some((field, snippet)) = found {
+                hits.push(Hit {
+                    task_id: state.summary.id.clone(),
+                    title: state.summary.title.clone(),
+                    field,
+                    snippet,
+                });
+            }
+        }
+        hits
     }
 
     /// Refuses a new run while the most allowed tasks are active.
@@ -807,13 +1317,11 @@ impl TaskManager {
         Ok(())
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn spawn(
         &self,
         entry: &Arc<TaskEntry>,
         client: Client,
         ask_every_command: bool,
-        prompt: String,
         workdir: PathBuf,
         resume: Option<Resume>,
         extra: Vec<Block>,
@@ -825,17 +1333,31 @@ impl TaskManager {
         let dirs = self.dirs.clone();
         let toolbox = self.toolbox.clone();
         let task_entry = entry.clone();
-        let (id, run) = {
+        let manager = self.me.get().cloned();
+        let (id, run, prompt, instructions) = {
             let mut state = entry.lock();
             state.run += 1;
-            (state.summary.id.clone(), state.run)
+            let instructions = state
+                .summary
+                .project_id
+                .as_deref()
+                .and_then(|project| self.projects.get(project))
+                .map(|project| project.instructions)
+                .filter(|text| !text.trim().is_empty());
+            (state.summary.id.clone(), state.run, state.summary.prompt.clone(), instructions)
         };
         // Messages before this run's own were already there, so their edits are not this run's.
         let earlier_messages = resume.as_ref().map_or(0, |resume| resume.messages.len());
         let started = SystemTime::now();
         let handle = tokio::spawn(async move {
             let host = WebHost { entry: task_entry.clone() };
-            let task = Task { id: Some(&id), resume, extra, ..Task::new(&prompt, &workdir) };
+            let task = Task {
+                id: Some(&id),
+                resume,
+                extra,
+                project_instructions: instructions.as_deref(),
+                ..Task::new(&prompt, &workdir)
+            };
             let result = agent::run(&client, &settings, &toolbox, &host, &dirs, task).await;
             {
                 let mut state = task_entry.lock();
@@ -863,6 +1385,10 @@ impl TaskManager {
                 task_entry.push(TaskEvent::FilesChanged { files });
             }
             task_entry.push(finished_event(result));
+            // Messages that arrived too late for this run start the next one.
+            if let Some(manager) = manager.and_then(|weak| weak.upgrade()) {
+                manager.follow_up_queued(&task_entry);
+            }
         });
         entry.lock().abort = Some(handle.abort_handle());
     }
@@ -934,6 +1460,10 @@ impl TaskManager {
             answer: None,
             transcript: transcript_path(&entry.dir),
         });
+        // A message typed before the stop is not dropped; it runs as a follow-up.
+        if status == Status::Stopped {
+            self.follow_up_queued(&entry);
+        }
         Ok(())
     }
 
@@ -1075,7 +1605,7 @@ fn transcript_path(dir: &Path) -> Option<String> {
 }
 
 /// Writes JSON through a temporary file so a crash never leaves half a file.
-fn write_atomic<T: Serialize>(path: &Path, value: &T) -> std::io::Result<()> {
+pub(crate) fn write_atomic<T: Serialize>(path: &Path, value: &T) -> std::io::Result<()> {
     let bytes = serde_json::to_vec(value).map_err(std::io::Error::other)?;
     let temporary = path.with_extension("json.tmp");
     fs::write(&temporary, bytes)?;
@@ -1108,6 +1638,9 @@ fn load_saved(workspaces: &Path) -> Vec<Arc<TaskEntry>> {
         .into_iter()
         .skip(skip)
         .map(|(mut snapshot, dir)| {
+            if snapshot.task.title.trim().is_empty() {
+                snapshot.task.title = title::default_title(&snapshot.task.prompt);
+            }
             let interrupted = snapshot.task.status.is_active();
             if interrupted {
                 snapshot.task.status = Status::Interrupted;
@@ -1127,11 +1660,31 @@ fn load_saved(workspaces: &Path) -> Vec<Arc<TaskEntry>> {
         .collect()
 }
 
+fn project_error(error: ProjectError) -> TaskError {
+    match error {
+        ProjectError::NotFound => TaskError::NotFound,
+        ProjectError::Invalid(message) => TaskError::BadRequest(message),
+        ProjectError::Io(message) => TaskError::Unavailable(message),
+    }
+}
+
 fn upload_error(error: UploadError) -> TaskError {
     match error {
         UploadError::Io(_) => TaskError::Unavailable(error.message()),
         other => TaskError::BadRequest(other.message()),
     }
+}
+
+/// A message's text, trimmed, or why it cannot be sent.
+fn checked_message(text: &str) -> Result<String, TaskError> {
+    let text = text.trim();
+    if text.is_empty() {
+        return Err(TaskError::BadRequest("메시지를 입력하세요.".to_owned()));
+    }
+    if text.chars().count() > MAX_PROMPT_CHARS {
+        return Err(TaskError::BadRequest(format!("메시지가 {MAX_PROMPT_CHARS}자를 넘습니다.")));
+    }
+    Ok(text.to_owned())
 }
 
 /// The user's text, then the attachment note and images.

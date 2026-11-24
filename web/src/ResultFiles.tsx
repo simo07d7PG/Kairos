@@ -4,7 +4,7 @@ import { useState } from "react";
 import { api } from "./api";
 import { formatSize, runsCode, splitPath } from "./format";
 import { Icon } from "./icons";
-import { workFileTarget, type PreviewTarget } from "./preview";
+import { workFileTarget, type PreviewTarget } from "./previewKind";
 import type { ChangedFile } from "./types";
 
 const SHOWN = 5;

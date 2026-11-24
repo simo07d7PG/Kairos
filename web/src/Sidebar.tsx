@@ -1,37 +1,152 @@
-import { useMemo, useRef, useState } from "react";
-import { DATE_GROUPS, dateGroup, sidebarMark, titleOf, type DateGroup } from "./format";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { api } from "./api";
+import { DATE_GROUPS, dateGroup, displayTitle, sidebarMark, type DateGroup } from "./format";
 import { Icon } from "./icons";
-import type { Info, TaskSummary } from "./types";
+import { splitMatches } from "./textmatch";
+import type { Info, Project, SearchHit, TaskSummary } from "./types";
 
 interface Props {
   tasks: TaskSummary[];
+  projects: Project[];
+  /** The project whose conversations are listed; null shows all. */
+  project: string | null;
   selected: string | null;
   info: Info | null;
   offline: boolean;
-  onSelect: (id: string | null) => void;
+  onSelect: (id: string | null, find?: string) => void;
+  onProject: (id: string | null) => void;
+  onNewProject: () => void;
+  onEditProject: (project: Project) => void;
+  onRename: (id: string, title: string) => Promise<void>;
   onNew: () => void;
   onToggle: () => void;
   onSettings: () => void;
 }
 
-export function Sidebar({ tasks, selected, info, offline, onSelect, onNew, onToggle, onSettings }: Props) {
-  const [query, setQuery] = useState("");
-  const search = useRef<HTMLInputElement>(null);
+const SEARCH_DELAY_MS = 250;
 
-  const groups = useMemo(() => {
-    const needle = query.trim().toLowerCase();
-    const shown = needle ? tasks.filter((task) => task.prompt.toLowerCase().includes(needle)) : tasks;
+/** Highlights the matches of the query in a snippet or title. */
+export function Highlighted({ text, query }: { text: string; query: string }) {
+  return (
+    <>
+      {splitMatches(text, query).map((part, index) =>
+        part.hit ? (
+          <mark key={index} className="hit">
+            {part.text}
+          </mark>
+        ) : (
+          part.text
+        ),
+      )}
+    </>
+  );
+}
+
+type SearchState = { query: string; hits: SearchHit[] | null; failed: boolean };
+
+function useSearch(query: string): SearchState {
+  const [state, setState] = useState<SearchState>({ query: "", hits: null, failed: false });
+  useEffect(() => {
+    const wanted = query.trim();
+    if (!wanted) {
+      setState({ query: "", hits: null, failed: false });
+      return;
+    }
+    let cancelled = false;
+    const timer = setTimeout(() => {
+      api
+        .search(wanted)
+        .then((hits) => {
+          if (!cancelled) setState({ query: wanted, hits, failed: false });
+        })
+        .catch(() => {
+          if (!cancelled) setState({ query: wanted, hits: null, failed: true });
+        });
+    }, SEARCH_DELAY_MS);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [query]);
+  return state;
+}
+
+export function Sidebar({
+  tasks,
+  projects,
+  project,
+  selected,
+  info,
+  offline,
+  onSelect,
+  onProject,
+  onNewProject,
+  onEditProject,
+  onRename,
+  onNew,
+  onToggle,
+  onSettings,
+}: Props) {
+  const [query, setQuery] = useState("");
+  const [renaming, setRenaming] = useState<string | null>(null);
+  const search = useRef<HTMLInputElement>(null);
+  const found = useSearch(query);
+
+  const inProject = useMemo(
+    () => (project ? tasks.filter((task) => task.project_id === project) : tasks),
+    [tasks, project],
+  );
+  const byId = useMemo(() => new Map(tasks.map((task) => [task.id, task])), [tasks]);
+
+  const sections = useMemo(() => {
     const now = new Date();
+    const starred = inProject.filter((task) => task.starred);
     const byGroup = new Map<DateGroup, TaskSummary[]>();
-    for (const task of shown) {
+    for (const task of inProject) {
+      if (task.starred) continue;
       const group = dateGroup(task.created_at, now);
       byGroup.set(group, [...(byGroup.get(group) ?? []), task]);
     }
-    return DATE_GROUPS.filter((group) => byGroup.has(group)).map((group) => ({
-      group,
+    const dated = DATE_GROUPS.filter((group) => byGroup.has(group)).map((group) => ({
+      group: group as string,
       tasks: byGroup.get(group) ?? [],
     }));
-  }, [tasks, query]);
+    return starred.length > 0 ? [{ group: "즐겨찾기", tasks: starred }, ...dated] : dated;
+  }, [inProject]);
+
+  const searching = query.trim() !== "";
+  const hits = (found.hits ?? []).filter((hit) => !project || byId.get(hit.task_id)?.project_id === project);
+  const currentProject = projects.find((item) => item.id === project) ?? null;
+
+  function row(task: TaskSummary) {
+    const mark = sidebarMark(task.status);
+    const title = displayTitle(task);
+    if (renaming === task.id) {
+      return (
+        <RenameInput
+          initial={title}
+          onDone={async (value) => {
+            setRenaming(null);
+            if (value !== null && value !== title) await onRename(task.id, value);
+          }}
+        />
+      );
+    }
+    return (
+      <button
+        type="button"
+        className={`conv-row ${selected === task.id ? "current" : ""}`}
+        aria-current={selected === task.id ? "page" : undefined}
+        onClick={() => onSelect(task.id)}
+        onDoubleClick={() => setRenaming(task.id)}
+        title={`${title}\n(두 번 눌러 이름 바꾸기)`}
+      >
+        {task.starred && <Icon name="star" size={13} filled />}
+        <span className="conv-title">{title}</span>
+        {mark && <span className={`dot ${mark.tone} ${mark.pulse ? "pulse-dot" : ""}`} role="img" aria-label={mark.label} title={mark.label} />}
+      </button>
+    );
+  }
 
   return (
     <nav className="sidebar" aria-label="대화">
@@ -50,6 +165,14 @@ export function Sidebar({ tasks, selected, info, offline, onSelect, onNew, onTog
           <Icon name="sidebar" />
         </button>
       </div>
+
+      <ProjectSwitcher
+        projects={projects}
+        tasks={tasks}
+        project={project}
+        onProject={onProject}
+        onNewProject={onNewProject}
+      />
 
       <button type="button" className="new-chat" onClick={onNew}>
         <Icon name="plus" />
@@ -70,41 +193,54 @@ export function Sidebar({ tasks, selected, info, offline, onSelect, onNew, onTog
               setQuery("");
             }
           }}
-          placeholder="대화 검색"
+          placeholder="대화 검색 (제목·내용)"
           aria-label="대화 검색"
           spellCheck={false}
         />
       </div>
 
       <div className="conversations">
-        {tasks.length === 0 ? (
+        {searching ? (
+          found.failed ? (
+            <p className="empty">검색하지 못했습니다. 잠시 뒤 다시 시도하세요.</p>
+          ) : found.hits === null || found.query !== query.trim() ? (
+            <p className="empty">검색 중…</p>
+          ) : hits.length === 0 ? (
+            <p className="empty">검색 결과가 없습니다.</p>
+          ) : (
+            <ul className="hits" aria-label="검색 결과">
+              {hits.map((hit) => (
+                <li key={hit.task_id}>
+                  <button
+                    type="button"
+                    className={`hit-row ${selected === hit.task_id ? "current" : ""}`}
+                    onClick={() => onSelect(hit.task_id, found.query)}
+                  >
+                    <span className="hit-title">
+                      <Highlighted text={byId.get(hit.task_id) ? displayTitle(byId.get(hit.task_id) as TaskSummary) : hit.title} query={found.query} />
+                    </span>
+                    {hit.field !== "title" && (
+                      <span className="hit-snippet">
+                        <Highlighted text={hit.snippet} query={found.query} />
+                      </span>
+                    )}
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )
+        ) : tasks.length === 0 ? (
           <p className="empty">아직 대화가 없습니다. 맡긴 업무는 앱을 다시 열어도 여기에 남습니다.</p>
-        ) : groups.length === 0 ? (
-          <p className="empty">검색 결과가 없습니다.</p>
+        ) : sections.length === 0 ? (
+          <p className="empty">이 프로젝트에는 아직 대화가 없습니다.</p>
         ) : (
-          groups.map(({ group, tasks: rows }) => (
+          sections.map(({ group, tasks: rows }) => (
             <section key={group} aria-label={group}>
               <h2 className="group-title">{group}</h2>
               <ul>
-                {rows.map((task) => {
-                  const mark = sidebarMark(task.status);
-                  return (
-                    <li key={task.id}>
-                      <button
-                        type="button"
-                        className={`conv-row ${selected === task.id ? "current" : ""}`}
-                        aria-current={selected === task.id ? "page" : undefined}
-                        onClick={() => onSelect(task.id)}
-                        title={titleOf(task.prompt)}
-                      >
-                        <span className="conv-title">{titleOf(task.prompt)}</span>
-                        {mark && (
-                          <span className={`dot ${mark.tone} ${mark.pulse ? "pulse-dot" : ""}`} role="img" aria-label={mark.label} title={mark.label} />
-                        )}
-                      </button>
-                    </li>
-                  );
-                })}
+                {rows.map((task) => (
+                  <li key={task.id}>{row(task)}</li>
+                ))}
               </ul>
             </section>
           ))
@@ -112,6 +248,12 @@ export function Sidebar({ tasks, selected, info, offline, onSelect, onNew, onTog
       </div>
 
       <div className="side-foot">
+        {currentProject && (
+          <button type="button" className="settings-button" onClick={() => onEditProject(currentProject)}>
+            <Icon name="pencil" />
+            <span className="grow-text">프로젝트 설정</span>
+          </button>
+        )}
         <button type="button" className="settings-button" onClick={onSettings} disabled={!info}>
           <Icon name="gear" />
           <span>설정</span>
@@ -133,5 +275,123 @@ export function Sidebar({ tasks, selected, info, offline, onSelect, onNew, onTog
         </p>
       </div>
     </nav>
+  );
+}
+
+function RenameInput({ initial, onDone }: { initial: string; onDone: (value: string | null) => void }) {
+  const [value, setValue] = useState(initial);
+  const input = useRef<HTMLInputElement>(null);
+  const finished = useRef(false);
+  useEffect(() => {
+    input.current?.focus();
+    input.current?.select();
+  }, []);
+  function finish(save: boolean) {
+    if (finished.current) return;
+    finished.current = true;
+    onDone(save ? value : null);
+  }
+  return (
+    <input
+      ref={input}
+      className="rename-input"
+      value={value}
+      maxLength={100}
+      aria-label="대화 이름"
+      onChange={(event) => setValue(event.target.value)}
+      onKeyDown={(event) => {
+        if (event.key === "Enter") finish(true);
+        else if (event.key === "Escape") {
+          event.stopPropagation();
+          finish(false);
+        }
+      }}
+      onBlur={() => finish(true)}
+    />
+  );
+}
+
+function ProjectSwitcher({
+  projects,
+  tasks,
+  project,
+  onProject,
+  onNewProject,
+}: {
+  projects: Project[];
+  tasks: TaskSummary[];
+  project: string | null;
+  onProject: (id: string | null) => void;
+  onNewProject: () => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const root = useRef<HTMLDivElement>(null);
+  const current = projects.find((item) => item.id === project) ?? null;
+
+  useEffect(() => {
+    if (!open) return;
+    function onKey(event: KeyboardEvent) {
+      if (event.key === "Escape") {
+        event.stopPropagation();
+        setOpen(false);
+      }
+    }
+    function onDown(event: MouseEvent) {
+      if (root.current && !root.current.contains(event.target as Node)) setOpen(false);
+    }
+    window.addEventListener("keydown", onKey, true);
+    window.addEventListener("mousedown", onDown);
+    return () => {
+      window.removeEventListener("keydown", onKey, true);
+      window.removeEventListener("mousedown", onDown);
+    };
+  }, [open]);
+
+  const count = (id: string) => tasks.filter((task) => task.project_id === id).length;
+  const pick = (id: string | null) => {
+    setOpen(false);
+    onProject(id);
+  };
+
+  return (
+    <div className="project-switcher" ref={root}>
+      <button
+        type="button"
+        className="project-button"
+        aria-haspopup="listbox"
+        aria-expanded={open}
+        onClick={() => setOpen((value) => !value)}
+        title={current?.instructions ? "이 프로젝트의 지침이 새 대화에 적용됩니다" : undefined}
+      >
+        <Icon name="folder" size={16} />
+        <span className="project-name">{current ? current.name : "전체"}</span>
+        <Icon name="chevron" size={14} />
+      </button>
+      {open && (
+        <div className="menu project-menu" role="listbox" aria-label="프로젝트">
+          <button type="button" role="option" aria-selected={project === null} onClick={() => pick(null)}>
+            <span className="grow-text">전체</span>
+            <span className="count">{tasks.length}</span>
+          </button>
+          {projects.map((item) => (
+            <button key={item.id} type="button" role="option" aria-selected={project === item.id} onClick={() => pick(item.id)}>
+              <Icon name="folder" size={15} />
+              <span className="grow-text">{item.name}</span>
+              <span className="count">{count(item.id)}</span>
+            </button>
+          ))}
+          <div className="menu-sep" />
+          <button
+            type="button"
+            onClick={() => {
+              setOpen(false);
+              onNewProject();
+            }}
+          >
+            <Icon name="plus" size={15} /> 새 프로젝트…
+          </button>
+        </div>
+      )}
+    </div>
   );
 }

@@ -13,6 +13,8 @@ mod changes;
 mod keys;
 mod native;
 mod preview;
+mod projects;
+mod search;
 mod start;
 mod tasks;
 #[cfg(test)]
@@ -49,11 +51,14 @@ use futures_util::{Stream, StreamExt, stream};
 use kairos_core::secrets::KeySource;
 pub use keys::{KeyStore, SystemKeyStore};
 pub use native::{FolderPicker, Opener, SystemFolderPicker, SystemOpener};
+pub use projects::{Project, ProjectBody};
+pub use search::{Field as SearchField, Hit as SearchHit};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 pub use start::{Listen, Server, start};
 pub use tasks::{
-    ClientFactory, NewTask, Status, TaskError, TaskEvent, TaskManager, TaskSnapshot, TaskSummary,
+    ClientFactory, NewTask, QueuedMessage, Status, TaskError, TaskEvent, TaskManager, TaskPatch,
+    TaskSnapshot, TaskSummary,
 };
 use tokio::net::TcpListener;
 use tokio_stream::wrappers::BroadcastStream;
@@ -72,8 +77,10 @@ pub struct AppState {
 
 impl AppState {
     pub fn new(tasks: TaskManager, token: String) -> Self {
+        let tasks = Arc::new(tasks);
+        tasks.bind();
         Self {
-            tasks: Arc::new(tasks),
+            tasks,
             token: token.into(),
             keys: Arc::new(SystemKeyStore),
             picker: Arc::new(SystemFolderPicker),
@@ -126,11 +133,17 @@ pub fn router(state: AppState) -> Router {
         .route("/skills", get(list_skills))
         .route("/key", put(save_key).delete(delete_key))
         .route("/tasks", get(list_tasks).post(create_task))
-        .route("/tasks/{id}", get(get_task).delete(delete_task))
+        .route("/tasks/{id}", get(get_task).patch(patch_task).delete(delete_task))
         .route("/tasks/{id}/events", get(task_events))
         .route("/tasks/{id}/stop", post(stop_task))
         .route("/tasks/{id}/resume", post(resume_task))
         .route("/tasks/{id}/messages", post(send_message))
+        .route("/tasks/{id}/messages/{message}", axum::routing::delete(cancel_message))
+        .route("/tasks/{id}/regenerate", post(regenerate_task))
+        .route("/tasks/{id}/edit", post(edit_task))
+        .route("/search", get(search_tasks))
+        .route("/projects", get(list_projects).post(create_project))
+        .route("/projects/{id}", axum::routing::patch(update_project).delete(delete_project))
         .route("/tasks/{id}/open", post(open_in_desktop))
         .route("/tasks/{id}/attachments/{name}", get(attachment))
         .route("/tasks/{id}/screens/{name}", get(screen))
@@ -392,6 +405,10 @@ struct CreateTask {
     /// Ids returned by `POST /api/uploads`.
     #[serde(default)]
     uploads: Vec<String>,
+    /// The project the conversation belongs to; its folder is used when `workdir` is empty.
+    #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
+    project_id: Option<String>,
 }
 
 async fn create_task(State(state): State<AppState>, Json(body): Json<CreateTask>) -> Response {
@@ -400,6 +417,7 @@ async fn create_task(State(state): State<AppState>, Json(body): Json<CreateTask>
         workdir: body.workdir.map(|dir| dir.trim().into()),
         ask_every_command: body.ask_every_command,
         uploads: body.uploads,
+        project_id: body.project_id,
     };
     match state.tasks().start(request) {
         Ok(summary) => (StatusCode::CREATED, Json(summary)).into_response(),
@@ -469,6 +487,96 @@ async fn send_message(
 ) -> Response {
     match state.tasks().send_message(&id, &body.text, &body.uploads) {
         Ok(summary) => Json(summary).into_response(),
+        Err(error) => task_error(error),
+    }
+}
+
+async fn cancel_message(
+    State(state): State<AppState>,
+    UrlPath((id, message)): UrlPath<(String, u64)>,
+) -> Response {
+    match state.tasks().cancel_queued(&id, message) {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(error) => task_error(error),
+    }
+}
+
+async fn regenerate_task(State(state): State<AppState>, UrlPath(id): UrlPath<String>) -> Response {
+    match state.tasks().regenerate(&id) {
+        Ok(summary) => Json(summary).into_response(),
+        Err(error) => task_error(error),
+    }
+}
+
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(Deserialize)]
+struct EditBody {
+    /// The new text of the user's last message.
+    text: String,
+}
+
+async fn edit_task(
+    State(state): State<AppState>,
+    UrlPath(id): UrlPath<String>,
+    Json(body): Json<EditBody>,
+) -> Response {
+    match state.tasks().edit_last(&id, &body.text) {
+        Ok(summary) => Json(summary).into_response(),
+        Err(error) => task_error(error),
+    }
+}
+
+async fn patch_task(
+    State(state): State<AppState>,
+    UrlPath(id): UrlPath<String>,
+    Json(body): Json<TaskPatch>,
+) -> Response {
+    match state.tasks().update(&id, body) {
+        Ok(summary) => Json(summary).into_response(),
+        Err(error) => task_error(error),
+    }
+}
+
+#[derive(Deserialize)]
+struct SearchQuery {
+    #[serde(default)]
+    q: String,
+}
+
+async fn search_tasks(State(state): State<AppState>, Query(query): Query<SearchQuery>) -> Response {
+    // Scanning many conversations must not hold up the server's other requests.
+    let found = tokio::task::spawn_blocking(move || state.tasks().search(&query.q)).await;
+    match found {
+        Ok(hits) => Json(hits).into_response(),
+        Err(_) => error(StatusCode::INTERNAL_SERVER_ERROR, "검색하지 못했습니다."),
+    }
+}
+
+async fn list_projects(State(state): State<AppState>) -> Json<Vec<Project>> {
+    Json(state.tasks().projects())
+}
+
+async fn create_project(State(state): State<AppState>, Json(body): Json<ProjectBody>) -> Response {
+    match state.tasks().create_project(body) {
+        Ok(project) => (StatusCode::CREATED, Json(project)).into_response(),
+        Err(error) => task_error(error),
+    }
+}
+
+async fn update_project(
+    State(state): State<AppState>,
+    UrlPath(id): UrlPath<String>,
+    Json(body): Json<ProjectBody>,
+) -> Response {
+    match state.tasks().update_project(&id, body) {
+        Ok(project) => Json(project).into_response(),
+        Err(error) => task_error(error),
+    }
+}
+
+async fn delete_project(State(state): State<AppState>, UrlPath(id): UrlPath<String>) -> Response {
+    match state.tasks().delete_project(&id) {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(error) => task_error(error),
     }
 }

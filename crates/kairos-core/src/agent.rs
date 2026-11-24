@@ -11,6 +11,7 @@
 mod images;
 mod plan;
 mod screens;
+pub mod title;
 mod tools;
 
 pub use plan::{PlanStatus, PlanStep};
@@ -102,6 +103,10 @@ pub struct Settings {
     pub max_images: usize,
     /// When memory writes need approval.
     pub memory_approval: MemoryApproval,
+    /// Cheap model for side requests such as titles.
+    pub small_model: String,
+    /// Whether new conversations get a generated title.
+    pub auto_title: bool,
 }
 
 impl Settings {
@@ -125,6 +130,8 @@ impl Settings {
             compact_at_tokens: config.llm.compact_at_tokens,
             max_images: config.tools.max_images,
             memory_approval: config.policy.memory,
+            small_model: config.llm.small_model.clone(),
+            auto_title: config.llm.auto_title,
         }
     }
 }
@@ -197,6 +204,21 @@ pub trait Host: Sync {
 
     /// Returns the user's answer, or `None` when nobody can answer.
     fn ask(&self, question: &str) -> impl Future<Output = Option<String>> + Send;
+
+    /// Messages the user sent while the task was running. The loop asks at
+    /// safe points (before a request to Claude) and adds what it gets to the
+    /// conversation, so a host hands each message over once. Hosts without a
+    /// way to send messages mid-task return none.
+    fn take_user_messages(&self) -> Vec<UserMessage> {
+        Vec::new()
+    }
+}
+
+/// A message the user sent to a running task.
+#[derive(Debug, Clone, PartialEq)]
+pub struct UserMessage {
+    /// The text first, then anything attached to it.
+    pub content: Vec<Block>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -253,11 +275,21 @@ pub struct Task<'a> {
     /// message of a fresh task. Ignored when resuming; use
     /// [`Resume::with_follow_up_content`] there.
     pub extra: Vec<Block>,
+    /// Instructions the user wrote for the project this task belongs to.
+    /// Part of the system prompt, so only read when the task starts.
+    pub project_instructions: Option<&'a str>,
 }
 
 impl<'a> Task<'a> {
     pub fn new(prompt: &'a str, workdir: &'a Path) -> Self {
-        Self { prompt, workdir, id: None, resume: None, extra: Vec::new() }
+        Self {
+            prompt,
+            workdir,
+            id: None,
+            resume: None,
+            extra: Vec::new(),
+            project_instructions: None,
+        }
     }
 }
 
@@ -343,6 +375,69 @@ impl Transcript {
     }
 }
 
+/// The user's last typed message, taken out of a conversation so it can be
+/// run again as it was or with new text.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Rewound {
+    /// The conversation before that message, ready to continue with its text.
+    pub resume: Resume,
+    /// The text of the message that was taken out (before any edit).
+    pub text: String,
+    /// It was the task's first prompt.
+    pub first: bool,
+}
+
+impl Transcript {
+    /// Truncates the conversation to just before the user's last message and
+    /// sets up continuing with `edited` (or the same text when `None`) and the
+    /// attachments the message carried. Tool results that shared the message
+    /// stay, so every earlier tool call keeps its answer. Cost and turns so far
+    /// are kept. `None` when the user has not written anything.
+    pub fn rewind_last_turn(self, edited: Option<&str>) -> Option<Rewound> {
+        let (index, text_at) = self.messages.iter().enumerate().rev().find_map(|(index, m)| {
+            if m.role != kairos_llm::Role::User {
+                return None;
+            }
+            let at = m.content.iter().position(|b| b.as_text().is_some_and(is_user_text))?;
+            Some((index, at))
+        })?;
+        let mut messages = self.messages;
+        let last = messages.split_off(index).into_iter().next()?;
+        let text = last.content[text_at].as_text().unwrap_or_default().to_owned();
+        let mut results = Vec::new();
+        let mut rest = Vec::new();
+        for (at, block) in last.content.into_iter().enumerate() {
+            if block.kind() == "tool_result" {
+                results.push(block);
+            } else if at > text_at && !block.as_text().is_some_and(is_synthetic_text) {
+                rest.push(block);
+            }
+        }
+        if !results.is_empty() {
+            messages.push(Message::user(results));
+        }
+        let resume = Resume {
+            messages,
+            system: self.system,
+            turns: self.turns,
+            cost_usd: self.cost_usd,
+            started_at: Some(self.started_at),
+            follow_up: Some(edited.unwrap_or(&text).to_owned()),
+            follow_up_content: rest,
+        };
+        Some(Rewound { resume, text, first: index == 0 })
+    }
+}
+
+fn is_synthetic_text(text: &str) -> bool {
+    text == RESUMED_NOTE || text.starts_with(CUT_OFF_NOTE)
+}
+
+/// Text the user wrote, as opposed to the notes the loop adds itself.
+fn is_user_text(text: &str) -> bool {
+    !is_synthetic_text(text)
+}
+
 /// Older transcripts stored the outcome as debug text; treat those (and
 /// anything unreadable) as unknown rather than failing to load.
 fn lenient_outcome<'de, D: serde::Deserializer<'de>>(
@@ -364,6 +459,9 @@ struct TranscriptRef<'a> {
     system: &'a str,
     messages: &'a [Message],
 }
+
+/// Starts the note added when a reply hit the output limit.
+const CUT_OFF_NOTE: &str = "Your previous response was cut off at the output limit.";
 
 const RESUMED_NOTE: &str = "This task was interrupted (for example by a restart) and has now been resumed. \
 Things may have changed in the meantime, so check the current state before you continue.";
@@ -491,6 +589,7 @@ pub async fn run<H: Host>(
             mcp_servers: &mcp_servers,
             memory: offered.memory,
             skills: saved_skills.as_deref(),
+            project_instructions: task.project_instructions,
         })
     });
     let tool_definitions = tools::definitions(settings, toolbox, offered);
@@ -664,9 +763,10 @@ pub async fn run<H: Host>(
                     }
                 }
                 messages.push(Message::user(results));
+                deliver_queued(host, &mut messages);
             }
             "max_tokens" => {
-                let note = "Your previous response was cut off at the output limit.";
+                let note = CUT_OFF_NOTE;
                 if tool_uses.is_empty() {
                     messages.push(Message::user_text(format!(
                         "{note} Continue from where you stopped."
@@ -681,17 +781,22 @@ pub async fn run<H: Host>(
                         .collect();
                     messages.push(Message::user(results));
                 }
+                deliver_queued(host, &mut messages);
             }
             // The server paused a long turn; sending the history again resumes it.
             "pause_turn"
                 if messages.last().is_some_and(|m| m.role == kairos_llm::Role::Assistant) => {}
             _ => {
-                return finish(
-                    &messages,
-                    turn,
-                    cost_usd,
-                    Outcome::Completed { answer: response.answer_text() },
-                );
+                // A message that arrived while the model was answering gets its
+                // answer in this run; on the last turn it becomes a follow-up.
+                if turn == last_turn || !deliver_queued(host, &mut messages) {
+                    return finish(
+                        &messages,
+                        turn,
+                        cost_usd,
+                        Outcome::Completed { answer: response.answer_text() },
+                    );
+                }
             }
         }
         relax_binding |= limit_images(&mut messages, settings);
@@ -700,6 +805,22 @@ pub async fn run<H: Host>(
 
     let turns = last_turn;
     finish(&messages, turns, cost_usd, Outcome::TurnLimit { turns })
+}
+
+/// Adds the messages the user queued to the conversation: to the user
+/// message that carries the tool results, or as a new one. Returns whether
+/// there were any.
+fn deliver_queued<H: Host>(host: &H, messages: &mut Vec<Message>) -> bool {
+    let mut content: Vec<Block> =
+        host.take_user_messages().into_iter().flat_map(|message| message.content).collect();
+    if content.is_empty() {
+        return false;
+    }
+    match messages.last_mut() {
+        Some(last) if last.role == kairos_llm::Role::User => last.content.append(&mut content),
+        _ => messages.push(Message::user(content)),
+    }
+    true
 }
 
 /// Applies the image limit. Returns whether earlier turns changed.

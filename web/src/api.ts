@@ -3,13 +3,18 @@
 
 import type {
   CreateTaskBody,
+  EditBody,
   FolderDialogResult,
   Info,
   MessageBody,
   OpenBody,
+  Project,
+  ProjectBody,
   SaveKeyBody,
+  SearchHit,
   Skill,
   TaskEvent,
+  TaskPatch,
   TaskSnapshot,
   TaskSummary,
   Upload,
@@ -86,12 +91,13 @@ export const api = {
   skills: () => request<Skill[]>("GET", "/api/skills"),
   tasks: () => request<TaskSummary[]>("GET", "/api/tasks"),
   task: (id: string) => request<TaskSnapshot>("GET", `/api/tasks/${encodeURIComponent(id)}`),
-  start: (prompt: string, workdir: string, askEveryCommand: boolean, uploads: string[]) =>
+  start: (prompt: string, workdir: string, askEveryCommand: boolean, uploads: string[], projectId: string | null) =>
     request<TaskSummary>("POST", "/api/tasks", {
       prompt,
       workdir: workdir.trim() || null,
       ask_every_command: askEveryCommand,
       uploads,
+      project_id: projectId,
     } satisfies CreateTaskBody),
   stop: (id: string) => request<void>("POST", `/api/tasks/${encodeURIComponent(id)}/stop`),
   remove: (id: string) => request<void>("DELETE", `/api/tasks/${encodeURIComponent(id)}`),
@@ -101,6 +107,20 @@ export const api = {
       text,
       uploads,
     } satisfies MessageBody),
+  /** A message to a running task is queued; to an ended one it starts a new run. */
+  cancelQueued: (id: string, message: number) =>
+    request<void>("DELETE", `/api/tasks/${encodeURIComponent(id)}/messages/${message}`),
+  regenerate: (id: string) => request<TaskSummary>("POST", `/api/tasks/${encodeURIComponent(id)}/regenerate`),
+  editLast: (id: string, text: string) =>
+    request<TaskSummary>("POST", `/api/tasks/${encodeURIComponent(id)}/edit`, { text } satisfies EditBody),
+  update: (id: string, patch: TaskPatch) =>
+    request<TaskSummary>("PATCH", `/api/tasks/${encodeURIComponent(id)}`, patch),
+  search: (query: string) => request<SearchHit[]>("GET", `/api/search?q=${encodeURIComponent(query)}`),
+  projects: () => request<Project[]>("GET", "/api/projects"),
+  createProject: (body: ProjectBody) => request<Project>("POST", "/api/projects", body),
+  updateProject: (id: string, body: ProjectBody) =>
+    request<Project>("PATCH", `/api/projects/${encodeURIComponent(id)}`, body),
+  deleteProject: (id: string) => request<void>("DELETE", `/api/projects/${encodeURIComponent(id)}`),
   /** Opens a result in its default app, or shows it in the file manager. No path: the working folder. */
   open: (id: string, path: string | null, reveal: boolean) =>
     request<void>("POST", `/api/tasks/${encodeURIComponent(id)}/open`, { path, reveal } satisfies OpenBody),

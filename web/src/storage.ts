@@ -3,6 +3,7 @@
 
 export const KEYS = {
   selected: "kairos.selected",
+  project: "kairos.project",
   sidebarCollapsed: "kairos.sidebarCollapsed",
   workdir: "kairos.workdir",
   askEveryCommand: "kairos.askEveryCommand",
