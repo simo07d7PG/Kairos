@@ -17,6 +17,8 @@ mod keys;
 mod manage;
 mod native;
 mod preview;
+mod proactive;
+mod proactive_api;
 mod projects;
 mod rules_api;
 mod search;
@@ -58,6 +60,7 @@ use futures_util::{Stream, StreamExt, stream};
 use kairos_core::secrets::KeySource;
 pub use keys::{KeyStore, SystemKeyStore};
 pub use native::{FolderPicker, Opener, SystemFolderPicker, SystemOpener};
+pub use proactive::spawn_loops;
 pub use projects::{Project, ProjectBody};
 pub use rules_api::Remember;
 pub use search::{Field as SearchField, Hit as SearchHit};
@@ -66,7 +69,7 @@ use serde_json::json;
 pub use start::{Listen, Server, start, start_with};
 pub use tasks::{
     ClientFactory, ConfigState, NewTask, QueuedMessage, Status, TaskError, TaskEvent, TaskManager,
-    TaskOptions, TaskPatch, TaskSnapshot, TaskSummary,
+    TaskOptions, TaskOrigin, TaskPatch, TaskSnapshot, TaskSummary,
 };
 use tokio::net::TcpListener;
 use tokio_stream::wrappers::BroadcastStream;
@@ -137,6 +140,10 @@ impl AppState {
     pub fn tasks(&self) -> &TaskManager {
         &self.tasks
     }
+
+    pub(crate) fn tasks_arc(&self) -> Arc<TaskManager> {
+        self.tasks.clone()
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -181,6 +188,37 @@ pub fn router(state: AppState) -> Router {
         .route("/app/quick/close", post(quick_close))
         .route("/app/quick/hold", post(quick_hold))
         .route("/app/test-notification", post(test_notification))
+        .route(
+            "/schedules",
+            get(proactive_api::list_schedules).post(proactive_api::create_schedule),
+        )
+        .route(
+            "/schedules/{id}",
+            axum::routing::patch(proactive_api::update_schedule)
+                .delete(proactive_api::delete_schedule),
+        )
+        .route("/schedules/{id}/run", post(proactive_api::run_schedule))
+        .route("/backlog", get(proactive_api::list_backlog).post(proactive_api::create_backlog))
+        .route(
+            "/backlog/{id}",
+            axum::routing::patch(proactive_api::update_backlog)
+                .delete(proactive_api::delete_backlog),
+        )
+        .route("/backlog/{id}/start", post(proactive_api::start_backlog))
+        .route("/backlog/{id}/move", post(proactive_api::move_backlog))
+        .route("/backlog/{id}/answer", post(proactive_api::answer_backlog))
+        .route("/watchers", get(proactive_api::list_watchers).post(proactive_api::create_watcher))
+        .route(
+            "/watchers/{id}",
+            axum::routing::patch(proactive_api::update_watcher)
+                .delete(proactive_api::delete_watcher),
+        )
+        .route("/watchers/{id}/run", post(proactive_api::run_watcher))
+        .route("/watchers/{id}/runs", get(proactive_api::watcher_runs))
+        .route("/proactive", get(proactive_api::get_status))
+        .route("/proactive/tick", post(proactive_api::tick_now))
+        .route("/proactive/briefing", post(proactive_api::briefing_offer))
+        .route("/proactive/history/{kind}", get(proactive_api::history))
         .route("/presence", put(put_presence))
         .route("/notable", get(notable_events))
         .route("/key", put(save_key).delete(delete_key))
@@ -276,11 +314,11 @@ async fn require_token(State(state): State<AppState>, request: Request, next: Ne
     }
 }
 
-fn error(status: StatusCode, message: &str) -> Response {
+pub(crate) fn error(status: StatusCode, message: &str) -> Response {
     (status, Json(json!({ "error": message }))).into_response()
 }
 
-fn task_error(failure: TaskError) -> Response {
+pub(crate) fn task_error(failure: TaskError) -> Response {
     match failure {
         TaskError::NotFound => error(StatusCode::NOT_FOUND, "해당 업무가 없습니다."),
         TaskError::BadRequest(message) => error(StatusCode::BAD_REQUEST, &message),
@@ -328,6 +366,11 @@ struct Info {
     mcp: Vec<McpInfo>,
     /// What the desktop app around the server can do (all off in a browser).
     app: AppInfo,
+    /// Suggestions, questions and notes waiting for the user (the 할 일 badge).
+    backlog_suggested: usize,
+    /// `off`, `suggest` or `act`.
+    #[cfg_attr(test, ts(type = "\"off\" | \"suggest\" | \"act\""))]
+    proactive_mode: &'static str,
 }
 
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -382,6 +425,8 @@ async fn info(State(state): State<AppState>) -> Json<Info> {
             })
             .unwrap_or_default(),
         app: state.app.as_ref().map_or_else(AppInfo::browser, |app| app.info()),
+        backlog_suggested: tasks.backlog().suggested_count(),
+        proactive_mode: tasks.proactive_config().mode.as_str(),
     })
 }
 
@@ -493,6 +538,7 @@ async fn create_task(State(state): State<AppState>, Json(body): Json<CreateTask>
         uploads: body.uploads,
         project_id: body.project_id,
         options: body.options.unwrap_or_default(),
+        ..NewTask::user("")
     };
     match state.tasks().start(request) {
         Ok(summary) => (StatusCode::CREATED, Json(summary)).into_response(),

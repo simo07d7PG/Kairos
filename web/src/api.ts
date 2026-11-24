@@ -2,6 +2,17 @@
 // `kairos serve` prints in its link (`#token=...`).
 
 import type {
+  AnswerItemBody,
+  BacklogBody,
+  BacklogItem,
+  BriefingBody,
+  MoveBody,
+  ProactiveStatus,
+  ScheduleBody,
+  ScheduleView,
+  TickView,
+  WatcherBody,
+  WatcherView,
   ConfigChanges,
   ConfigView,
   CreateTaskBody,
@@ -210,6 +221,33 @@ export const api = {
   testNotification: () => request<void>("POST", "/api/app/test-notification"),
   /** What the page shows, so the server does not announce what the user is looking at. */
   presence: (body: PresenceBody) => request<void>("PUT", "/api/presence", body),
+  schedules: () => request<ScheduleView[]>("GET", "/api/schedules"),
+  createSchedule: (body: ScheduleBody) => request<ScheduleView>("POST", "/api/schedules", body),
+  updateSchedule: (id: string, body: ScheduleBody) =>
+    request<ScheduleView>("PATCH", `/api/schedules/${encodeURIComponent(id)}`, body),
+  deleteSchedule: (id: string) => request<void>("DELETE", `/api/schedules/${encodeURIComponent(id)}`),
+  runSchedule: (id: string) => request<TaskSummary>("POST", `/api/schedules/${encodeURIComponent(id)}/run`),
+  backlog: () => request<BacklogItem[]>("GET", "/api/backlog"),
+  createBacklog: (body: BacklogBody) => request<BacklogItem>("POST", "/api/backlog", body),
+  updateBacklog: (id: string, body: BacklogBody) =>
+    request<BacklogItem>("PATCH", `/api/backlog/${encodeURIComponent(id)}`, body),
+  deleteBacklog: (id: string) => request<void>("DELETE", `/api/backlog/${encodeURIComponent(id)}`),
+  startBacklog: (id: string) => request<TaskSummary>("POST", `/api/backlog/${encodeURIComponent(id)}/start`),
+  moveBacklog: (id: string, before: string | null) =>
+    request<void>("POST", `/api/backlog/${encodeURIComponent(id)}/move`, { before } satisfies MoveBody),
+  answerBacklog: (id: string, answer: string) =>
+    request<BacklogItem>("POST", `/api/backlog/${encodeURIComponent(id)}/answer`, { answer } satisfies AnswerItemBody),
+  watchers: () => request<WatcherView[]>("GET", "/api/watchers"),
+  createWatcher: (body: WatcherBody) => request<WatcherView>("POST", "/api/watchers", body),
+  updateWatcher: (id: string, body: WatcherBody) =>
+    request<WatcherView>("PATCH", `/api/watchers/${encodeURIComponent(id)}`, body),
+  deleteWatcher: (id: string) => request<void>("DELETE", `/api/watchers/${encodeURIComponent(id)}`),
+  runWatcher: (id: string) => request<TaskSummary>("POST", `/api/watchers/${encodeURIComponent(id)}/run`),
+  watcherRuns: (id: string) => request<TaskSummary[]>("GET", `/api/watchers/${encodeURIComponent(id)}/runs`),
+  proactive: () => request<ProactiveStatus>("GET", "/api/proactive"),
+  tickNow: () => request<TickView>("POST", "/api/proactive/tick"),
+  briefingOffer: (accept: boolean) =>
+    request<ScheduleView | undefined>("POST", "/api/proactive/briefing", { accept } satisfies BriefingBody),
   answer: (id: string, requestId: number, answer: string) =>
     request<void>("POST", `/api/tasks/${encodeURIComponent(id)}/answers/${requestId}`, { answer }),
 };

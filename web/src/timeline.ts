@@ -128,6 +128,9 @@ export function apply(timeline: Timeline, event: TaskEvent): Timeline {
     case "notice":
       items.push({ kind: "note", title: event.title, body: event.body });
       break;
+    case "backlog_added":
+      items.push({ kind: "notice", text: `할 일에 제안을 추가했습니다: ${event.title}` });
+      break;
     case "resumed":
       items.push({ kind: "notice", text: "이어서 진행합니다." });
       break;

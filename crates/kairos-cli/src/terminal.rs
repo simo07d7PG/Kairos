@@ -148,6 +148,10 @@ impl Host for TerminalHost {
                     print!("  {DIM}{}{DIM:#}\n", first_line(body, 200));
                 }
             }
+            AgentEvent::BacklogAdded { title, .. } => {
+                self.switch_to(Last::Tool);
+                print!("  {DIM}added to the backlog: {}{DIM:#}\n", first_line(title, 120));
+            }
             AgentEvent::BlockStarted { .. }
             | AgentEvent::Plan { .. }
             | AgentEvent::TurnStarted { .. }

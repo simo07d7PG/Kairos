@@ -48,6 +48,7 @@ const SHELL: &[&str] = &["auto", "ask"];
 const DESKTOP: &[&str] = &["ask_once", "ask", "auto"];
 const MEMORY: &[&str] = &["guarded", "ask", "auto"];
 const MCP: &[&str] = &["read_only", "ask", "auto"];
+const PROACTIVE: &[&str] = &["off", "suggest", "act"];
 const CATEGORIES: &[&str] = &["delete", "send", "payment", "publish", "system_settings"];
 
 const fn field(key: &'static str, group: &'static str, kind: Kind, restart: bool) -> Field {
@@ -93,6 +94,14 @@ const FIELDS: &[Field] = &[
     field("notifications.notices", "notifications", Kind::Bool, false),
     field("notifications.quiet_hours", "notifications", Kind::Hours, false),
     field("notifications.quiet_allow_asks", "notifications", Kind::Bool, false),
+    field("notifications.proactive", "notifications", Kind::Bool, false),
+    field("proactive.mode", "proactive", Kind::Choice(PROACTIVE), false),
+    field("proactive.interval_minutes", "proactive", Kind::Int { min: 15, max: 1440 }, false),
+    field("proactive.daily_usd", "proactive", Kind::Float, false),
+    field("proactive.max_per_day", "proactive", Kind::Int { min: 1, max: 20 }, false),
+    field("proactive.act_task_usd", "proactive", Kind::Float, false),
+    field("proactive.act_max_per_day", "proactive", Kind::Int { min: 1, max: 20 }, false),
+    field("proactive.check_task_usd", "proactive", Kind::Float, false),
 ];
 
 /// A setting as the UI shows it.
@@ -101,7 +110,7 @@ const FIELDS: &[Field] = &[
 pub struct ConfigField {
     /// `section.name`, as in the config file.
     pub key: String,
-    /// `model`, `budget`, `tools`, `policy`, `advanced`, `app` or `notifications`.
+    /// `model`, `budget`, `tools`, `policy`, `advanced`, `app`, `notifications` or `proactive`.
     pub group: String,
     /// `text`, `model`, `choice`, `int`, `float`, `bool`, `multi`, `list`, `path`, `shortcut` or `hours`.
     pub kind: String,

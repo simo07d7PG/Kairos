@@ -3,6 +3,7 @@ import { AuthError, api, clearToken, initToken } from "./api";
 import { useBlockStrayDrops } from "./Attachments";
 import { Home } from "./Home";
 import { Icon } from "./icons";
+import { BacklogPanel, SchedulesPanel, type ScheduleDraft } from "./Proactive";
 import { KeyGate } from "./KeyForm";
 import { ProjectDialog } from "./ProjectDialog";
 import { Settings } from "./Settings";
@@ -41,6 +42,8 @@ export function App() {
   const [offline, setOffline] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [focusSignal, setFocusSignal] = useState(0);
+  const [view, setView] = useState<"chat" | "backlog" | "schedules">("chat");
+  const [scheduleDraft, setScheduleDraft] = useState<ScheduleDraft | null>(null);
   const narrow = useNarrow();
   useBlockStrayDrops();
 
@@ -86,6 +89,7 @@ export function App() {
   const select = useCallback((id: string | null, query?: string) => {
     setSelected(id);
     writeStored(KEYS.selected, id);
+    setView("chat");
     setDrawerOpen(false);
     setFind(query ? { query, nonce: Date.now() } : null);
   }, []);
@@ -94,6 +98,11 @@ export function App() {
   // browser tab, notifications from the server's stream (the app shows its own toasts).
   usePresence(!!token && !!info, selected);
   useWebNotifications(!!token && info?.app.host === "browser", (id) => {
+    // Notes from the heartbeat point at the 할 일 list rather than a conversation.
+    if (id.startsWith("~")) {
+      setView(id === "~schedules" ? "schedules" : "backlog");
+      return;
+    }
     void refresh().then(() => select(id));
   });
 
@@ -130,6 +139,12 @@ export function App() {
     setEditing(false);
     if (command.kind === "new") {
       newConversation();
+      return;
+    }
+    if (command.id === "~backlog" || command.id === "~schedules") {
+      // Toasts of the heartbeat point at the list instead of a conversation.
+      setView(command.id === "~backlog" ? "backlog" : "schedules");
+      setDrawerOpen(false);
       return;
     }
     // A conversation just started elsewhere (the quick-entry window) may not be in the list yet.
@@ -212,6 +227,11 @@ export function App() {
             setDrawerOpen(false);
             setSettingsOpen(true);
           }}
+          view={view}
+          onView={(next) => {
+            setView(next);
+            setDrawerOpen(false);
+          }}
         />
       </aside>
       {narrow && drawerOpen && <div className="backdrop" onClick={() => setDrawerOpen(false)} aria-hidden="true" />}
@@ -228,7 +248,22 @@ export function App() {
             <Icon name="sidebar" />
           </button>
         )}
-        {selected && !info ? (
+        {view === "backlog" ? (
+          <BacklogPanel
+            onOpenTask={(id) => void refresh().then(() => select(id))}
+            onAuthError={onAuthError}
+            onChanged={() => void refresh()}
+          />
+        ) : view === "schedules" ? (
+          <SchedulesPanel
+            info={info}
+            projects={projects}
+            draft={scheduleDraft}
+            onDraftUsed={() => setScheduleDraft(null)}
+            onOpenTask={(id) => void refresh().then(() => select(id))}
+            onAuthError={onAuthError}
+          />
+        ) : selected && !info ? (
           <p className="hint pad">불러오는 중…</p>
         ) : selected ? (
           <TaskView
@@ -241,6 +276,10 @@ export function App() {
             onAuthError={onAuthError}
             onSummary={onSummary}
             onDeleted={onDeleted}
+            onMakeSchedule={(draft) => {
+              setScheduleDraft(draft);
+              setView("schedules");
+            }}
           />
         ) : info && !info.api_key ? (
           <div className="home">

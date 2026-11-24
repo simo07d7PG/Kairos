@@ -26,6 +26,8 @@ pub enum Kind {
     Failed,
     /// Claude sent a note with the `notify` tool.
     Notice,
+    /// The heartbeat or a watcher has something for the user.
+    Proactive,
 }
 
 impl Kind {
@@ -41,6 +43,7 @@ impl Kind {
             Self::Finished => "finished",
             Self::Failed => "failed",
             Self::Notice => "notice",
+            Self::Proactive => "proactive",
         }
     }
 }
@@ -113,6 +116,7 @@ pub fn verdict(config: &NotificationsConfig, kind: Kind, now: NaiveTime) -> Verd
         Kind::Finished => config.finished,
         Kind::Failed => config.failed,
         Kind::Notice => config.notices,
+        Kind::Proactive => config.proactive,
     };
     if !kind_on {
         return Verdict::Off;

@@ -625,6 +625,8 @@ pub struct UsageDay {
     pub cost_usd: f64,
     /// Per model, for the part of the day's spend that recorded one.
     pub models: Vec<ModelCost>,
+    /// The part of `cost_usd` the heartbeat spent.
+    pub heartbeat_usd: f64,
 }
 
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -648,6 +650,10 @@ pub struct Usage {
     pub total_usd: f64,
     /// The most expensive conversations that began in that period.
     pub top_tasks: Vec<UsageTask>,
+    /// What the heartbeat spent today and in the period, and its own daily cap.
+    pub heartbeat_today_usd: f64,
+    pub heartbeat_total_usd: f64,
+    pub heartbeat_daily_cap_usd: f64,
 }
 
 #[derive(Deserialize)]
@@ -674,6 +680,7 @@ pub async fn usage(State(state): State<AppState>, Query(query): Query<UsageQuery
                 .into_iter()
                 .map(|(model, cost_usd)| ModelCost { model, cost_usd })
                 .collect(),
+            heartbeat_usd: day.heartbeat_usd,
         })
         .collect();
     let first = days_list.first().map(|day| day.date.clone()).unwrap_or_default();
@@ -699,7 +706,11 @@ pub async fn usage(State(state): State<AppState>, Query(query): Query<UsageQuery
     top.truncate(TOP_TASKS);
     let settings = tasks.settings();
     let total_usd = days_list.iter().map(|day| day.cost_usd).sum();
+    let heartbeat_total_usd = days_list.iter().map(|day| day.heartbeat_usd).sum();
     Json(Usage {
+        heartbeat_today_usd: ledger.heartbeat_today(),
+        heartbeat_total_usd,
+        heartbeat_daily_cap_usd: tasks.proactive_config().daily_usd,
         today_usd: ledger.today(),
         daily_limit_usd: settings.daily_usd,
         per_task_usd: settings.per_task_usd,

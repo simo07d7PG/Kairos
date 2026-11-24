@@ -18,6 +18,8 @@ pub struct Server {
     state: AppState,
     stop: oneshot::Sender<()>,
     done: JoinHandle<io::Result<()>>,
+    /// The scheduler and heartbeat loops.
+    loops: Vec<JoinHandle<()>>,
 }
 
 /// Where to listen: the configured address, or any free port on this PC.
@@ -120,7 +122,8 @@ pub async fn start_with(
         // A dropped sender also stops the server.
         let _ = stopped.await;
     }));
-    Ok(Server { addr, url, state, stop, done })
+    let loops = crate::spawn_loops(state.tasks_arc());
+    Ok(Server { addr, url, state, stop, done, loops })
 }
 
 /// `host:port` for a link, with an unspecified address shown as loopback.
@@ -154,6 +157,9 @@ impl Server {
     /// Stops the server and running tasks, then waits for them to stop.
     pub async fn shutdown(self) -> anyhow::Result<()> {
         let addr = self.addr;
+        for task in &self.loops {
+            task.abort();
+        }
         let _ = self.stop.send(());
         self.done
             .await
@@ -167,6 +173,9 @@ impl Server {
         tokio::select! {
             () = signal => self.shutdown().await,
             result = &mut self.done => {
+                for task in &self.loops {
+                    task.abort();
+                }
                 result.context("server task panicked")?.with_context(|| format!("server failed on {addr}"))
             }
         }

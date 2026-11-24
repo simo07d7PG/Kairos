@@ -75,13 +75,13 @@ function LogText {
 # Ends the app through the quit endpoint and checks that it leaves cleanly.
 function QuitAndCheck($process, [string]$label) {
     $answer = ApiSend 'POST' '/api/app/quit'
-    if ($answer.StatusCode -ne 202) { Fail "$label: /api/app/quit returned $($answer.StatusCode), expected 202" }
-    if (-not $process.WaitForExit(20000)) { Fail "$label: Kairos.exe did not exit within 20 s after the quit request (killed)" }
-    if ($process.ExitCode -ne 0) { Fail "$label: Kairos.exe exited with code $($process.ExitCode), expected 0" }
-    Note "$label: exited with code 0 after the quit request"
+    if ($answer.StatusCode -ne 202) { Fail "${label}: /api/app/quit returned $($answer.StatusCode), expected 202" }
+    if (-not $process.WaitForExit(20000)) { Fail "${label}: Kairos.exe did not exit within 20 s after the quit request (killed)" }
+    if ($process.ExitCode -ne 0) { Fail "${label}: Kairos.exe exited with code $($process.ExitCode), expected 0" }
+    Note "${label}: exited with code 0 after the quit request"
     $logText = LogText
-    if ($logText -notmatch 'kairos app stopped') { Fail "$label: the log has no 'kairos app stopped' line" }
-    if ($logText -match 'did not stop cleanly') { Fail "$label: the log reports 'server did not stop cleanly'" }
+    if ($logText -notmatch 'kairos app stopped') { Fail "${label}: the log has no 'kairos app stopped' line" }
+    if ($logText -match 'did not stop cleanly') { Fail "${label}: the log reports 'server did not stop cleanly'" }
 }
 
 # A visible top-level window of the process (title and handle), or $null.

@@ -15,6 +15,13 @@ struct DayRecord {
     /// their total can exceed the sum of what is listed.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     models: BTreeMap<String, f64>,
+    /// Part of `cost_usd` that the heartbeat spent.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    heartbeat_usd: f64,
+}
+
+fn is_zero(value: &f64) -> bool {
+    *value == 0.0
 }
 
 /// One day of the ledger.
@@ -24,6 +31,8 @@ pub struct Day {
     pub date: String,
     pub cost_usd: f64,
     pub models: BTreeMap<String, f64>,
+    /// What the heartbeat spent (included in `cost_usd`).
+    pub heartbeat_usd: f64,
 }
 
 #[derive(Debug, Clone)]
@@ -55,7 +64,12 @@ impl Ledger {
             .map(|date| {
                 let date = date.format("%Y-%m-%d").to_string();
                 let record = read(&self.dir.join(format!("{date}.json")));
-                Day { date, cost_usd: record.cost_usd, models: record.models }
+                Day {
+                    date,
+                    cost_usd: record.cost_usd,
+                    models: record.models,
+                    heartbeat_usd: record.heartbeat_usd,
+                }
             })
             .collect()
     }
@@ -67,6 +81,21 @@ impl Ledger {
 
     /// Like [`Ledger::add`], also recording which model the spend was for.
     pub fn add_for(&self, model: &str, cost_usd: f64) -> io::Result<()> {
+        self.add_inner(model, cost_usd, false)
+    }
+
+    /// Like [`Ledger::add_for`] for the heartbeat's own requests, which also
+    /// count toward the heartbeat's separate daily cap.
+    pub fn add_heartbeat(&self, model: &str, cost_usd: f64) -> io::Result<()> {
+        self.add_inner(model, cost_usd, true)
+    }
+
+    /// What the heartbeat spent today.
+    pub fn heartbeat_today(&self) -> f64 {
+        read(&self.file()).heartbeat_usd
+    }
+
+    fn add_inner(&self, model: &str, cost_usd: f64, heartbeat: bool) -> io::Result<()> {
         if cost_usd <= 0.0 {
             return Ok(());
         }
@@ -81,6 +110,9 @@ impl Ledger {
         let path = self.file();
         let mut record = read(&path);
         record.cost_usd += cost_usd;
+        if heartbeat {
+            record.heartbeat_usd += cost_usd;
+        }
         if !model.is_empty() {
             *record.models.entry(model.to_owned()).or_insert(0.0) += cost_usd;
         }

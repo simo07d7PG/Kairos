@@ -22,6 +22,8 @@ pub struct Toolbox {
     pub memory: Option<PathBuf>,
     /// Directory behind the skill tool, when skills are on.
     pub skills: Option<PathBuf>,
+    /// Offer the backlog, schedule and watcher tools.
+    pub proactive: bool,
 }
 
 impl std::fmt::Debug for Toolbox {
@@ -32,6 +34,7 @@ impl std::fmt::Debug for Toolbox {
             .field("web", &self.web)
             .field("memory", &self.memory)
             .field("skills", &self.skills)
+            .field("proactive", &self.proactive)
             .finish()
     }
 }
@@ -46,6 +49,7 @@ impl Default for Toolbox {
             web: false,
             memory: None,
             skills: None,
+            proactive: false,
         }
     }
 }
@@ -71,7 +75,15 @@ impl Toolbox {
         let dirs = config.data_dirs();
         let memory = config.tools.memory.then_some(dirs.memories);
         let skills = config.tools.skills.then_some(dirs.skills);
-        Self { desktop, desktop_lock: Arc::default(), mcp, web: config.tools.web, memory, skills }
+        Self {
+            desktop,
+            desktop_lock: Arc::default(),
+            mcp,
+            web: config.tools.web,
+            memory,
+            skills,
+            proactive: true,
+        }
     }
 }
 

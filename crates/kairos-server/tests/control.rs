@@ -22,6 +22,7 @@ use kairos_core::{
     },
     toolbox::Toolbox,
 };
+use kairos_desktop::{Desktop, Support};
 use kairos_llm::{
     Client, ClientOptions,
     testing::{MockReply, MockServer, message_stream},
@@ -106,8 +107,10 @@ fn settings() -> Settings {
 fn manager(root: &Path, factory: ClientFactory, config: Option<Config>) -> TaskManager {
     let dirs = DataDirs::new(root.join("data"));
     dirs.ensure().expect("dirs");
+    // Screen control is unsupported here whatever the host is.
     let manager =
-        TaskManager::new(settings(), Toolbox::default(), dirs, root.join("default"), factory, 5);
+        TaskManager::new(settings(), Toolbox::default(), dirs, root.join("default"), factory, 5)
+            .with_desktop_support(None);
     match config {
         Some(config) => manager.with_config(config, root.join("cfg").join("config.toml")),
         None => manager,
@@ -541,7 +544,7 @@ async fn invalid_conversation_options_are_refused() {
         json!({"model": "bad model!"}),
         json!({"model": "x".repeat(101)}),
         json!({"effort": "extreme"}),
-        // This test machine cannot control a screen.
+        // Screen control is not supported in this fixture.
         json!({"desktop": true}),
     ] {
         let (status, body) = api(
@@ -566,6 +569,42 @@ async fn invalid_conversation_options_are_refused() {
     assert_eq!(summary["options"]["model"], Value::Null);
     let (_, info) = api(&fixture.app, "GET", "/api/info", None).await;
     assert_eq!(info["desktop_supported"], false);
+}
+
+/// A desktop that claims to work, so the test does not depend on the host.
+struct SupportedDesktop;
+
+impl Desktop for SupportedDesktop {
+    fn platform(&self) -> &'static str {
+        "Test"
+    }
+
+    fn support(&self) -> Support {
+        Support::Ready
+    }
+}
+
+#[tokio::test]
+async fn screen_control_option_follows_what_the_pc_supports() {
+    let server = MockServer::start(vec![text_reply("ok")]).await;
+    let fixture = fixture(&server);
+    let workdir = fixture.workdir.display().to_string();
+    let body = json!({"prompt": "hi", "workdir": workdir, "options": {"desktop": true}});
+    // Unsupported: refused with the Korean message.
+    let (status, error) = api(&fixture.app, "POST", "/api/tasks", Some(body.clone())).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(error["error"].as_str().expect("message").contains("화면 조작"), "{error}");
+
+    // Supported: accepted, and the info says so.
+    let factory = fixture.factory.clone();
+    let tasks = manager(fixture.temp.path(), factory, None)
+        .with_desktop_support(Some(Arc::new(SupportedDesktop)));
+    let app = router(AppState::new(tasks, TOKEN.to_owned()));
+    let (status, summary) = api(&app, "POST", "/api/tasks", Some(body)).await;
+    assert_eq!(status, StatusCode::CREATED, "{summary}");
+    assert_eq!(summary["options"]["desktop"], true);
+    let (_, info) = api(&app, "GET", "/api/info", None).await;
+    assert_eq!(info["desktop_supported"], true);
 }
 
 #[tokio::test]

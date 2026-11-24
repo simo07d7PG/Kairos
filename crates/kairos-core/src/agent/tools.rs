@@ -17,11 +17,20 @@ use serde_json::{Value, json};
 use tokio::sync::OwnedMutexGuard;
 
 use super::{
-    AgentEvent, ApprovalRequest, Decision, Host, RuleScope, Settings, notice, plan, screens,
+    AgentEvent, ApprovalRequest, Decision, Host, RuleScope, RunMode, Settings, notice, plan,
+    screens,
 };
 use crate::{
     config::{DesktopApproval, McpApproval, MemoryApproval, ShellApproval},
     policy,
+    proactive::{
+        Origin,
+        backlog::{BacklogStore, NewItem, Source},
+        one_line,
+        schedule::Rule,
+        schedules::{ScheduleSpec, ScheduleStore},
+        watchers::{WatchKind, WatcherSpec, WatcherStore},
+    },
     rules::{self, Probe, RuleOffer, RuleSpec, RuleStore},
     toolbox::Toolbox,
 };
@@ -31,6 +40,11 @@ pub(super) const ASK_TOOL: &str = "ask_user";
 pub(super) const PLAN_TOOL: &str = "update_plan";
 pub(super) const NOTIFY_TOOL: &str = "notify";
 pub(super) const UI_TOOL: &str = "ui_elements";
+pub(super) const BACKLOG_TOOL: &str = "backlog_add";
+pub(super) const SCHEDULE_TOOL: &str = "schedule_create";
+pub(super) const WATCHER_TOOL: &str = "watcher_create";
+/// Follow-ups one run may add to the backlog.
+const MAX_BACKLOG_PER_RUN: usize = 3;
 pub(super) const COMPUTER_TOOLSET: &str = "computer";
 
 const MAX_SHELL_TIMEOUT_SECS: u64 = 3600;
@@ -75,21 +89,38 @@ pub(super) struct Offered {
     pub web: bool,
     pub memory: bool,
     pub skills: bool,
+    /// The backlog tool.
+    pub proactive: bool,
+    /// The schedule and watcher tools, which need the user's approval.
+    pub schedule_tools: bool,
 }
 
-pub(super) fn offered(settings: &Settings, toolbox: &Toolbox) -> Offered {
+pub(super) fn offered(settings: &Settings, toolbox: &Toolbox, mode: RunMode) -> Offered {
+    // Runs the user did not start never get the screen.
+    let screen_allowed = mode == RunMode::Normal;
     Offered {
-        desktop: toolbox.desktop.is_some() && COMPUTER_MODELS.contains(&settings.model.as_str()),
+        desktop: screen_allowed
+            && toolbox.desktop.is_some()
+            && COMPUTER_MODELS.contains(&settings.model.as_str()),
         web: toolbox.web,
         memory: toolbox.memory.is_some(),
         skills: toolbox.skills.is_some(),
+        proactive: toolbox.proactive,
+        schedule_tools: toolbox.proactive && mode == RunMode::Normal,
     }
 }
 
-pub(super) fn definitions(settings: &Settings, toolbox: &Toolbox, offered: Offered) -> Vec<Value> {
+pub(super) fn definitions(
+    settings: &Settings,
+    toolbox: &Toolbox,
+    offered: Offered,
+    mode: RunMode,
+) -> Vec<Value> {
     let shell_name = shell::shell_name();
-    let mut tools = vec![
-        json!({
+    let mut tools = Vec::new();
+    // A read-only run cannot tell a harmless command from a harmful one, so it gets no shell.
+    if mode != RunMode::ReadOnly {
+        tools.push(json!({
             "name": SHELL_TOOL,
             "description": format!(
                 "Run a command in {shell_name} and return its output (stdout, stderr and exit code). \
@@ -111,7 +142,9 @@ pub(super) fn definitions(settings: &Settings, toolbox: &Toolbox, offered: Offer
                 },
                 "required": ["command"],
             },
-        }),
+        }));
+    }
+    tools.extend([
         json!({"type": editor::TOOL_TYPE, "name": editor::TOOL_NAME}),
         json!({
             "name": ASK_TOOL,
@@ -172,7 +205,14 @@ pub(super) fn definitions(settings: &Settings, toolbox: &Toolbox, offered: Offer
                 "required": ["title"],
             },
         }),
-    ];
+    ]);
+    if offered.proactive {
+        tools.push(backlog_definition());
+    }
+    if offered.schedule_tools {
+        tools.push(schedule_definition());
+        tools.push(watcher_definition());
+    }
     if offered.desktop {
         tools.push(json!({
             "name": UI_TOOL,
@@ -205,9 +245,77 @@ pub(super) fn definitions(settings: &Settings, toolbox: &Toolbox, offered: Offer
         tools.push(json!({"type": fetch, "name": "web_fetch"}));
     }
     if let Some(hub) = &toolbox.mcp {
-        tools.extend(hub.tools().iter().map(mcp::McpTool::definition));
+        tools.extend(
+            hub.tools()
+                .iter()
+                // A read-only run is offered only the tools the server marks read-only.
+                .filter(|tool| mode != RunMode::ReadOnly || tool.read_only)
+                .map(mcp::McpTool::definition),
+        );
     }
     tools
+}
+
+fn backlog_definition() -> Value {
+    json!({
+        "name": BACKLOG_TOOL,
+        "description": format!(
+            "Add a follow-up to the user's backlog as a suggestion: a natural next step you noticed that the \
+             user did not ask for. It changes nothing by itself; the user decides whether to start it. Use it \
+             at the end of a task, at most {MAX_BACKLOG_PER_RUN} times per task, only for concrete and useful \
+             steps, never for what you already did or for something already on the list. Needs no approval."
+        ),
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "title": {"type": "string", "description": "What to do, in one line (up to 120 characters)."},
+                "detail": {"type": "string", "description": "Optional: why, and what a good start would be (up to 1000 characters)."},
+            },
+            "required": ["title"],
+        },
+    })
+}
+
+fn schedule_definition() -> Value {
+    json!({
+        "name": SCHEDULE_TOOL,
+        "description": "Set up work that runs on its own on a schedule. Use it only when the user asks for \
+            something recurring or at a later time. Every schedule needs the user's approval first, and each run \
+            starts a new conversation that spends money. The time is the user's local time.",
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "name": {"type": "string", "description": "A short name; titles the conversations it starts."},
+                "prompt": {"type": "string", "description": "What to do each time, written so it stands on its own."},
+                "rule": {
+                    "type": "object",
+                    "description": "One of: {\"kind\":\"once\",\"at\":\"2026-12-01T09:00\"}, {\"kind\":\"daily\",\"time\":\"09:00\"}, {\"kind\":\"weekly\",\"days\":[1,3,5],\"time\":\"09:00\"} (1 = Monday ... 7 = Sunday), {\"kind\":\"interval\",\"minutes\":120} (at least 15).",
+                },
+            },
+            "required": ["name", "prompt", "rule"],
+        },
+    })
+}
+
+fn watcher_definition() -> Value {
+    json!({
+        "name": WATCHER_TOOL,
+        "description": "Set up a watcher. A `folder` watcher reports new or changed files in a folder at each \
+            periodic check. A `check` runs a prompt on an interval as a quiet, read-only task that says \
+            something only when it finds something noteworthy. Every watcher needs the user's approval first.",
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "name": {"type": "string"},
+                "kind": {"type": "string", "enum": ["folder", "check"]},
+                "path": {"type": "string", "description": "`folder`: the folder to watch."},
+                "glob": {"type": "string", "description": "`folder`: optional file pattern such as *.pdf."},
+                "prompt": {"type": "string", "description": "`check`: what to look for."},
+                "every_minutes": {"type": "integer", "description": "`check`: minutes between runs (at least 15)."},
+            },
+            "required": ["name", "kind"],
+        },
+    })
 }
 
 fn skill_definition() -> Value {
@@ -254,6 +362,8 @@ pub(super) struct TaskState {
     session_rules: Vec<RuleSpec>,
     /// Keeps the `notify` tool within its limits.
     notes: notice::Limiter,
+    /// Follow-ups this run added to the backlog.
+    backlog_added: usize,
 }
 
 impl TaskState {
@@ -305,6 +415,9 @@ pub(super) struct Context<'a, H> {
     pub rules: RuleStore,
     /// Places no rule may cover: the data and config folders.
     pub protected: Vec<PathBuf>,
+    pub mode: RunMode,
+    /// The data directory, where the backlog, schedules and watchers live.
+    pub data_root: PathBuf,
 }
 
 impl<H> Context<'_, H> {
@@ -362,6 +475,7 @@ pub(super) fn describe(tool: &ToolUse<'_>) -> (String, String) {
         NOTIFY_TOOL => field("title"),
         PLAN_TOOL => plan::parse(tool.input).map(|steps| plan::summary(&steps)).unwrap_or_default(),
         UI_TOOL => "list controls of the window in front".to_owned(),
+        BACKLOG_TOOL | SCHEDULE_TOOL | WATCHER_TOOL => field("title") + &field("name"),
         memory::TOOL_NAME => {
             let path = field("path");
             let path = if path.is_empty() { field("old_path") } else { path };
@@ -403,6 +517,9 @@ pub(super) async fn execute<H: Host>(
             memory::TOOL_NAME => run_memory(ctx, state, tool.input).await,
             skills::TOOL_NAME => run_skill(ctx, state, tool.input).await.into(),
             UI_TOOL => run_ui_elements(ctx, state, tool.input).await,
+            BACKLOG_TOOL => add_backlog(ctx, state, tool.input).into(),
+            SCHEDULE_TOOL => create_schedule(ctx, state, tool.input).await.into(),
+            WATCHER_TOOL => create_watcher(ctx, state, tool.input).await.into(),
             other => text(format!("Unknown tool `{other}`."), true),
         }
     };
@@ -443,7 +560,10 @@ async fn confirm<H: Host>(
             });
             return true;
         }
-        if let Some(stored) = ctx.rules.find_and_use(probe) {
+        // Rules the user saved for their own tasks do not cover a task Kairos started itself.
+        let saved =
+            (ctx.mode != RunMode::SelfStarted).then(|| ctx.rules.find_and_use(probe)).flatten();
+        if let Some(stored) = saved {
             ctx.host.event(AgentEvent::AutoApproved {
                 action: &request.action,
                 rule: &stored.spec,
@@ -491,6 +611,9 @@ async fn run_shell<H: Host>(
     state: &mut TaskState,
     input: &Value,
 ) -> Result<String, String> {
+    if ctx.mode == RunMode::ReadOnly {
+        return Err(READ_ONLY_REFUSAL.to_owned());
+    }
     let command = input
         .get("command")
         .and_then(Value::as_str)
@@ -543,6 +666,9 @@ async fn run_editor<H: Host>(
     if command.writes() {
         let target = ctx.editor.resolve(command.path());
         if !ctx.editor.is_inside_root(&target) {
+            if ctx.mode == RunMode::ReadOnly {
+                return Err(READ_ONLY_REFUSAL.to_owned());
+            }
             let request = ApprovalRequest {
                 action: format!("File editor: {}", command.summary()),
                 reasons: vec!["writes outside the working directory".to_owned()],
@@ -580,6 +706,160 @@ fn notify_user<H: Host>(
     Ok("The user was notified.".to_owned())
 }
 
+const READ_ONLY_REFUSAL: &str = "Not allowed: this is a read-only background check. It can read, search and notify, but it cannot change anything.";
+
+fn add_backlog<H: Host>(
+    ctx: &Context<'_, H>,
+    state: &mut TaskState,
+    input: &Value,
+) -> Result<String, String> {
+    let title = input
+        .get("title")
+        .and_then(Value::as_str)
+        .map(|t| one_line(t, 200))
+        .filter(|t| !t.is_empty())
+        .ok_or("`title` must be a non-empty string.")?;
+    let detail = input.get("detail").and_then(Value::as_str).unwrap_or("");
+    if state.backlog_added >= MAX_BACKLOG_PER_RUN {
+        return Err(format!(
+            "Not added: a task may add at most {MAX_BACKLOG_PER_RUN} follow-ups. Put the rest in your final report."
+        ));
+    }
+    let store = BacklogStore::new(&ctx.data_root);
+    if store.knows(&title) {
+        return Err(
+            "Not added: the list already has a similar item, or the user already decided about one."
+                .to_owned(),
+        );
+    }
+    let source = if ctx.mode == RunMode::ReadOnly { Source::Watcher } else { Source::Claude };
+    let mut item = NewItem::suggestion(source, &title, detail);
+    item.task_id = Some(ctx.task_id.to_owned());
+    let added = store
+        .add(item, &Origin::claude(ctx.task_id), chrono::Utc::now())
+        .map_err(|error| format!("Not added: {error}."))?;
+    state.backlog_added += 1;
+    ctx.host.event(AgentEvent::BacklogAdded { id: &added.id, title: &added.title });
+    Ok("Added to the backlog as a suggestion. The user decides whether to start it.".to_owned())
+}
+
+/// Asks the user to approve creating something that runs on its own. Always
+/// asked, whatever the memory policy says and whether or not outside content
+/// was read: these run unattended and spend money. Never remembered.
+async fn approve_creation<H: Host>(
+    ctx: &Context<'_, H>,
+    state: &mut TaskState,
+    action: String,
+    reason: &str,
+) -> Result<(), String> {
+    let request = ApprovalRequest { action, reasons: vec![reason.to_owned()], offer: None };
+    if confirm(ctx, state, request, None).await { Ok(()) } else { Err(declined()) }
+}
+
+async fn create_schedule<H: Host>(
+    ctx: &Context<'_, H>,
+    state: &mut TaskState,
+    input: &Value,
+) -> Result<String, String> {
+    if ctx.mode != RunMode::Normal {
+        return Err("Not allowed in this kind of run.".to_owned());
+    }
+    let text = |key: &str| input.get(key).and_then(Value::as_str).unwrap_or("").trim().to_owned();
+    let (name, prompt) = (text("name"), text("prompt"));
+    if prompt.is_empty() {
+        return Err("`prompt` must be a non-empty string.".to_owned());
+    }
+    let rule: Rule = serde_json::from_value(input.get("rule").cloned().unwrap_or(Value::Null))
+        .map_err(|error| format!("`rule` is not valid: {error}"))?;
+    let now = chrono::Utc::now();
+    // Checked before asking, so the user is never asked about something that cannot be saved.
+    rule.check(now, &chrono::Local).map_err(|error| format!("`rule` is not valid: {error}."))?;
+    let action = format!(
+        "Schedule \"{}\" ({}): {}",
+        one_line(&name, 60),
+        rule.describe(),
+        preview(&one_line(&prompt, 600), MEMORY_PREVIEW_CHARS)
+    );
+    approve_creation(
+        ctx,
+        state,
+        action,
+        "creates a schedule that runs on its own and spends money",
+    )
+    .await?;
+    let created = ScheduleStore::new(&ctx.data_root)
+        .create(
+            ScheduleSpec::new(&name, &prompt, rule),
+            &Origin::claude(ctx.task_id),
+            now,
+            &chrono::Local,
+        )
+        .map_err(|error| format!("Not created: {error}."))?;
+    Ok(format!("Schedule created: {} ({}).", created.name, created.rule.describe()))
+}
+
+async fn create_watcher<H: Host>(
+    ctx: &Context<'_, H>,
+    state: &mut TaskState,
+    input: &Value,
+) -> Result<String, String> {
+    if ctx.mode != RunMode::Normal {
+        return Err("Not allowed in this kind of run.".to_owned());
+    }
+    let text = |key: &str| input.get(key).and_then(Value::as_str).unwrap_or("").trim().to_owned();
+    let name = text("name");
+    let optional = |value: String| Some(value).filter(|v| !v.is_empty());
+    let (watch, summary) = match text("kind").as_str() {
+        "folder" => {
+            let path = text("path");
+            let summary = format!("watch folder {path} {}", text("glob"));
+            (WatchKind::Folder { path, glob: optional(text("glob")) }, summary)
+        }
+        "check" => {
+            let minutes = input
+                .get("every_minutes")
+                .and_then(Value::as_u64)
+                .and_then(|m| u32::try_from(m).ok())
+                .ok_or("`every_minutes` must be a whole number of minutes.")?;
+            let prompt = text("prompt");
+            let summary = format!(
+                "quiet read-only check every {minutes} minutes: {}",
+                one_line(&prompt, 400)
+            );
+            (
+                WatchKind::Check {
+                    prompt,
+                    every_minutes: minutes,
+                    anchor: None,
+                    project_id: None,
+                    workdir: None,
+                },
+                summary,
+            )
+        }
+        _ => return Err("`kind` must be `folder` or `check`.".to_owned()),
+    };
+    let store = WatcherStore::new(&ctx.data_root);
+    let spec = WatcherSpec { name: name.clone(), enabled: true, watch, keep_runs: None };
+    // The store checks the rest when it creates the watcher.
+    if name.is_empty() {
+        return Err("`name` must be a non-empty string.".to_owned());
+    }
+    let action =
+        format!("Watcher \"{}\": {}", one_line(&name, 60), preview(&summary, MEMORY_PREVIEW_CHARS));
+    approve_creation(
+        ctx,
+        state,
+        action,
+        "creates a watcher that runs on its own and may spend money",
+    )
+    .await?;
+    let created = store
+        .create(spec, &Origin::claude(ctx.task_id), chrono::Utc::now())
+        .map_err(|error| format!("Not created: {error}."))?;
+    Ok(format!("Watcher created: {}.", created.name))
+}
+
 fn update_plan<H: Host>(ctx: &Context<'_, H>, input: &Value) -> Result<String, String> {
     let steps = plan::parse(input)?;
     ctx.host.event(AgentEvent::Plan { steps: &steps });
@@ -592,6 +872,9 @@ async fn run_memory<H: Host>(ctx: &Context<'_, H>, state: &mut TaskState, input:
     };
     // Notes are read by every later task, so a planted instruction would
     // persist. Malformed writes have no preview and fail below anyway.
+    if ctx.mode == RunMode::ReadOnly && memory::write_preview(input, 1).is_some() {
+        return text(READ_ONLY_REFUSAL, true);
+    }
     if let Some(preview) = memory::write_preview(input, MEMORY_PREVIEW_CHARS) {
         let reason = match ctx.settings.memory_approval {
             MemoryApproval::Auto => None,
@@ -642,6 +925,9 @@ async fn run_skill<H: Host>(
     };
     // Skills are read by every later task, like memory notes, so they get
     // the same protection. Malformed changes have no preview and fail below.
+    if ctx.mode == RunMode::ReadOnly && skills::write_preview(input, 1).is_some() {
+        return Err(READ_ONLY_REFUSAL.to_owned());
+    }
     if let Some(preview) = skills::write_preview(input, MEMORY_PREVIEW_CHARS) {
         let reason = match ctx.settings.memory_approval {
             MemoryApproval::Auto => None,
@@ -687,6 +973,9 @@ async fn run_mcp<H: Host>(
     let Some(tool) = hub.find(name) else {
         return text(format!("No connected MCP tool named `{name}`."), true);
     };
+    if ctx.mode == RunMode::ReadOnly && !tool.read_only {
+        return text(READ_ONLY_REFUSAL, true);
+    }
     let approval = ctx
         .settings
         .mcp_approval
@@ -850,8 +1139,8 @@ async fn run_computer<H: Host>(
     name: &str,
     input: &Value,
 ) -> Step {
-    let Some(desktop) = ctx.toolbox.desktop.clone() else {
-        return text("Screen control is not available on this computer.", true);
+    let Some(desktop) = ctx.toolbox.desktop.clone().filter(|_| ctx.mode == RunMode::Normal) else {
+        return text("Screen control is not available in this run.", true);
     };
     if let Some(reason) = ctx.stop_requested() {
         return Step::Stop(reason);
@@ -935,8 +1224,8 @@ async fn run_ui_elements<H: Host>(
     state: &mut TaskState,
     input: &Value,
 ) -> Step {
-    let Some(desktop) = ctx.toolbox.desktop.clone() else {
-        return text("Screen control is not available on this computer.", true);
+    let Some(desktop) = ctx.toolbox.desktop.clone().filter(|_| ctx.mode == RunMode::Normal) else {
+        return text("Screen control is not available in this run.", true);
     };
     if let Some(reason) = ctx.stop_requested() {
         return Step::Stop(reason);

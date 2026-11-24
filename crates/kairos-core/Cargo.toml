@@ -28,6 +28,7 @@ tracing-appender.workspace = true
 tracing-subscriber.workspace = true
 
 [dev-dependencies]
+chrono-tz = { version = "0.10", default-features = false }
 kairos-llm = { workspace = true, features = ["testing"] }
 tempfile.workspace = true
 

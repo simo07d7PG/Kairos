@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "./api";
 import { DATE_GROUPS, dateGroup, displayTitle, sidebarMark, type DateGroup } from "./format";
 import { Icon } from "./icons";
+import { originTag } from "./proactiveFormat";
 import { splitMatches } from "./textmatch";
 import type { Info, Project, SearchHit, TaskSummary } from "./types";
 
@@ -21,6 +22,9 @@ interface Props {
   onNew: () => void;
   onToggle: () => void;
   onSettings: () => void;
+  /** The main area shows the conversation, the 할 일 list or the 예약 list. */
+  view: "chat" | "backlog" | "schedules";
+  onView: (view: "backlog" | "schedules") => void;
 }
 
 const SEARCH_DELAY_MS = 250;
@@ -86,6 +90,8 @@ export function Sidebar({
   onNew,
   onToggle,
   onSettings,
+  view,
+  onView,
 }: Props) {
   const [query, setQuery] = useState("");
   const [renaming, setRenaming] = useState<string | null>(null);
@@ -135,13 +141,18 @@ export function Sidebar({
     return (
       <button
         type="button"
-        className={`conv-row ${selected === task.id ? "current" : ""}`}
-        aria-current={selected === task.id ? "page" : undefined}
+        className={`conv-row ${selected === task.id && view === "chat" ? "current" : ""}`}
+        aria-current={selected === task.id && view === "chat" ? "page" : undefined}
         onClick={() => onSelect(task.id)}
         onDoubleClick={() => setRenaming(task.id)}
         title={`${title}\n(두 번 눌러 이름 바꾸기)`}
       >
         {task.starred && <Icon name="star" size={13} filled />}
+        {originTag(task.origin) && (
+          <span className={`origin-tag ${task.origin}`} title={originTag(task.origin)?.title}>
+            {originTag(task.origin)?.label}
+          </span>
+        )}
         <span className="conv-title">{title}</span>
         {mark && <span className={`dot ${mark.tone} ${mark.pulse ? "pulse-dot" : ""}`} role="img" aria-label={mark.label} title={mark.label} />}
       </button>
@@ -179,6 +190,22 @@ export function Sidebar({
         <span>새 대화</span>
         <kbd aria-hidden="true">Ctrl+Shift+O</kbd>
       </button>
+
+      <div className="side-nav" role="group" aria-label="Kairos가 스스로 하는 일">
+        <button type="button" className={`side-nav-button ${view === "backlog" ? "current" : ""}`} aria-current={view === "backlog" ? "page" : undefined} onClick={() => onView("backlog")}>
+          <Icon name="list" size={16} />
+          <span className="grow-text">할 일</span>
+          {(info?.backlog_suggested ?? 0) > 0 && (
+            <span className="badge" role="img" aria-label={`새 제안 ${info?.backlog_suggested}개`}>
+              {info?.backlog_suggested}
+            </span>
+          )}
+        </button>
+        <button type="button" className={`side-nav-button ${view === "schedules" ? "current" : ""}`} aria-current={view === "schedules" ? "page" : undefined} onClick={() => onView("schedules")}>
+          <Icon name="clock" size={16} />
+          <span className="grow-text">예약</span>
+        </button>
+      </div>
 
       <div className="search">
         <Icon name="search" size={16} />

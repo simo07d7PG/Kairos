@@ -31,6 +31,62 @@ pub struct Config {
     pub mcp: McpConfig,
     pub app: AppConfig,
     pub notifications: NotificationsConfig,
+    pub proactive: ProactiveConfig,
+}
+
+/// Whether and how far Kairos acts on its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ProactiveMode {
+    /// No periodic check.
+    Off,
+    /// Checks now and then; may add suggestions and send one question or note.
+    Suggest,
+    /// Like `suggest`, and may also start a task itself (within tight limits).
+    Act,
+}
+
+impl ProactiveMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Suggest => "suggest",
+            Self::Act => "act",
+        }
+    }
+}
+
+/// The heartbeat: a periodic, cheap look at what changed.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ProactiveConfig {
+    pub mode: ProactiveMode,
+    /// Minutes between checks (15 or more).
+    pub interval_minutes: u32,
+    /// Most the heartbeat itself may spend per day, in US dollars.
+    pub daily_usd: f64,
+    /// Suggestions plus questions or notes it may add per day.
+    pub max_per_day: u32,
+    /// Per-task budget for tasks it starts itself (`act` mode).
+    pub act_task_usd: f64,
+    /// Tasks it may start per day (`act` mode).
+    pub act_max_per_day: u32,
+    /// Per-task budget for watcher checks.
+    pub check_task_usd: f64,
+}
+
+impl Default for ProactiveConfig {
+    fn default() -> Self {
+        Self {
+            mode: ProactiveMode::Suggest,
+            interval_minutes: 60,
+            daily_usd: 0.50,
+            max_per_day: 3,
+            act_task_usd: 1.0,
+            act_max_per_day: 2,
+            check_task_usd: 0.50,
+        }
+    }
 }
 
 /// How the desktop app behaves around its window.
@@ -67,6 +123,8 @@ pub struct NotificationsConfig {
     pub failed: bool,
     /// Claude sent a note with the `notify` tool.
     pub notices: bool,
+    /// The heartbeat has a suggestion, question or note.
+    pub proactive: bool,
     /// `HH:MM-HH:MM` (may cross midnight); empty means no quiet hours.
     pub quiet_hours: String,
     /// Approvals and questions still notify during quiet hours.
@@ -81,6 +139,7 @@ impl Default for NotificationsConfig {
             finished: true,
             failed: true,
             notices: true,
+            proactive: true,
             quiet_hours: String::new(),
             quiet_allow_asks: true,
         }
@@ -533,7 +592,31 @@ impl Config {
         if let Err(message) = crate::notify::QuietHours::parse(&self.notifications.quiet_hours) {
             add("notifications.quiet_hours", format!("notifications.quiet_hours: {message}"));
         }
+        if !(15..=1440).contains(&self.proactive.interval_minutes) {
+            add(
+                "proactive.interval_minutes",
+                format!(
+                    "proactive.interval_minutes must be between 15 and 1440, got {}",
+                    self.proactive.interval_minutes
+                ),
+            );
+        }
+        if !(1..=20).contains(&self.proactive.max_per_day) {
+            add(
+                "proactive.max_per_day",
+                "proactive.max_per_day must be between 1 and 20".to_owned(),
+            );
+        }
+        if !(1..=20).contains(&self.proactive.act_max_per_day) {
+            add(
+                "proactive.act_max_per_day",
+                "proactive.act_max_per_day must be between 1 and 20".to_owned(),
+            );
+        }
         for (name, value) in [
+            ("proactive.daily_usd", self.proactive.daily_usd),
+            ("proactive.act_task_usd", self.proactive.act_task_usd),
+            ("proactive.check_task_usd", self.proactive.check_task_usd),
             ("budget.daily_usd", self.budget.daily_usd),
             ("budget.per_task_usd", self.budget.per_task_usd),
         ] {

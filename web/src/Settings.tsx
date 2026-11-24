@@ -4,6 +4,7 @@ import { Icon, type IconName } from "./icons";
 import { SettingsApp } from "./SettingsApp";
 import { SettingsGeneral } from "./SettingsGeneral";
 import { SettingsMemory } from "./SettingsMemory";
+import { SettingsProactive } from "./SettingsProactive";
 import { SettingsRules } from "./SettingsRules";
 import { SettingsSkills } from "./SettingsSkills";
 import { SettingsUsage } from "./SettingsUsage";
@@ -18,10 +19,11 @@ interface Props {
   onOpenTask: (id: string) => void;
 }
 
-type Section = "general" | "app" | "key" | "memory" | "skills" | "rules" | "usage" | "about";
+type Section = "general" | "proactive" | "app" | "key" | "memory" | "skills" | "rules" | "usage" | "about";
 
 const SECTIONS: { id: Section; label: string; icon: IconName }[] = [
   { id: "general", label: "일반", icon: "sliders" },
+  { id: "proactive", label: "능동성", icon: "spark" },
   { id: "app", label: "앱", icon: "bell" },
   { id: "key", label: "API 키", icon: "key" },
   { id: "memory", label: "기억", icon: "bookmark" },
@@ -80,6 +82,9 @@ export function Settings({ info, onChanged, onClose, onAuthError, onOpenTask }: 
             <Icon name="x" />
           </button>
           {section === "general" && <SettingsGeneral info={info} onChanged={onChanged} onAuthError={onAuthError} />}
+          {section === "proactive" && (
+            <SettingsProactive onChanged={onChanged} onAuthError={onAuthError} onOpenTask={onOpenTask} onGoToApp={() => setSection("app")} />
+          )}
           {section === "app" && <SettingsApp info={info} onChanged={onChanged} onAuthError={onAuthError} />}
           {section === "key" && (
             <section>

@@ -226,6 +226,23 @@ export function SettingsUsage({ onAuthError, onOpenTask }: { onAuthError: () => 
         </details>
       </section>
 
+      <section>
+        <h3>능동성 점검</h3>
+        <ul className="usage-models" aria-label="능동성 점검 비용">
+          <li>
+            <span>오늘 점검이 쓴 금액</span>
+            <span className="usage-cost">
+              ${usage.heartbeat_today_usd.toFixed(4)} / 한도 {usd(usage.heartbeat_daily_cap_usd)}
+            </span>
+          </li>
+          <li>
+            <span>최근 {usage.days.length}일 동안</span>
+            <span className="usage-cost">${usage.heartbeat_total_usd.toFixed(4)}</span>
+          </li>
+        </ul>
+        <p className="hint">주기적인 점검(Heartbeat)이 쓴 금액으로, 위의 사용액에도 포함되어 있습니다. 한도는 설정의 '능동성'에서 바꿉니다.</p>
+      </section>
+
       {models.length > 0 && (
         <section>
           <h3>모델별</h3>

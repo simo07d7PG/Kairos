@@ -40,7 +40,15 @@ attachments: Array<AttachmentInfo>,
 /**
  * Choices made for this conversation only.
  */
-options: TaskOptions, };
+options: TaskOptions, origin: TaskOrigin, 
+/**
+ * The schedule or watcher that started it.
+ */
+origin_ref?: string | null, 
+/**
+ * A watcher's check that found nothing: kept out of the conversation list.
+ */
+quiet: boolean, };
 
 export type PlanStatus = "pending" | "in_progress" | "done" | "skipped";
 
@@ -60,7 +68,7 @@ remember: Remember | null, } | { "type": "auto_approved", action: string, rule: 
 /**
  * Sent while the task was running and delivered at a safe point.
  */
-steered: boolean, } | { "type": "queue", messages: Array<QueuedMessage>, } | { "type": "summary", task: TaskSummary, } | { "type": "rewound", events: Array<TaskEvent>, } | { "type": "files_changed", files: Array<ChangedFile>, } | { "type": "screenshot", file: string, } | { "type": "screens_dropped", count: number, } | { "type": "plan", steps: Array<PlanStep>, } | { "type": "notice", title: string, body: string, } | { "type": "finished", status: Status, message: string, answer: string | null, transcript: string | null, };
+steered: boolean, } | { "type": "queue", messages: Array<QueuedMessage>, } | { "type": "summary", task: TaskSummary, } | { "type": "rewound", events: Array<TaskEvent>, } | { "type": "backlog_added", id: string, title: string, } | { "type": "files_changed", files: Array<ChangedFile>, } | { "type": "screenshot", file: string, } | { "type": "screens_dropped", count: number, } | { "type": "plan", steps: Array<PlanStep>, } | { "type": "notice", title: string, body: string, } | { "type": "finished", status: Status, message: string, answer: string | null, transcript: string | null, };
 
 export type TaskSnapshot = { task: TaskSummary, events: Array<TaskEvent>, 
 /**
@@ -174,7 +182,15 @@ memory_max_bytes: number, skill_max_bytes: number, skill_max_description: number
 /**
  * What the desktop app around the server can do (all off in a browser).
  */
-app: AppInfo, };
+app: AppInfo, 
+/**
+ * Suggestions, questions and notes waiting for the user (the 할 일 badge).
+ */
+backlog_suggested: number, 
+/**
+ * `off`, `suggest` or `act`.
+ */
+proactive_mode: "off" | "suggest" | "act", };
 
 export type Skill = { name: string, description: string, 
 /**
@@ -262,6 +278,98 @@ export type Hit = { task_id: string, title: string, field: Field,
  */
 snippet: string, };
 
+export type TaskOrigin = "user" | "scheduled" | "self_started" | "watcher";
+
+export type LastTask = { id: string, title: string, status: Status, };
+
+export type RuleBody = { "kind": "once", at: string, } | { "kind": "daily", time: string, } | { "kind": "weekly", days: Array<number>, time: string, } | { "kind": "interval", minutes: number, };
+
+export type ScheduleView = { id: string, name: string, prompt: string, project_id: string | null, workdir: string | null, options: TaskOptions, rule: RuleBody, enabled: boolean, catch_up: boolean, briefing: boolean, created_at: string, 
+/**
+ * When it fires next (RFC 3339), if it is on and has a next time.
+ */
+next_run: string | null, last_fired_at: string | null, 
+/**
+ * The conversation of the last run, if it still exists.
+ */
+last_task: LastTask | null, 
+/**
+ * A short description of the last result.
+ */
+last_result: string, last_error: string | null, 
+/**
+ * A missed firing was skipped (catch-up is off).
+ */
+last_skipped_at: string | null, 
+/**
+ * A firing waits for a free place among the running tasks.
+ */
+pending: boolean, };
+
+export type ScheduleBody = { name?: string | null, prompt?: string | null, project_id?: string | null, workdir?: string | null, options?: TaskOptions | null, rule?: RuleBody | null, enabled?: boolean | null, catch_up?: boolean | null, };
+
+export type BacklogItem = { id: string, title: string, detail: string, source: "user" | "claude" | "heartbeat" | "watcher", kind: "task" | "question" | "note", status: "suggested" | "todo" | "in_progress" | "done" | "dismissed", task_id: string | null, answer: string | null, created_at: string, updated_at: string, };
+
+export type BacklogBody = { title?: string | null, detail?: string | null, status?: string | null, };
+
+export type MoveBody = { 
+/**
+ * Put the item just before this one; null puts it last.
+ */
+before?: string | null, };
+
+export type AnswerItemBody = { answer: string, };
+
+export type WatcherView = { id: string, name: string, enabled: boolean, kind: "folder" | "check", path: string | null, glob: string | null, prompt: string | null, every_minutes: number | null, keep_runs: number, next_run: string | null, last_run_at: string | null, last_scan_at: string | null, last_error: string | null, 
+/**
+ * The last folder scan saw only part of the folder.
+ */
+partial: boolean, last_task: LastTask | null, 
+/**
+ * Quiet runs kept in the watcher's history.
+ */
+quiet_runs: number, 
+/**
+ * Runs that said something and so appear in the conversation list.
+ */
+loud_runs: number, };
+
+export type WatcherBody = { name?: string | null, enabled?: boolean | null, 
+/**
+ * `folder` or `check` (required to create).
+ */
+kind?: string | null, path?: string | null, glob?: string | null, prompt?: string | null, every_minutes?: number | null, keep_runs?: number | null, };
+
+export type TickView = { at: string, outcome: "nothing" | "suggested" | "asked" | "started" | "skipped" | "failed", reason: string | null, suggestions: number, message: string | null, started_task: string | null, cost_usd: number, model_called: boolean, manual: boolean, };
+
+export type ProactiveStatus = { mode: "off" | "suggest" | "act", interval_minutes: number, last_tick: TickView | null, 
+/**
+ * When the next check is due (RFC 3339); null when it is off.
+ */
+next_tick_at: string | null, 
+/**
+ * What the heartbeat spent today, in dollars.
+ */
+spent_today_usd: number, daily_cap_usd: number, proposals_today: number, max_per_day: number, starts_today: number, act_max_per_day: number, suggested: number, open: number, 
+/**
+ * Quiet hours are on right now.
+ */
+quiet_now: boolean, 
+/**
+ * `""` not offered yet, `declined` or `accepted`.
+ */
+briefing_offer: string, 
+/**
+ * The id of the briefing schedule, if one exists.
+ */
+briefing_schedule: string | null, };
+
+export type BriefingBody = { 
+/**
+ * Turn the morning briefing on (true) or decline the offer (false).
+ */
+accept: boolean, };
+
 export type Project = { id: string, name: string, 
 /**
  * Folder new conversations in this project start in.
@@ -308,7 +416,7 @@ export type ConfigField = {
  */
 key: string, 
 /**
- * `model`, `budget`, `tools`, `policy`, `advanced`, `app` or `notifications`.
+ * `model`, `budget`, `tools`, `policy`, `advanced`, `app`, `notifications` or `proactive`.
  */
 group: string, 
 /**
@@ -410,7 +518,11 @@ date: string, cost_usd: number,
 /**
  * Per model, for the part of the day's spend that recorded one.
  */
-models: Array<ModelCost>, };
+models: Array<ModelCost>, 
+/**
+ * The part of `cost_usd` the heartbeat spent.
+ */
+heartbeat_usd: number, };
 
 export type UsageTask = { id: string, title: string, cost_usd: number, created_at: string, turns: number, };
 
@@ -422,4 +534,8 @@ days: Array<UsageDay>, total_usd: number,
 /**
  * The most expensive conversations that began in that period.
  */
-top_tasks: Array<UsageTask>, };
+top_tasks: Array<UsageTask>, 
+/**
+ * What the heartbeat spent today and in the period, and its own daily cap.
+ */
+heartbeat_today_usd: number, heartbeat_total_usd: number, heartbeat_daily_cap_usd: number, };

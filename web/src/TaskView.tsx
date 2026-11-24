@@ -17,6 +17,8 @@ import { StepGroup } from "./Steps";
 import { AuthError, api, followTask } from "./api";
 import { STATUS_LABEL, displayTitle, formatCost, statusTone } from "./format";
 import { Icon } from "./icons";
+import { originTag } from "./proactiveFormat";
+import type { ScheduleDraft } from "./Proactive";
 import { attachmentTarget, workFileTarget, type PreviewTarget } from "./previewKind";
 import { apply, build, emptyTimeline, screenFiles, toBlocks, type Block, type Timeline } from "./timeline";
 import {
@@ -42,9 +44,11 @@ interface Props {
   onAuthError: () => void;
   onSummary: (summary: TaskSummary) => void;
   onDeleted: () => void;
+  /** Opens the schedule dialog with this conversation's prompt. */
+  onMakeSchedule: (draft: ScheduleDraft) => void;
 }
 
-export function TaskView({ taskId, dataDir, projects, info, find, onAuthError, onSummary, onDeleted }: Props) {
+export function TaskView({ taskId, dataDir, projects, info, find, onAuthError, onSummary, onDeleted, onMakeSchedule }: Props) {
   const [summary, setSummary] = useState<TaskSummary | null>(null);
   const [timeline, setTimeline] = useState<Timeline>(emptyTimeline);
   const [error, setError] = useState<string | null>(null);
@@ -331,6 +335,11 @@ export function TaskView({ taskId, dataDir, projects, info, find, onAuthError, o
         >
           <Icon name="star" size={17} filled={summary.starred} />
         </button>
+        {originTag(summary.origin) && (
+          <span className={`chip origin-chip ${summary.origin}`} title={originTag(summary.origin)?.title}>
+            {originTag(summary.origin)?.label}
+          </span>
+        )}
         <span className={`chip ${statusTone(summary.status)}`}>{STATUS_LABEL[summary.status]}</span>
         <span className="meta">
           {summary.turns}회 · {formatCost(timeline.costUsd || summary.cost_usd)}
@@ -355,6 +364,16 @@ export function TaskView({ taskId, dataDir, projects, info, find, onAuthError, o
           onOptions={info ? () => setOptionsOpen(true) : null}
           canResume={resumable}
           canDelete={!active}
+          onMakeSchedule={() =>
+            onMakeSchedule({
+              // A run's title ends with its date; the schedule is named without it.
+              name: displayTitle(summary).replace(/ · .*$/, ""),
+              prompt: summary.prompt,
+              workdir: summary.workdir,
+              projectId: summary.project_id,
+              options: summary.options ?? {},
+            })
+          }
           onResume={() => void run(() => api.resume(taskId))}
           onOpenFolder={() => void run(() => api.open(taskId, null, false))}
           onDelete={() => void remove()}
@@ -798,6 +817,7 @@ function TaskMenu({
   onOptions,
   canResume,
   canDelete,
+  onMakeSchedule,
   onResume,
   onOpenFolder,
   onDelete,
@@ -816,6 +836,7 @@ function TaskMenu({
   onOptions: (() => void) | null;
   canResume: boolean;
   canDelete: boolean;
+  onMakeSchedule: () => void;
   onResume: () => void;
   onOpenFolder: () => void;
   onDelete: () => void;
@@ -882,6 +903,9 @@ function TaskMenu({
           </button>
           <button type="button" role="menuitem" onClick={item(onStar)}>
             <Icon name="star" size={16} filled={starred} /> {starred ? "즐겨찾기 해제" : "즐겨찾기에 추가"}
+          </button>
+          <button type="button" role="menuitem" onClick={item(onMakeSchedule)}>
+            <Icon name="clock" size={16} /> 예약으로 만들기
           </button>
           <button type="button" role="menuitem" onClick={item(onCopy)}>
             <Icon name="copy" size={16} /> 대화 복사

@@ -25,6 +25,18 @@ jobs:
         os: [ubuntu-latest, windows-latest]
     steps:
       - uses: actions/checkout@v4
+      # Catches PowerShell parse errors in the Windows scripts before the slow Windows job.
+      - name: PowerShell syntax
+        if: runner.os == 'Linux'
+        shell: pwsh
+        run: |
+          $failed = $false
+          foreach ($file in Get-ChildItem .github/scripts -Filter *.ps1 -Recurse) {
+              $errors = $null
+              [void][System.Management.Automation.Language.Parser]::ParseFile($file.FullName, [ref]$null, [ref]$errors)
+              foreach ($e in $errors) { $failed = $true; Write-Host "::error file=$($file.FullName),line=$($e.Extent.StartLineNumber)::$($e.Message)" }
+          }
+          if ($failed) { exit 1 }
       - uses: actions/setup-node@v4
         with:
           node-version: 22

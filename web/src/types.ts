@@ -4,8 +4,22 @@
 import type { Status } from "./generated/api";
 
 export type {
+  AnswerItemBody,
   AppInfo,
   AttachmentInfo,
+  BacklogBody,
+  BacklogItem,
+  BriefingBody,
+  LastTask,
+  MoveBody,
+  ProactiveStatus,
+  RuleBody,
+  ScheduleBody,
+  ScheduleView,
+  TaskOrigin,
+  TickView,
+  WatcherBody,
+  WatcherView,
   ChangedFile,
   ConfigChanges,
   ConfigField,

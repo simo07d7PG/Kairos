@@ -23,8 +23,8 @@ use std::{
 use kairos_core::{
     Config, DataDirs,
     agent::{
-        self, AgentEvent, ApprovalRequest, Decision, Host, Outcome, Resume, RuleScope, Settings,
-        Task, Transcript, UserMessage, title,
+        self, AgentEvent, ApprovalRequest, Decision, Host, Outcome, Resume, RuleScope, RunMode,
+        Settings, Task, Transcript, UserMessage, title,
     },
     config::{Effort, ShellApproval},
     notify::Kind as NoticeKind,
@@ -190,6 +190,11 @@ pub enum TaskEvent {
     Rewound {
         events: Vec<TaskEvent>,
     },
+    /// Claude added a follow-up to the backlog (`backlog_add`).
+    BacklogAdded {
+        id: String,
+        title: String,
+    },
     /// Files the run created or changed in the working folder.
     FilesChanged {
         files: Vec<ChangedFile>,
@@ -263,6 +268,32 @@ pub struct QueuedMessage {
     pub attachments: Vec<AttachmentInfo>,
 }
 
+/// Who started a conversation.
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskOrigin {
+    /// The user, in the app.
+    #[default]
+    User,
+    /// A schedule.
+    Scheduled,
+    /// The heartbeat, on its own (`act` mode).
+    SelfStarted,
+    /// A watcher's check.
+    Watcher,
+}
+
+impl TaskOrigin {
+    fn mode(self) -> RunMode {
+        match self {
+            Self::User | Self::Scheduled => RunMode::Normal,
+            Self::SelfStarted => RunMode::SelfStarted,
+            Self::Watcher => RunMode::ReadOnly,
+        }
+    }
+}
+
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TaskSummary {
@@ -292,6 +323,15 @@ pub struct TaskSummary {
     /// Choices made for this conversation only.
     #[serde(default)]
     pub options: TaskOptions,
+    #[serde(default)]
+    pub origin: TaskOrigin,
+    /// The schedule or watcher that started it.
+    #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
+    pub origin_ref: Option<String>,
+    /// A watcher's check that found nothing: kept out of the conversation list.
+    #[serde(default)]
+    pub quiet: bool,
 }
 
 /// Model, effort and tools chosen for one conversation. Absent fields follow
@@ -443,6 +483,8 @@ impl TaskEntry {
                 }
             }
             TaskEvent::Finished { status, .. } => summary.status = *status,
+            // A check that has something to say stops being quiet.
+            TaskEvent::Notice { .. } | TaskEvent::BacklogAdded { .. } => summary.quiet = false,
             _ => {}
         }
         if let TaskEvent::Plan { steps } = &event {
@@ -480,12 +522,25 @@ impl TaskEntry {
                 | TaskEvent::BlockStarted { .. }
                 | TaskEvent::Retrying { .. }
         );
-        let report = milestone
-            .then(|| (state.summary.id.clone(), state.summary.title.clone(), state.summary.status));
+        let report = milestone.then(|| {
+            (
+                state.summary.id.clone(),
+                state.summary.title.clone(),
+                state.summary.status,
+                state.summary.quiet,
+            )
+        });
         drop(state);
-        if let Some((id, title, status)) = report {
+        if let Some((id, title, status, quiet)) = report {
             self.activity.set_status(&id, status);
-            announce_event(&self.activity, &id, &title, &event);
+            // A quiet check stays quiet, except that it must still ask for what it needs.
+            let needs_user = matches!(
+                event,
+                TaskEvent::ApprovalRequested { .. } | TaskEvent::QuestionAsked { .. }
+            );
+            if !quiet || needs_user {
+                announce_event(&self.activity, &id, &title, &event);
+            }
         }
         let _ = self.events.send(event);
         if milestone {
@@ -570,6 +625,9 @@ impl Host for WebHost {
             }
             AgentEvent::Notice { title, body } => {
                 TaskEvent::Notice { title: title.to_owned(), body: body.to_owned() }
+            }
+            AgentEvent::BacklogAdded { id, title } => {
+                TaskEvent::BacklogAdded { id: id.to_owned(), title: title.to_owned() }
             }
             AgentEvent::AutoApproved { action, rule, scope } => TaskEvent::AutoApproved {
                 action: action.to_owned(),
@@ -731,6 +789,30 @@ pub struct NewTask {
     /// The project the conversation belongs to.
     pub project_id: Option<String>,
     pub options: TaskOptions,
+    pub origin: TaskOrigin,
+    pub origin_ref: Option<String>,
+    /// A title that is not replaced by a generated one.
+    pub title: Option<String>,
+    /// Starts out of the conversation list (watcher checks).
+    pub quiet: bool,
+}
+
+impl NewTask {
+    /// A conversation the user starts with just a prompt.
+    pub fn user(prompt: impl Into<String>) -> Self {
+        Self {
+            prompt: prompt.into(),
+            workdir: None,
+            ask_every_command: false,
+            uploads: Vec::new(),
+            project_id: None,
+            options: TaskOptions::default(),
+            origin: TaskOrigin::User,
+            origin_ref: None,
+            title: None,
+            quiet: false,
+        }
+    }
 }
 
 /// Why a task is started again.
@@ -782,6 +864,7 @@ pub struct TaskManager {
     /// Lets a finished run start the follow-up for messages left in its queue.
     me: OnceLock<Weak<TaskManager>>,
     activity: Arc<Activity>,
+    pub(crate) proactive: crate::proactive::Proactive,
 }
 
 impl TaskManager {
@@ -817,7 +900,12 @@ impl TaskManager {
             tasks: Mutex::new(tasks),
             me: OnceLock::new(),
             activity,
+            proactive: crate::proactive::Proactive::default(),
         }
+    }
+
+    pub(crate) fn client_factory(&self) -> &ClientFactory {
+        &self.client
     }
 
     /// Events worth telling the user about, task counts and screen use, across all tasks.
@@ -835,8 +923,17 @@ impl TaskManager {
     /// loaded as `config`.
     #[must_use]
     pub fn with_config(self, config: Config, path: PathBuf) -> Self {
+        self.proactive.set(&config);
         *self.config.lock().unwrap_or_else(PoisonError::into_inner) =
             Some(ConfigState { path, saved: config.clone(), running: config });
+        self
+    }
+
+    /// Sets whether this PC can control the screen, and with what, instead of
+    /// asking the platform. Tests use it so they do not depend on the host.
+    #[must_use]
+    pub fn with_desktop_support(mut self, desktop: Option<Arc<dyn Desktop>>) -> Self {
+        self.desktop_capable = desktop;
         self
     }
 
@@ -891,6 +988,7 @@ impl TaskManager {
         self.rebuild_toolbox(&running);
         self.max_running.store(running.server.max_running_tasks, Ordering::Relaxed);
         self.activity.set_settings(running.notifications.clone());
+        self.proactive.set(&running);
         state.saved = saved;
         state.running = running;
         Some(Ok(state.clone()))
@@ -906,8 +1004,24 @@ impl TaskManager {
     }
 
     /// The settings a run of a conversation with these options starts with.
-    fn settings_for(&self, options: &TaskOptions, ask_every_command: bool) -> Settings {
+    fn settings_for(
+        &self,
+        options: &TaskOptions,
+        ask_every_command: bool,
+        origin: TaskOrigin,
+    ) -> Settings {
         let mut settings = (*self.settings()).clone();
+        // Runs Kairos starts itself get a smaller budget than the user's own.
+        let config = self.proactive.config();
+        match origin {
+            TaskOrigin::SelfStarted => {
+                settings.per_task_usd = settings.per_task_usd.min(config.act_task_usd);
+            }
+            TaskOrigin::Watcher => {
+                settings.per_task_usd = settings.per_task_usd.min(config.check_task_usd);
+            }
+            TaskOrigin::User | TaskOrigin::Scheduled => {}
+        }
         if let Some(model) = &options.model {
             settings.model = model.clone();
         }
@@ -921,8 +1035,19 @@ impl TaskManager {
     }
 
     /// The tools a run of a conversation with these options gets.
-    fn toolbox_for(&self, options: &TaskOptions) -> Arc<Toolbox> {
+    fn toolbox_for(&self, options: &TaskOptions, origin: TaskOrigin) -> Arc<Toolbox> {
         let base = self.toolbox();
+        if origin.mode() != RunMode::Normal {
+            // The screen is only for runs the user started.
+            let mut toolbox = (*self.toolbox_with(&base, options)).clone();
+            toolbox.desktop = None;
+            return Arc::new(toolbox);
+        }
+        self.toolbox_with(&base, options)
+    }
+
+    fn toolbox_with(&self, base: &Arc<Toolbox>, options: &TaskOptions) -> Arc<Toolbox> {
+        let base = base.clone();
         if options.web.is_none()
             && options.desktop.is_none()
             && options.memory.is_none()
@@ -1042,6 +1167,16 @@ impl TaskManager {
 
     /// Newest first.
     pub fn list(&self) -> Vec<TaskSummary> {
+        self.tasks()
+            .iter()
+            .rev()
+            .map(|entry| entry.lock().summary.clone())
+            .filter(|summary| !summary.quiet)
+            .collect()
+    }
+
+    /// Every conversation, including the quiet runs of watcher checks.
+    pub(crate) fn list_all(&self) -> Vec<TaskSummary> {
         self.tasks().iter().rev().map(|entry| entry.lock().summary.clone()).collect()
     }
 
@@ -1085,6 +1220,8 @@ impl TaskManager {
                 })?),
                 None => None,
             };
+        // A check works inside its own task folder, which exists only once the id is known.
+        let sandboxed = request.origin == TaskOrigin::Watcher;
         let requested = request.workdir.filter(|dir| !dir.as_os_str().is_empty()).or_else(|| {
             // A project's folder is the default for its conversations.
             project
@@ -1094,6 +1231,7 @@ impl TaskManager {
                 .filter(|dir| dir.is_dir())
         });
         let workdir = match requested {
+            _ if sandboxed => PathBuf::new(),
             Some(dir) => dir,
             None => {
                 std::fs::create_dir_all(&self.default_workdir).map_err(|error| {
@@ -1105,10 +1243,13 @@ impl TaskManager {
                 self.default_workdir.clone()
             }
         };
-        let workdir =
+        let workdir = if sandboxed {
+            workdir
+        } else {
             workdir.canonicalize().ok().filter(|dir| dir.is_dir()).map(strip_verbatim).ok_or_else(
                 || TaskError::BadRequest(format!("{} 폴더가 없습니다.", workdir.display())),
-            )?;
+            )?
+        };
         let options = self.check_options(request.options)?;
         let staged = self.staging.find(&request.uploads).map_err(upload_error)?;
         let client = (self.client)().map_err(TaskError::Unavailable)?;
@@ -1126,11 +1267,15 @@ impl TaskManager {
             }
             number += 1;
         };
+        let titled = request.title.as_deref().map(str::trim).filter(|t| !t.is_empty());
         let summary = TaskSummary {
             id: id.clone(),
             prompt: prompt.clone(),
-            title: title::default_title(&prompt),
-            title_manual: false,
+            title: titled.map_or_else(
+                || title::default_title(&prompt),
+                |t| t.chars().take(MAX_TITLE_CHARS).collect(),
+            ),
+            title_manual: titled.is_some(),
             starred: false,
             project_id: project.map(|project| project.id),
             workdir: workdir.display().to_string(),
@@ -1141,11 +1286,28 @@ impl TaskManager {
             ask_every_command: request.ask_every_command,
             attachments: Vec::new(),
             options,
+            origin: request.origin,
+            origin_ref: request.origin_ref.clone(),
+            quiet: request.quiet,
         };
         let dir = self.dirs.workspaces.join(&id);
         fs::create_dir_all(&dir).map_err(|error| {
             TaskError::Unavailable(format!("{} 폴더를 만들 수 없습니다: {error}", dir.display()))
         })?;
+        let workdir = if sandboxed {
+            let own = dir.join("work");
+            fs::create_dir_all(&own).map_err(|error| {
+                TaskError::Unavailable(format!(
+                    "{} 폴더를 만들 수 없습니다: {error}",
+                    own.display()
+                ))
+            })?;
+            own.canonicalize().map(strip_verbatim).unwrap_or(own)
+        } else {
+            workdir
+        };
+        let mut summary = summary;
+        summary.workdir = workdir.display().to_string();
         let attached = match self.staging.claim(staged, &dir.join(ATTACHMENTS_DIR)) {
             Ok(files) => files,
             Err(error) => {
@@ -1153,7 +1315,6 @@ impl TaskManager {
                 return Err(upload_error(error));
             }
         };
-        let mut summary = summary;
         summary.attachments = attached.iter().map(|file| file.info.clone()).collect();
         let lock = acquire_lock(&dir)?;
         let entry = TaskEntry::new(
@@ -1174,7 +1335,9 @@ impl TaskManager {
 
         let extra = attachments::claude_content(&absolute(&attached));
         self.spawn(&entry, client, request.ask_every_command, workdir, None, extra);
-        self.name_with_small_model(&entry, &prompt);
+        if titled.is_none() {
+            self.name_with_small_model(&entry, &prompt);
+        }
         tracing::info!(%id, "task started");
         Ok(summary)
     }
@@ -1596,6 +1759,9 @@ impl TaskManager {
                 break;
             }
             let state = entry.lock();
+            if state.summary.quiet {
+                continue;
+            }
             let found = needle
                 .snippet(&state.summary.title)
                 .map(|snippet| (Field::Title, snippet))
@@ -1649,10 +1815,13 @@ impl TaskManager {
         resume: Option<Resume>,
         extra: Vec<Block>,
     ) {
-        let options = entry.lock().summary.options.clone();
-        let settings = self.settings_for(&options, ask_every_command);
+        let (options, origin) = {
+            let state = entry.lock();
+            (state.summary.options.clone(), state.summary.origin)
+        };
+        let settings = self.settings_for(&options, ask_every_command, origin);
         let dirs = self.dirs.clone();
-        let toolbox = self.toolbox_for(&options);
+        let toolbox = self.toolbox_for(&options, origin);
         let task_entry = entry.clone();
         let manager = self.me.get().cloned();
         let (id, run, prompt, instructions) = {
@@ -1677,6 +1846,7 @@ impl TaskManager {
                 resume,
                 extra,
                 project_instructions: instructions.as_deref(),
+                mode: origin.mode(),
                 ..Task::new(&prompt, &workdir)
             };
             let result = agent::run(&client, &settings, &toolbox, &host, &dirs, task).await;

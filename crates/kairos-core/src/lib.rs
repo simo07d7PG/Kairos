@@ -8,6 +8,7 @@ pub mod error;
 pub mod logging;
 pub mod notify;
 pub mod policy;
+pub mod proactive;
 pub mod prompt;
 pub mod rules;
 pub mod secrets;

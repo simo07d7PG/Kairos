@@ -27,6 +27,7 @@ const KIND_LABEL: Record<string, string> = {
   finished: "완료",
   failed: "실패",
   notice: "알림",
+  proactive: "제안",
 };
 
 export function notificationTitle(event: Notable): string {

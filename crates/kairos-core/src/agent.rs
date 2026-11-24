@@ -230,6 +230,25 @@ pub enum AgentEvent<'a> {
         title: &'a str,
         body: &'a str,
     },
+    /// Claude added a follow-up to the backlog with `backlog_add`.
+    BacklogAdded {
+        id: &'a str,
+        title: &'a str,
+    },
+}
+
+/// How a run relates to the user, which decides what it may do.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum RunMode {
+    /// Started by the user, or by a schedule the user made.
+    #[default]
+    Normal,
+    /// Started by the heartbeat on its own. Stored "always allow" rules do not
+    /// apply, screen control is off, and nothing that needs approval goes ahead
+    /// without the user.
+    SelfStarted,
+    /// A watcher's quiet check: read-only tools only.
+    ReadOnly,
 }
 
 /// The user's side of a task: shows progress, approves actions and answers
@@ -337,6 +356,8 @@ pub struct Task<'a> {
     /// Instructions the user wrote for the project this task belongs to.
     /// Part of the system prompt, so only read when the task starts.
     pub project_instructions: Option<&'a str>,
+    /// What the run may do; only read when the task starts or resumes.
+    pub mode: RunMode,
 }
 
 impl<'a> Task<'a> {
@@ -348,6 +369,7 @@ impl<'a> Task<'a> {
             resume: None,
             extra: Vec::new(),
             project_instructions: None,
+            mode: RunMode::Normal,
         }
     }
 }
@@ -620,7 +642,7 @@ pub async fn run<H: Host>(
         return Ok(report(outcome, 0, 0.0));
     }
 
-    let offered = tools::offered(settings, toolbox);
+    let offered = tools::offered(settings, toolbox, task.mode);
     let mcp_servers: Vec<String> = toolbox
         .mcp
         .as_ref()
@@ -653,7 +675,7 @@ pub async fn run<H: Host>(
             .as_ref()
             .filter(|_| offered.skills)
             .map(|root| Skills::new(root.clone()).list());
-        prompt::system_prompt(&Environment {
+        let mut text = prompt::system_prompt(&Environment {
             os: os_name(),
             shell: shell::shell_name(),
             workdir: task.workdir,
@@ -664,9 +686,15 @@ pub async fn run<H: Host>(
             memory: offered.memory,
             skills: saved_skills.as_deref(),
             project_instructions: task.project_instructions,
-        })
+        });
+        text.push_str(&prompt::proactive_section(
+            task.mode,
+            offered.proactive,
+            offered.schedule_tools,
+        ));
+        text
     });
-    let tool_definitions = tools::definitions(settings, toolbox, offered);
+    let tool_definitions = tools::definitions(settings, toolbox, offered, task.mode);
     let mut protected = vec![dirs.root.clone()];
     if let Some(config_dir) = crate::config::path_from_env()
         .or_else(crate::config::default_config_path)
@@ -690,6 +718,8 @@ pub async fn run<H: Host>(
         stop_baseline: toolbox.desktop.as_ref().map_or(0, |d| d.stop_presses()),
         rules: crate::rules::RuleStore::new(&dirs.root),
         protected,
+        mode: task.mode,
+        data_root: dirs.root.clone(),
     };
     let mut state =
         tools::TaskState::new(screens::next_number(&ctx.screens_dir), host.task_rules());

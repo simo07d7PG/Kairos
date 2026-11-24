@@ -58,6 +58,9 @@ export const TOOL_LABEL: Record<string, string> = {
   memory: "기억",
   skill: "스킬",
   update_plan: "계획",
+  backlog_add: "할 일 제안",
+  schedule_create: "예약 만들기",
+  watcher_create: "감시 만들기",
 };
 
 const SERVER_TOOL_LABEL: Record<string, string> = {
@@ -102,6 +105,8 @@ const REASON_LABEL: Record<string, string> = {
   "every memory write needs approval": "기억 쓰기 확인",
   "skill change after reading web pages, connected tools or the screen": "외부 내용을 본 뒤의 스킬 변경",
   "every skill change needs approval": "스킬 변경 확인",
+  "creates a schedule that runs on its own and spends money": "예약 만들기 (직접 돌아가며 비용이 듦)",
+  "creates a watcher that runs on its own and may spend money": "감시 만들기 (직접 돌아가며 비용이 들 수 있음)",
 };
 
 export function reasonLabel(reason: string): string {
