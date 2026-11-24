@@ -32,3 +32,4 @@ http-body-util.workspace = true
 kairos-llm = { workspace = true, features = ["testing"] }
 tempfile.workspace = true
 tower.workspace = true
+ts-rs.workspace = true

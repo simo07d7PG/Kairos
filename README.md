@@ -257,4 +257,28 @@ cd web && npm run build     # 타입 검사 포함
 
 웹 UI만 고칠 때는 `kairos serve`를 띄운 채 `cd web && npm run dev`로 개발 서버를 쓰면 된다(API는 7878로 전달).
 
-같은 검사가 CI에서 Ubuntu와 Windows 양쪽으로 실행된다.
+같은 검사가 CI에서 Ubuntu와 Windows 양쪽으로 실행된다. CI는 그 밖에 다음도 확인한다.
+
+- **Windows 실행 점검** (`windows-app` 작업, `.github/scripts/windows-smoke.ps1`): 빌드한 `Kairos.exe`를 API 키 없이 띄워
+  `/healthz`와 `/api/info`가 응답하는지, 보이는 메인 창이 있는지 확인하고 화면을 캡처한 뒤 창을 닫아 정상 종료되는지 로그로 확인한다.
+  캡처와 로그는 `kairos-windows-smoke` 아티팩트로 올라간다.
+- **Windows 데스크톱 테스트** (`check` 작업): 실제 Windows 러너에서 화면 캡처, 확대, 마우스 이동, UI 자동화, 전경 창을 시험한다
+  (`KAIROS_DESKTOP_TESTS=1`일 때만 실행되므로 평소 `cargo test`는 건너뛴다). 캡처는 `kairos-desktop-tests` 아티팩트로 올라간다.
+- **실제 API 점검** (`real-api` 작업): 저장소 비밀값 `ANTHROPIC_API_KEY`가 있을 때만 `kairos lab api`를 실행한다. 없으면 건너뛴다.
+
+### 실제 API 점검 (`kairos lab api`)
+
+키가 있으면 로컬에서도 실행할 수 있다. 작은 모델(`--model`로 변경)로 아주 짧은 업무 하나를 에이전트 루프로 보내
+스트리밍, 모델 응답, 셸 도구 왕복, 비용 기록을 점검한다. 임시 폴더에서 실행하며 비용 상한은 코드에서 0.25달러로 고정되어 있다.
+키는 출력하지 않는다.
+
+### API 타입 생성
+
+`web/src/generated/api.ts`는 서버의 Rust 타입(`crates/kairos-server`)에서 `ts-rs`로 생성한다(손으로 고치지 않는다).
+서버 API 타입을 바꾸면 다시 생성해 커밋한다.
+
+```sh
+KAIROS_UPDATE_TYPES=1 cargo test -p kairos-server typegen
+```
+
+커밋된 파일이 오래되면 `cargo test`가 실패하므로 CI가 어긋남을 잡는다. `web/src/types.ts`는 이 파일을 다시 내보내고 `ACTIVE`, `RESUMABLE` 같은 화면용 값만 둔다.

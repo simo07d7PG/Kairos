@@ -51,6 +51,19 @@ jobs:
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Test
         run: cargo test --workspace --locked
+      # Drives the real Windows desktop (screenshot, cursor, UI Automation) on the runner.
+      - name: Desktop tests
+        if: runner.os == 'Windows'
+        env:
+          KAIROS_DESKTOP_TESTS: "1"
+          KAIROS_DESKTOP_TESTS_OUT: ${{ runner.temp }}\kairos-desktop-tests
+        run: cargo test -p kairos-desktop --test windows_live --locked -- --test-threads=1 --nocapture
+      - uses: actions/upload-artifact@v4
+        if: always() && runner.os == 'Windows'
+        with:
+          name: kairos-desktop-tests
+          path: ${{ runner.temp }}\kairos-desktop-tests
+          if-no-files-found: warn
 
   # Downloadable Windows build: double-click Kairos.exe, no build needed.
   windows-app:
@@ -84,3 +97,38 @@ jobs:
           name: kairos-windows
           path: dist/
           if-no-files-found: error
+      # Starts the app with no API key, checks the server and the window, and screenshots it.
+      - name: Launch check
+        shell: pwsh
+        run: .github/scripts/windows-smoke.ps1
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: kairos-windows-smoke
+          path: |
+            ${{ runner.temp }}\kairos-smoke\shots
+            ${{ runner.temp }}\kairos-smoke\data\logs
+            ${{ runner.temp }}\kairos-smoke\summary.txt
+          if-no-files-found: warn
+
+  # Optional: one tiny real API request, only when the repository has the ANTHROPIC_API_KEY secret.
+  real-api:
+    name: Real API check
+    runs-on: ubuntu-latest
+    env:
+      HAS_KEY: ${{ secrets.ANTHROPIC_API_KEY != '' }}
+    steps:
+      - name: Skipped without ANTHROPIC_API_KEY
+        if: env.HAS_KEY != 'true'
+        run: echo "ANTHROPIC_API_KEY is not set; skipping."
+      - uses: actions/checkout@v4
+        if: env.HAS_KEY == 'true'
+      - uses: dtolnay/rust-toolchain@stable
+        if: env.HAS_KEY == 'true'
+      - uses: Swatinem/rust-cache@v2
+        if: env.HAS_KEY == 'true'
+      - name: kairos lab api
+        if: env.HAS_KEY == 'true'
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+        run: cargo run --locked -p kairos-cli -- lab api

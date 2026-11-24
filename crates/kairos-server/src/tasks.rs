@@ -39,6 +39,7 @@ const MAX_PROMPT_CHARS: usize = 50_000;
 const MAX_LOADED: usize = 200;
 const SNAPSHOT_FILE: &str = "task.json";
 
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Status {
@@ -73,6 +74,7 @@ impl Status {
     }
 }
 
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum TaskEvent {
@@ -109,19 +111,23 @@ pub enum TaskEvent {
         reason: String,
     },
     ApprovalRequested {
+        #[cfg_attr(test, ts(type = "number"))]
         id: u64,
         action: String,
         reasons: Vec<String>,
     },
     ApprovalResolved {
+        #[cfg_attr(test, ts(type = "number"))]
         id: u64,
         approved: bool,
     },
     QuestionAsked {
+        #[cfg_attr(test, ts(type = "number"))]
         id: u64,
         question: String,
     },
     QuestionAnswered {
+        #[cfg_attr(test, ts(type = "number"))]
         id: u64,
         answer: Option<String>,
     },
@@ -139,6 +145,7 @@ pub enum TaskEvent {
     },
 }
 
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TaskSummary {
     pub id: String,
@@ -151,6 +158,7 @@ pub struct TaskSummary {
     pub ask_every_command: bool,
 }
 
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TaskSnapshot {
     pub task: TaskSummary,

@@ -9,6 +9,8 @@
 mod keys;
 mod start;
 mod tasks;
+#[cfg(test)]
+mod typegen;
 mod web;
 
 use std::{fs, future::Future, io, net::SocketAddr, path::Path, sync::Arc};
@@ -171,6 +173,7 @@ fn task_error(failure: TaskError) -> Response {
     }
 }
 
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Serialize)]
 struct Info {
     version: &'static str,
@@ -180,6 +183,7 @@ struct Info {
     data_dir: String,
     api_key: bool,
     /// `"env"` or `"store"`; the environment variable wins over the store.
+    #[cfg_attr(test, ts(type = "\"env\" | \"store\" | null"))]
     key_source: Option<&'static str>,
     /// Whether this PC can save a key from the UI.
     can_save_key: bool,
@@ -191,6 +195,7 @@ struct Info {
     mcp: Vec<McpInfo>,
 }
 
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Serialize)]
 struct McpInfo {
     name: String,
@@ -236,6 +241,8 @@ async fn info(State(state): State<AppState>) -> Json<Info> {
     })
 }
 
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, ts(rename = "Skill"))]
 #[derive(Serialize)]
 struct SkillItem {
     name: String,
@@ -265,6 +272,8 @@ async fn list_skills(State(state): State<AppState>) -> Json<Vec<SkillItem>> {
     )
 }
 
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, ts(rename = "SaveKeyBody"))]
 #[derive(Deserialize)]
 struct KeyBody {
     key: String,
@@ -315,10 +324,13 @@ async fn list_tasks(State(state): State<AppState>) -> Json<Vec<TaskSummary>> {
     Json(state.tasks().list())
 }
 
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, ts(rename = "CreateTaskBody"))]
 #[derive(Deserialize)]
 struct CreateTask {
     prompt: String,
     #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
     workdir: Option<String>,
     #[serde(default)]
     ask_every_command: bool,
@@ -382,6 +394,7 @@ async fn resume_task(State(state): State<AppState>, UrlPath(id): UrlPath<String>
     }
 }
 
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Deserialize)]
 struct MessageBody {
     text: String,
@@ -398,6 +411,7 @@ async fn send_message(
     }
 }
 
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Deserialize)]
 struct ApprovalBody {
     approved: bool,
@@ -414,6 +428,7 @@ async fn approve(
     }
 }
 
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Deserialize)]
 struct AnswerBody {
     answer: String,
