@@ -8,7 +8,10 @@
 use std::{
     fs,
     path::{Component, Path, PathBuf},
-    sync::atomic::{AtomicU64, Ordering},
+    sync::{
+        Mutex, PoisonError,
+        atomic::{AtomicU64, Ordering},
+    },
 };
 
 use serde_json::Value;
@@ -117,13 +120,16 @@ pub struct Editor {
     root: PathBuf,
     backup_dir: Option<PathBuf>,
     backups: AtomicU64,
+    /// Held across each change (read, back up, write), so helpers editing at
+    /// the same time cannot overwrite each other's edits.
+    writing: Mutex<()>,
 }
 
 impl Editor {
     /// `root` is the working directory; `backup_dir` receives a copy of
     /// every file before it is overwritten or edited.
     pub fn new(root: PathBuf, backup_dir: Option<PathBuf>) -> Self {
-        Self { root, backup_dir, backups: AtomicU64::new(0) }
+        Self { root, backup_dir, backups: AtomicU64::new(0), writing: Mutex::new(()) }
     }
 
     pub fn resolve(&self, path: &str) -> PathBuf {
@@ -139,6 +145,8 @@ impl Editor {
 
     pub fn execute(&self, command: &Command) -> Result<String, String> {
         let path = self.resolve(command.path());
+        let _writing =
+            command.writes().then(|| self.writing.lock().unwrap_or_else(PoisonError::into_inner));
         match command {
             Command::View { range, .. } => self.view(&path, *range),
             Command::Create { text, .. } => self.create(&path, text),
@@ -435,6 +443,32 @@ mod tests {
 
     fn run(editor: &Editor, input: Value) -> Result<String, String> {
         editor.execute(&Command::parse(&input)?)
+    }
+
+    #[test]
+    fn concurrent_edits_of_one_file_are_not_lost() {
+        let (dir, editor) = setup();
+        let lines: String = (0..16).map(|i| format!("line {i}\n")).collect();
+        run(&editor, json!({"command": "create", "path": "shared.txt", "file_text": lines}))
+            .expect("create");
+        std::thread::scope(|scope| {
+            for i in 0..16 {
+                let editor = &editor;
+                scope.spawn(move || {
+                    run(
+                        editor,
+                        json!({"command": "str_replace", "path": "shared.txt",
+                            "old_str": format!("line {i}\n"), "new_str": format!("edited {i}\n")}),
+                    )
+                    .expect("edit");
+                });
+            }
+        });
+        let text = fs::read_to_string(dir.path().join("work/shared.txt")).expect("read");
+        assert_eq!(text.matches("edited").count(), 16, "{text}");
+        // Every change backed up the file first, under its own number.
+        let backups = fs::read_dir(dir.path().join("backups")).expect("backups").count();
+        assert_eq!(backups, 16);
     }
 
     #[test]

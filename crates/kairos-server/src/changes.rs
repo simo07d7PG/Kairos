@@ -65,6 +65,33 @@ pub fn edited_paths(messages: &[Message]) -> Vec<String> {
     paths
 }
 
+/// Paths the run's helpers wrote to, read from the transcripts in the task's `helpers` folder that
+/// were saved since `since`.
+pub fn helper_edited_paths(task_dir: &Path, since: SystemTime) -> Vec<String> {
+    let Ok(entries) = fs::read_dir(task_dir.join(kairos_core::agent::HELPERS_DIR)) else {
+        return Vec::new();
+    };
+    let cutoff = since.checked_sub(SLACK).unwrap_or(SystemTime::UNIX_EPOCH);
+    let mut paths: Vec<String> = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let recent = entry.metadata().and_then(|m| m.modified()).is_ok_and(|time| time >= cutoff);
+        if !recent || path.extension().and_then(|e| e.to_str()) != Some("json") {
+            continue;
+        }
+        let Ok(text) = fs::read_to_string(&path) else { continue };
+        let Ok(transcript) = serde_json::from_str::<kairos_core::agent::Transcript>(&text) else {
+            continue;
+        };
+        for edited in edited_paths(&transcript.messages) {
+            if !paths.contains(&edited) {
+                paths.push(edited);
+            }
+        }
+    }
+    paths
+}
+
 /// Files changed since `since`, newest first: the edited paths plus whatever
 /// the scan finds. Only regular files that really live inside `workdir`.
 pub fn collect(workdir: &Path, since: SystemTime, edited: &[String]) -> Vec<ChangedFile> {

@@ -1,12 +1,14 @@
 // 배운 절차: skills Kairos saved from earlier work, to read, edit, rename,
 // delete and restore from their history.
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { AuthError, api } from "./api";
-import { formatDateTime, formatTime } from "./format";
+import { downloadBlob } from "./download";
+import { formatDateTime, formatSize, formatTime } from "./format";
 import { Icon } from "./icons";
 import { HistoryPanel, MarkdownEditor } from "./Library";
-import type { DeletedItem, HistoryItem, Info, Skill } from "./types";
+import { SkillImportDialog } from "./SkillImportDialog";
+import type { DeletedItem, HistoryItem, ImportPreview, ImportResult, Info, Skill, SkillFile } from "./types";
 
 type Pane = "edit" | "history";
 
@@ -32,6 +34,9 @@ export function SettingsSkills({ info, onAuthError }: Props) {
   const [history, setHistory] = useState<HistoryItem[] | null>(null);
   const [renaming, setRenaming] = useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [importing, setImporting] = useState<ImportPreview | null>(null);
+  const [files, setFiles] = useState<SkillFile[]>([]);
+  const picker = useRef<HTMLInputElement>(null);
 
   const fail = useCallback(
     (err: unknown) => {
@@ -77,11 +82,13 @@ export function SettingsSkills({ info, onAuthError }: Props) {
     setHistory(null);
     setDescription("");
     setContent("");
+    setFiles([]);
     try {
       const detail = await api.skill(next);
       setDescription(detail.description);
       setContent(detail.content);
       setSaved({ description: detail.description, content: detail.content });
+      setFiles(detail.files);
     } catch (err) {
       if (err instanceof AuthError) onAuthError();
       else setLoadError(err instanceof Error ? err.message : String(err));
@@ -200,6 +207,48 @@ export function SettingsSkills({ info, onAuthError }: Props) {
     }
   }
 
+  async function exportSkills(target: string[] | "all") {
+    if (busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const { blob, name: file } = await api.exportSkills(target);
+      downloadBlob(file, blob);
+      setNotice(`${file} 파일로 내보냈습니다. 폴더마다 SKILL.md가 들어 있어 다른 Claude 제품의 Agent Skills와 같은 형식입니다.`);
+    } catch (err) {
+      fail(err);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function chooseFile(file: File | undefined) {
+    if (!file || busy) return;
+    if (!leave()) return;
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      setImporting(await api.previewSkillImport(file));
+    } catch (err) {
+      fail(err);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function imported(result: ImportResult) {
+    setImporting(null);
+    const done = result.outcomes.filter((o) => o.result !== "skipped" && o.result !== "failed");
+    const failed = result.outcomes.filter((o) => o.result === "failed");
+    const skipped = result.outcomes.filter((o) => o.result === "skipped").length;
+    setNotice(`스킬 ${done.length}개를 가져왔습니다${skipped > 0 ? ` (건너뜀 ${skipped}개)` : ""}. 변경 기록에 '가져옴'으로 남았습니다.`);
+    if (failed.length > 0) setError(failed.map((o) => `${o.name}: ${o.detail}`).join(" / "));
+    setHistory(null);
+    setName(null);
+    await reload();
+  }
+
   async function bringBack(item: DeletedItem) {
     setBusy(true);
     setError(null);
@@ -255,7 +304,7 @@ export function SettingsSkills({ info, onAuthError }: Props) {
       <h3>배운 절차 (스킬)</h3>
       <p className="hint">
         어려웠던 업무를 해결하면 Kairos가 절차로 저장해 다음에 다시 씁니다. 여기서 직접 고치거나 지울 수 있고, 모든 변경은 기록에 남아 되돌릴 수
-        있습니다.
+        있습니다. 파일(.zip 또는 SKILL.md)로 가져오고 내보낼 수도 있습니다. 가져오기는 이 화면에서 직접 할 때만 되며, Claude는 할 수 없습니다.
         {!info.skills && " 지금은 스킬 기능이 꺼져 있어서 새 대화에서는 쓰지 않습니다."}
       </p>
       {notice && (
@@ -273,6 +322,31 @@ export function SettingsSkills({ info, onAuthError }: Props) {
           <button type="button" className="secondary compact" onClick={startNew}>
             <Icon name="plus" size={14} /> 새 스킬
           </button>
+          <div className="exchange-row">
+            <button type="button" className="secondary compact" disabled={busy} onClick={() => picker.current?.click()}>
+              <Icon name="upload" size={14} /> 가져오기
+            </button>
+            <button
+              type="button"
+              className="secondary compact"
+              disabled={busy || !skills || skills.length === 0}
+              onClick={() => void exportSkills("all")}
+            >
+              <Icon name="download" size={14} /> 모두 내보내기
+            </button>
+            <input
+              ref={picker}
+              type="file"
+              hidden
+              accept=".zip,.md,application/zip,text/markdown"
+              aria-label="가져올 스킬 파일"
+              onChange={(event) => {
+                const file = event.target.files?.[0];
+                event.target.value = "";
+                void chooseFile(file);
+              }}
+            />
+          </div>
           {skills === null ? (
             <p className="hint">불러오는 중…</p>
           ) : skills.length === 0 ? (
@@ -360,6 +434,9 @@ export function SettingsSkills({ info, onAuthError }: Props) {
                     <button type="button" className="link" onClick={() => setRenaming(name)}>
                       이름 바꾸기
                     </button>
+                    <button type="button" className="link" disabled={busy} onClick={() => void exportSkills([name])}>
+                      내보내기 (.zip)
+                    </button>
                   </>
                 ) : (
                   <form
@@ -390,6 +467,7 @@ export function SettingsSkills({ info, onAuthError }: Props) {
               {pane === "edit" ? (
                 <>
                   {form}
+                  {files.length > 0 && <SupportFiles name={name} files={files} />}
                   <div className="dialog-actions">
                     {confirmDelete ? (
                       <>
@@ -437,6 +515,45 @@ export function SettingsSkills({ info, onAuthError }: Props) {
           )}
         </div>
       </div>
+      {importing && (
+        <SkillImportDialog
+          preview={importing}
+          existing={(skills ?? []).map((skill) => skill.name)}
+          onDone={(result) => void imported(result)}
+          onClose={() => setImporting(null)}
+          onAuthError={onAuthError}
+        />
+      )}
     </section>
+  );
+}
+
+/** Text files saved with a skill (from an import). Claude reads them with the skill; here they are read-only. */
+function SupportFiles({ name, files }: { name: string; files: SkillFile[] }) {
+  const [texts, setTexts] = useState<Record<string, string>>({});
+  async function load(path: string) {
+    if (texts[path] !== undefined) return;
+    try {
+      const file = await api.skillFile(name, path);
+      setTexts((current) => ({ ...current, [path]: file.text }));
+    } catch (err) {
+      setTexts((current) => ({ ...current, [path]: err instanceof Error ? err.message : String(err) }));
+    }
+  }
+  return (
+    <div className="support-files">
+      <h5>보조 파일 {files.length}개</h5>
+      <p className="hint">스킬과 함께 저장된 글자 파일입니다. Claude가 스킬을 열 때 목록을 보고 필요하면 읽습니다. 여기서는 읽기만 할 수 있습니다.</p>
+      {files.map((file) => (
+        <details key={file.path} onToggle={(event) => event.currentTarget.open && void load(file.path)}>
+          <summary>
+            <code>{file.path}</code> <span className="muted">({formatSize(file.size)})</span>
+          </summary>
+          <pre className="import-text" tabIndex={0}>
+            {texts[file.path] ?? "불러오는 중…"}
+          </pre>
+        </details>
+      ))}
+    </div>
   );
 }

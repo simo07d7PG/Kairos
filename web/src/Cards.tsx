@@ -31,6 +31,14 @@ export function ApprovalCard({
   return (
     <section ref={ref} className={`card approval ${waiting ? "waiting" : ""}`} aria-label="승인 요청" role={waiting ? "alert" : undefined}>
       <h2>{waiting ? "승인이 필요합니다" : "승인 요청"}</h2>
+      {item.helper && (
+        <p className="asker">
+          <Icon name="users" size={14} />
+          <span>
+            도우미 {item.helper.id} · <strong>{item.helper.title}</strong>
+          </span>
+        </p>
+      )}
       <div className="reasons">
         {item.reasons.map((reason) => (
           <span key={reason} className="chip attention">

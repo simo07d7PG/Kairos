@@ -1,6 +1,7 @@
 //! Tool definitions sent to Claude and the code that runs each tool call.
 
 use std::{
+    future::Future,
     path::{Path, PathBuf},
     sync::{
         Arc,
@@ -48,6 +49,7 @@ pub(super) const UI_TOOL: &str = "ui_elements";
 pub(super) const BACKLOG_TOOL: &str = "backlog_add";
 pub(super) const SCHEDULE_TOOL: &str = "schedule_create";
 pub(super) const WATCHER_TOOL: &str = "watcher_create";
+pub(super) const DELEGATE_TOOL: &str = "delegate";
 /// Follow-ups one run may add to the backlog.
 const MAX_BACKLOG_PER_RUN: usize = 3;
 pub(super) const COMPUTER_TOOLSET: &str = "computer";
@@ -115,6 +117,7 @@ pub fn builtin_tool_names() -> Vec<String> {
         BACKLOG_TOOL,
         SCHEDULE_TOOL,
         WATCHER_TOOL,
+        DELEGATE_TOOL,
         COMPUTER_TOOLSET,
         TOOL_SEARCH_TOOL,
         editor::TOOL_NAME,
@@ -142,6 +145,10 @@ pub(super) struct Offered {
     pub proactive: bool,
     /// The schedule and watcher tools, which need the user's approval.
     pub schedule_tools: bool,
+    /// The `delegate` tool.
+    pub delegate: bool,
+    /// The tools are for a helper: no questions, plan or notes.
+    pub helper: bool,
 }
 
 pub(super) fn offered(settings: &Settings, toolbox: &Toolbox, mode: RunMode) -> Offered {
@@ -157,6 +164,11 @@ pub(super) fn offered(settings: &Settings, toolbox: &Toolbox, mode: RunMode) -> 
         wsl: toolbox.wsl.is_some() && mode != RunMode::ReadOnly,
         proactive: toolbox.proactive,
         schedule_tools: toolbox.proactive && mode == RunMode::Normal,
+        // Only runs the user started may spend on helpers.
+        delegate: mode == RunMode::Normal
+            && settings.agents.max_per_task > 0
+            && settings.agents.max_parallel > 0,
+        helper: false,
     }
 }
 
@@ -221,8 +233,10 @@ pub(super) fn definitions(
             },
         }));
     }
-    tools.extend([
-        json!({"type": editor::TOOL_TYPE, "name": editor::TOOL_NAME}),
+    tools.push(json!({"type": editor::TOOL_TYPE, "name": editor::TOOL_NAME}));
+    // A helper cannot reach the user; its brief and report are its whole channel.
+    if !offered.helper {
+        tools.extend([
         json!({
             "name": ASK_TOOL,
             "description": "Ask the user a question and wait for the answer. Call this only when you \
@@ -283,6 +297,10 @@ pub(super) fn definitions(
             },
         }),
     ]);
+    }
+    if offered.delegate {
+        tools.push(delegate_definition(settings));
+    }
     if offered.proactive {
         tools.push(backlog_definition());
     }
@@ -348,6 +366,48 @@ pub(super) fn definitions(
 /// many, and the model can search. Where it cannot, every tool is listed.
 pub(super) fn use_tool_search(settings: &Settings, snapshot: &McpSnapshot, offered: usize) -> bool {
     offered > 0 && snapshot.wants_search() && tool_search_supported(&settings.model)
+}
+
+fn delegate_definition(settings: &Settings) -> Value {
+    json!({
+        "name": DELEGATE_TOOL,
+        "description": format!(
+            "Hand independent pieces of the task to helper agents that work at the same time, and get each \
+             helper's final report back when all have finished. Each helper is a separate conversation that \
+             sees only its brief, works in the same working folder with your tools (no questions to the user, \
+             no screen, no plan, no further helpers; memory and skills are read-only) and ends with a report. \
+             Everything a helper spends counts toward this task's budget. Up to {} helpers run at once and \
+             this task may start {} in total. Use it for independent sub-tasks, broad searches, or work whose \
+             intermediate output would flood this conversation. Do not use it for small tasks, for steps that \
+             depend on each other, or for anything that needs the screen. Briefs must be self-contained: say \
+             what to do, where, what to produce and how to report, because a helper knows nothing else. Give \
+             helpers that change files their own `paths` so they do not collide.",
+            settings.agents.max_parallel, settings.agents.max_per_task
+        ),
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "helpers": {
+                    "type": "array",
+                    "description": "The helpers to start, all in this one call.",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "title": {"type": "string", "description": "A short name for the piece of work (up to 60 characters)."},
+                            "brief": {"type": "string", "description": "Complete instructions for this helper, written so they stand on their own."},
+                            "paths": {
+                                "type": "array",
+                                "items": {"type": "string"},
+                                "description": "Optional: files or folders only this helper may change. Two helpers may not own the same place.",
+                            },
+                        },
+                        "required": ["title", "brief"],
+                    },
+                },
+            },
+            "required": ["helpers"],
+        },
+    })
 }
 
 fn backlog_definition() -> Value {
@@ -422,7 +482,8 @@ fn skill_definition() -> Value {
              has a short name, a one-line description of what it does and when to use it, and Markdown \
              instructions (what it is for, prerequisites, exact steps or commands, pitfalls). Names use lowercase \
              letters, digits and hyphens (up to {} characters); descriptions are up to {} characters; \
-             instructions up to {} KB.",
+             instructions up to {} KB. A skill may also carry supporting text files, which `view` lists; read one \
+             with `view` and `path`.",
             skills::MAX_NAME_CHARS,
             skills::MAX_DESCRIPTION_CHARS,
             skills::MAX_BODY_BYTES / 1024
@@ -432,6 +493,7 @@ fn skill_definition() -> Value {
             "properties": {
                 "command": {"type": "string", "enum": ["view", "save", "delete"]},
                 "name": {"type": "string", "description": "The skill's name."},
+                "path": {"type": "string", "description": "`view` only: a supporting file of the skill to read (listed when you view the skill)."},
                 "description": {"type": "string", "description": "`save` only: one line saying what the skill does and when to use it."},
                 "content": {"type": "string", "description": "`save` only: the Markdown instructions, without a frontmatter block."},
             },
@@ -458,6 +520,8 @@ pub(super) struct TaskState {
     notes: notice::Limiter,
     /// Follow-ups this run added to the backlog.
     backlog_added: usize,
+    /// Helpers this run has started.
+    helpers: usize,
 }
 
 impl TaskState {
@@ -467,6 +531,28 @@ impl TaskState {
 
     pub(super) fn saw_outside_content(&mut self) {
         self.outside_content = true;
+    }
+
+    pub(super) fn saw_outside(&self) -> bool {
+        self.outside_content
+    }
+
+    pub(super) fn helpers_started(&self) -> usize {
+        self.helpers
+    }
+
+    pub(super) fn add_helpers(&mut self, count: usize) {
+        self.helpers += count;
+    }
+
+    pub(super) fn session_rules(&self) -> &[RuleSpec] {
+        &self.session_rules
+    }
+
+    pub(super) fn add_session_rule(&mut self, rule: RuleSpec) {
+        if !self.session_rules.contains(&rule) {
+            self.session_rules.push(rule);
+        }
     }
 }
 
@@ -485,6 +571,7 @@ pub(super) fn has_outside_content(messages: &[Message]) -> bool {
         block.as_tool_use().is_some_and(|tool| {
             tool.name.starts_with(mcp::TOOL_PREFIX)
                 || tool.name == UI_TOOL
+                || tool.name == DELEGATE_TOOL
                 || (tool.toolset == Some(COMPUTER_TOOLSET)
                     && matches!(tool.name, "screenshot" | "zoom"))
         })
@@ -514,6 +601,9 @@ pub(super) struct Context<'a, H> {
     pub mode: RunMode,
     /// The data directory, where the backlog, schedules and watchers live.
     pub data_root: PathBuf,
+    /// The call comes from a helper: memory and skills are read-only, and
+    /// rules chosen for the conversation are looked up in the host as well.
+    pub is_helper: bool,
 }
 
 impl<H> Context<'_, H> {
@@ -578,9 +668,19 @@ pub(super) fn describe(tool: &ToolUse<'_>) -> (String, String) {
             format!("{} {path}", field("command"))
         }
         skills::TOOL_NAME => format!("{} {}", field("command"), field("name")),
+        DELEGATE_TOOL => delegate_summary(tool.input),
         _ => String::new(),
     };
     (tool.name.to_owned(), summary)
+}
+
+fn delegate_summary(input: &Value) -> String {
+    let titles: Vec<&str> = input
+        .get("helpers")
+        .and_then(Value::as_array)
+        .map(|list| list.iter().filter_map(|h| h.get("title").and_then(Value::as_str)).collect())
+        .unwrap_or_default();
+    format!("{} helpers: {}", titles.len(), preview(&titles.join(", "), 200))
 }
 
 fn preview(text: &str, max: usize) -> String {
@@ -597,29 +697,33 @@ pub(super) async fn execute<H: Host>(
     state: &mut TaskState,
     tool: &ToolUse<'_>,
 ) -> Step {
+    announced(ctx, tool, dispatch(ctx, state, tool)).await
+}
+
+/// Tools a helper may not use, whatever it was offered.
+fn closed_to_helpers(name: &str) -> bool {
+    matches!(
+        name,
+        ASK_TOOL
+            | PLAN_TOOL
+            | NOTIFY_TOOL
+            | BACKLOG_TOOL
+            | SCHEDULE_TOOL
+            | WATCHER_TOOL
+            | UI_TOOL
+            | DELEGATE_TOOL
+    )
+}
+
+/// Tells the host a call started, waits for `run`, and tells it how the call ended.
+pub(super) async fn announced<H: Host>(
+    ctx: &Context<'_, H>,
+    tool: &ToolUse<'_>,
+    run: impl Future<Output = Step>,
+) -> Step {
     let (name, summary) = describe(tool);
     ctx.host.event(AgentEvent::ToolStarted { name: &name, summary: &summary });
-    let step = if tool.toolset == Some(COMPUTER_TOOLSET) {
-        run_computer(ctx, state, tool.name, tool.input).await
-    } else if tool.name.starts_with(mcp::TOOL_PREFIX) {
-        run_mcp(ctx, state, tool.name, tool.input).await
-    } else {
-        match tool.name {
-            SHELL_TOOL => run_shell(ctx, state, tool.input, false).await.into(),
-            WSL_TOOL => run_shell(ctx, state, tool.input, true).await.into(),
-            editor::TOOL_NAME => run_editor(ctx, state, tool.input).await.into(),
-            ASK_TOOL => ask_user(ctx, tool.input).await.into(),
-            PLAN_TOOL => update_plan(ctx, tool.input).into(),
-            NOTIFY_TOOL => notify_user(ctx, state, tool.input).into(),
-            memory::TOOL_NAME => run_memory(ctx, state, tool.input).await,
-            skills::TOOL_NAME => run_skill(ctx, state, tool.input).await.into(),
-            UI_TOOL => run_ui_elements(ctx, state, tool.input).await,
-            BACKLOG_TOOL => add_backlog(ctx, state, tool.input).into(),
-            SCHEDULE_TOOL => create_schedule(ctx, state, tool.input).await.into(),
-            WATCHER_TOOL => create_watcher(ctx, state, tool.input).await.into(),
-            other => text(format!("Unknown tool `{other}`."), true),
-        }
-    };
+    let step = run.await;
     if let Step::Done { content, is_error } = &step {
         let output = match content {
             Value::String(text) => preview(text, PREVIEW_CHARS),
@@ -639,6 +743,43 @@ pub(super) async fn execute<H: Host>(
     step
 }
 
+async fn dispatch<H: Host>(
+    ctx: &Context<'_, H>,
+    state: &mut TaskState,
+    tool: &ToolUse<'_>,
+) -> Step {
+    if ctx.is_helper && (closed_to_helpers(tool.name) || tool.toolset == Some(COMPUTER_TOOLSET)) {
+        return text(
+            format!(
+                "`{}` is not available to helpers. Put what you need from the user or the lead in your final report.",
+                tool.name
+            ),
+            true,
+        );
+    }
+    if tool.toolset == Some(COMPUTER_TOOLSET) {
+        run_computer(ctx, state, tool.name, tool.input).await
+    } else if tool.name.starts_with(mcp::TOOL_PREFIX) {
+        run_mcp(ctx, state, tool.name, tool.input).await
+    } else {
+        match tool.name {
+            SHELL_TOOL => run_shell(ctx, state, tool.input, false).await.into(),
+            WSL_TOOL => run_shell(ctx, state, tool.input, true).await.into(),
+            editor::TOOL_NAME => run_editor(ctx, state, tool.input).await.into(),
+            ASK_TOOL => ask_user(ctx, tool.input).await.into(),
+            PLAN_TOOL => update_plan(ctx, tool.input).into(),
+            NOTIFY_TOOL => notify_user(ctx, state, tool.input).into(),
+            memory::TOOL_NAME => run_memory(ctx, state, tool.input).await,
+            skills::TOOL_NAME => run_skill(ctx, state, tool.input).await.into(),
+            UI_TOOL => run_ui_elements(ctx, state, tool.input).await,
+            BACKLOG_TOOL => add_backlog(ctx, state, tool.input).into(),
+            SCHEDULE_TOOL => create_schedule(ctx, state, tool.input).await.into(),
+            WATCHER_TOOL => create_watcher(ctx, state, tool.input).await.into(),
+            other => text(format!("Unknown tool `{other}`."), true),
+        }
+    }
+}
+
 /// Asks the user about an action unless a rule already covers it. `probe`
 /// describes the action for rule matching; `request.offer` is what the user
 /// may remember. Returns whether the action may go ahead.
@@ -649,7 +790,11 @@ async fn confirm<H: Host>(
     probe: Option<Probe<'_>>,
 ) -> bool {
     if let Some(probe) = &probe {
-        if let Some(rule) = state.session_rules.iter().find(|rule| rule.matches(probe)) {
+        // Rules a helper (or the parent) allowed for the conversation reach the others as well.
+        let shared = if ctx.is_helper { ctx.host.task_rules() } else { Vec::new() };
+        if let Some(rule) =
+            state.session_rules.iter().chain(shared.iter()).find(|rule| rule.matches(probe))
+        {
             ctx.host.event(AgentEvent::AutoApproved {
                 action: &request.action,
                 rule,
@@ -822,6 +967,8 @@ fn notify_user<H: Host>(
     Ok("The user was notified.".to_owned())
 }
 
+const HELPER_READ_ONLY: &str = "Not allowed: memory and skills are read-only for helpers. Put what is worth keeping in your final report; the lead decides what to save.";
+
 const READ_ONLY_REFUSAL: &str = "Not allowed: this is a read-only background check. It can read, search and notify, but it cannot change anything.";
 
 fn add_backlog<H: Host>(
@@ -991,6 +1138,9 @@ async fn run_memory<H: Host>(ctx: &Context<'_, H>, state: &mut TaskState, input:
     if ctx.mode == RunMode::ReadOnly && memory::write_preview(input, 1).is_some() {
         return text(READ_ONLY_REFUSAL, true);
     }
+    if ctx.is_helper && memory::is_write(input) {
+        return text(HELPER_READ_ONLY, true);
+    }
     if let Some(preview) = memory::write_preview(input, MEMORY_PREVIEW_CHARS) {
         let reason = match ctx.settings.memory_approval {
             MemoryApproval::Auto => None,
@@ -1043,6 +1193,9 @@ async fn run_skill<H: Host>(
     // the same protection. Malformed changes have no preview and fail below.
     if ctx.mode == RunMode::ReadOnly && skills::write_preview(input, 1).is_some() {
         return Err(READ_ONLY_REFUSAL.to_owned());
+    }
+    if ctx.is_helper && skills::is_write(input) {
+        return Err(HELPER_READ_ONLY.to_owned());
     }
     if let Some(preview) = skills::write_preview(input, MEMORY_PREVIEW_CHARS) {
         let reason = match ctx.settings.memory_approval {

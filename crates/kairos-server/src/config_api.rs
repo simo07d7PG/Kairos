@@ -44,6 +44,7 @@ struct Field {
 }
 
 const EFFORTS: &[&str] = &["low", "medium", "high", "xhigh", "max"];
+const AGENT_EFFORTS: &[&str] = &["same", "low", "medium", "high", "xhigh", "max"];
 const SHELL: &[&str] = &["auto", "ask"];
 const DESKTOP: &[&str] = &["ask_once", "ask", "auto"];
 const MEMORY: &[&str] = &["guarded", "ask", "auto"];
@@ -65,6 +66,11 @@ const FIELDS: &[Field] = &[
     field("llm.refusal_fallback", "model", Kind::Bool, false),
     field("llm.small_model", "model", Kind::Model, false),
     field("llm.auto_title", "model", Kind::Bool, false),
+    field("agents.max_parallel", "agents", Kind::Int { min: 1, max: 16 }, false),
+    field("agents.max_per_task", "agents", Kind::Int { min: 1, max: 64 }, false),
+    field("agents.max_turns", "agents", Kind::Int { min: 1, max: 1000 }, false),
+    field("agents.model", "agents", Kind::Model, false),
+    field("agents.effort", "agents", Kind::Choice(AGENT_EFFORTS), false),
     field("budget.daily_usd", "budget", Kind::Float, false),
     field("budget.per_task_usd", "budget", Kind::Float, false),
     field("server.max_running_tasks", "budget", Kind::Int { min: 1, max: 64 }, false),
@@ -246,6 +252,10 @@ fn check(def: &Field, value: &Value) -> Result<Option<Value>, String> {
         Kind::Text | Kind::Model => {
             let Some(text) = value.as_str() else { return bad("글자로 입력하세요.") };
             let text = text.trim();
+            // Empty helper model: the task's own model.
+            if text.is_empty() && def.key == "agents.model" {
+                return Ok(None);
+            }
             if text.is_empty() {
                 return bad("값을 입력하세요.");
             }
@@ -360,6 +370,10 @@ fn issue_message(key: &str, english: &str) -> String {
         "llm.model" => "모델 이름을 입력하세요.".to_owned(),
         "llm.max_tokens" => "1 이상 128000 이하여야 합니다.".to_owned(),
         "llm.max_turns" => "1 이상이어야 합니다.".to_owned(),
+        "agents.max_parallel" => "1 이상 16 이하여야 합니다.".to_owned(),
+        "agents.max_per_task" => "1 이상 64 이하여야 합니다.".to_owned(),
+        "agents.max_turns" => "1 이상 1000 이하여야 합니다.".to_owned(),
+        "agents.effort" => "목록에 있는 값을 고르세요.".to_owned(),
         "llm.compact_at_tokens" => "0(끄기) 또는 50000 이상이어야 합니다.".to_owned(),
         "server.max_running_tasks" => "1 이상이어야 합니다.".to_owned(),
         "tools.mcp_timeout_secs" | "tools.shell_timeout_secs" => {

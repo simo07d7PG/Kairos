@@ -152,6 +152,26 @@ impl Host for TerminalHost {
                 self.switch_to(Last::Tool);
                 print!("  {DIM}added to the backlog: {}{DIM:#}\n", first_line(title, 120));
             }
+            AgentEvent::Helper { id, event } => {
+                use kairos_core::agent::HelperEvent;
+                match event {
+                    HelperEvent::Started { title, .. } => {
+                        self.switch_to(Last::Tool);
+                        print!("{TOOL}▶ helper {id}{TOOL:#} {}\n", first_line(title, 120));
+                    }
+                    HelperEvent::Finished { status, cost_usd, turns, .. } => {
+                        self.set_last(Last::Tool);
+                        print!(
+                            "  {DIM}helper {id} {} ({turns} turns, ${cost_usd:.4}){DIM:#}\n",
+                            status.as_str()
+                        );
+                    }
+                    HelperEvent::Running
+                    | HelperEvent::StepStarted { .. }
+                    | HelperEvent::StepFinished { .. }
+                    | HelperEvent::Cost { .. } => {}
+                }
+            }
             AgentEvent::BlockStarted { .. }
             | AgentEvent::Plan { .. }
             | AgentEvent::TurnStarted { .. }

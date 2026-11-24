@@ -47,6 +47,7 @@ tokio = { version = "1", features = ["io-util", "macros", "net", "process", "rt-
 toml = "1"
 toml_edit = "0.25"
 windows-registry = "0.6"
+zip = { version = "9", default-features = false, features = ["deflate"] }
 ts-rs = "12"
 tower = { version = "0.5", features = ["util"] }
 tracing = "0.1"
@@ -62,3 +63,7 @@ all = { level = "warn", priority = -1 }
 dbg_macro = "warn"
 todo = "warn"
 unwrap_used = "warn"
+
+# Smaller debug info keeps the build directory within the disk the build machines have.
+[profile.dev]
+debug = "line-tables-only"

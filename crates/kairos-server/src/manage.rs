@@ -11,8 +11,9 @@ use std::time::SystemTime;
 
 use axum::{
     Json,
+    body::Body,
     extract::{Path as UrlPath, Query, State},
-    http::StatusCode,
+    http::{StatusCode, header},
     response::{IntoResponse, Response},
 };
 use kairos_tools::{
@@ -23,7 +24,7 @@ use kairos_tools::{
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use crate::{AppState, error, rules_api::RuleItem};
+use crate::{AppState, error, rules_api::RuleItem, skill_exchange};
 
 fn rfc3339(time: SystemTime) -> String {
     chrono::DateTime::<chrono::Utc>::from(time).to_rfc3339()
@@ -432,6 +433,16 @@ pub struct SkillDetail {
     /// Markdown instructions, without the header.
     pub content: String,
     pub updated: Option<String>,
+    /// Plain-text files saved next to `SKILL.md`, which Claude can read with the skill.
+    pub files: Vec<SkillFile>,
+}
+
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(Serialize)]
+pub struct SkillFile {
+    pub path: String,
+    #[cfg_attr(test, ts(type = "number"))]
+    pub size: u64,
 }
 
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -469,7 +480,31 @@ pub async fn skill_read(State(state): State<AppState>, UrlPath(name): UrlPath<St
         Ok((description, content)) => {
             let updated =
                 store.list().into_iter().find(|s| s.name == name).map(|s| rfc3339(s.updated));
-            Json(SkillDetail { name, description, content, updated }).into_response()
+            let files = store
+                .support_files(&name)
+                .unwrap_or_default()
+                .into_iter()
+                .map(|file| SkillFile { path: file.path, size: file.size })
+                .collect();
+            Json(SkillDetail { name, description, content, updated, files }).into_response()
+        }
+        Err(failure) => skill_failure(&failure),
+    }
+}
+
+/// One supporting file's text, read-only.
+pub async fn skill_file(
+    State(state): State<AppState>,
+    UrlPath(name): UrlPath<String>,
+    Query(query): Query<PathQuery>,
+) -> Response {
+    match skill_store(&state).read_support(&name, &query.path) {
+        Ok(text) => Json(FileText { path: query.path, text }).into_response(),
+        Err(failure) if failure.contains("has no file") || failure.contains("not a file") => {
+            not_found("해당 파일이 없습니다.")
+        }
+        Err(failure) if failure.contains("invalid file path") => {
+            bad("파일 경로가 올바르지 않습니다.")
         }
         Err(failure) => skill_failure(&failure),
     }
@@ -548,6 +583,11 @@ pub async fn skill_rename(
     if let Err(response) = save_skill(&state, &to, &description, &content) {
         return *response;
     }
+    // Supporting files move with the skill.
+    if let Err(failure) = store.copy_support(&name, &to) {
+        let _ = store.execute(&json!({"command": "delete", "name": to}));
+        return skill_failure(&failure);
+    }
     match store.execute(&json!({"command": "delete", "name": name})) {
         Ok(_) => StatusCode::NO_CONTENT.into_response(),
         Err(failure) => skill_failure(&failure),
@@ -596,6 +636,106 @@ pub async fn skill_restore(
     match save_skill(&state, &name, &description, &content) {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(response) => *response,
+    }
+}
+
+// ----- exchange: skills as files -----
+
+#[derive(Deserialize)]
+pub struct ExportQuery {
+    /// Comma-separated skill names.
+    #[serde(default)]
+    names: String,
+    /// Every skill.
+    #[serde(default)]
+    all: bool,
+}
+
+/// A `.zip` with the chosen skills, one folder each.
+pub async fn skills_export(
+    State(state): State<AppState>,
+    Query(query): Query<ExportQuery>,
+) -> Response {
+    let store = skill_store(&state);
+    let available: Vec<String> = store.list().into_iter().map(|skill| skill.name).collect();
+    let names: Vec<String> = if query.all {
+        available.clone()
+    } else {
+        query.names.split(',').map(str::trim).filter(|n| !n.is_empty()).map(str::to_owned).collect()
+    };
+    if names.is_empty() {
+        return bad("내보낼 스킬이 없습니다.");
+    }
+    if let Some(unknown) = names.iter().find(|name| !available.contains(name)) {
+        tracing::debug!(skill = %unknown, "export of an unknown skill");
+        return not_found("해당 스킬이 없습니다.");
+    }
+    let file =
+        if names.len() == 1 { format!("{}.zip", names[0]) } else { "kairos-skills.zip".to_owned() };
+    let names_for_zip = names.clone();
+    let built = tokio::task::spawn_blocking(move || {
+        skill_exchange::export(&Skills::new(state.tasks().dirs().skills.clone()), &names_for_zip)
+    })
+    .await;
+    match built {
+        Ok(Ok(bytes)) => {
+            tracing::info!(count = names.len(), "skills exported by the user");
+            (
+                [
+                    (header::CONTENT_TYPE, "application/zip".to_owned()),
+                    (header::CONTENT_DISPOSITION, format!("attachment; filename=\"{file}\"")),
+                ],
+                bytes,
+            )
+                .into_response()
+        }
+        Ok(Err(failure)) => skill_failure(&failure),
+        Err(_) => io_failure("export task failed"),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct ImportQuery {
+    #[serde(default)]
+    name: String,
+}
+
+/// Reads an uploaded `.zip` or `SKILL.md` and answers with what it holds. Writes nothing.
+pub async fn skills_import_preview(
+    State(state): State<AppState>,
+    Query(query): Query<ImportQuery>,
+    body: Body,
+) -> Response {
+    let Ok(bytes) = axum::body::to_bytes(body, skill_exchange::MAX_UPLOAD_BYTES).await else {
+        return error(StatusCode::PAYLOAD_TOO_LARGE, "파일이 너무 큽니다 (5MB까지).");
+    };
+    let imports = state.imports();
+    let skills_dir = state.tasks().dirs().skills.clone();
+    let source = query.name;
+    let checked = tokio::task::spawn_blocking(move || {
+        skill_exchange::preview(&imports, &Skills::new(skills_dir), &source, &bytes)
+    })
+    .await;
+    match checked {
+        Ok(Ok(preview)) => Json(preview).into_response(),
+        Ok(Err(skill_exchange::Refused(message))) => bad(message),
+        Err(_) => io_failure("preview task failed"),
+    }
+}
+
+/// Saves the skills the user chose from a preview.
+pub async fn skills_import(
+    State(state): State<AppState>,
+    Json(body): Json<skill_exchange::ImportBody>,
+) -> Response {
+    let store = skill_store(&state);
+    let imports = state.imports();
+    let done =
+        tokio::task::spawn_blocking(move || skill_exchange::import(&imports, &store, &body)).await;
+    match done {
+        Ok(Ok(result)) => Json(result).into_response(),
+        Ok(Err(skill_exchange::Refused(message))) => error(StatusCode::GONE, &message),
+        Err(_) => io_failure("import task failed"),
     }
 }
 

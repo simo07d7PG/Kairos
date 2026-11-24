@@ -8,6 +8,7 @@
 //! unchanged. The one exception is old images, which are replaced in
 //! batches once too many pile up (see `images`).
 
+mod delegate;
 mod images;
 mod notice;
 mod plan;
@@ -15,6 +16,7 @@ mod screens;
 pub mod title;
 mod tools;
 
+pub use delegate::{HELPERS_DIR, HelperEvent, HelperRef, HelperStatus};
 pub use plan::{PlanStatus, PlanStep};
 pub use screens::{DIR as SCREENS_DIR, MAX_KEPT as MAX_SCREENS};
 pub use tools::builtin_tool_names;
@@ -111,6 +113,28 @@ pub struct Settings {
     pub small_model: String,
     /// Whether new conversations get a generated title.
     pub auto_title: bool,
+    pub agents: AgentSettings,
+}
+
+/// Limits and choices for helper agents (`delegate`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct AgentSettings {
+    /// Helpers that run at the same time.
+    pub max_parallel: usize,
+    /// Helpers one run may start in total.
+    pub max_per_task: usize,
+    /// Most turns one helper may take.
+    pub max_turns: u32,
+    /// Model for helpers; the task's own when unset.
+    pub model: Option<String>,
+    /// Effort for helpers; the task's own when unset.
+    pub effort: Option<Effort>,
+}
+
+impl Default for AgentSettings {
+    fn default() -> Self {
+        Self { max_parallel: 3, max_per_task: 8, max_turns: 25, model: None, effort: None }
+    }
 }
 
 impl Settings {
@@ -136,6 +160,13 @@ impl Settings {
             memory_approval: config.policy.memory,
             small_model: config.llm.small_model.clone(),
             auto_title: config.llm.auto_title,
+            agents: AgentSettings {
+                max_parallel: config.agents.max_parallel as usize,
+                max_per_task: config.agents.max_per_task as usize,
+                max_turns: config.agents.max_turns,
+                model: Some(config.agents.model.trim().to_owned()).filter(|m| !m.is_empty()),
+                effort: config.agents.effort_override(),
+            },
         }
     }
 }
@@ -236,6 +267,11 @@ pub enum AgentEvent<'a> {
         id: &'a str,
         title: &'a str,
     },
+    /// Progress of a helper started with `delegate`. `id` counts from 1 within one call.
+    Helper {
+        id: u32,
+        event: HelperEvent<'a>,
+    },
 }
 
 /// How a run relates to the user, which decides what it may do.
@@ -265,6 +301,20 @@ pub trait Host: Sync {
     /// that can only say yes or no need not change this.
     fn decide(&self, request: &ApprovalRequest) -> impl Future<Output = Decision> + Send {
         async move { if self.approve(request).await { Decision::Allow } else { Decision::Deny } }
+    }
+
+    /// Like [`Host::decide`], for an action a helper wants to take. Hosts that
+    /// show who is asking override it; the default puts the helper's name in front.
+    fn decide_for_helper(
+        &self,
+        helper: &HelperRef,
+        request: &ApprovalRequest,
+    ) -> impl Future<Output = Decision> + Send {
+        async move {
+            let mut labelled = request.clone();
+            labelled.action = format!("[{}] {}", helper.label(), request.action);
+            self.decide(&labelled).await
+        }
     }
 
     /// Rules chosen earlier in this conversation (before this run).
@@ -429,9 +479,13 @@ impl Transcript {
     pub const FILE: &'static str = "transcript.json";
 
     pub fn load(task_dir: &Path) -> Result<Self, String> {
-        let path = task_dir.join(Self::FILE);
-        let text = fs::read_to_string(&path)
-            .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+        Self::load_file(&task_dir.join(Self::FILE))
+    }
+
+    /// Reads a transcript from `path`, such as a helper's in the task's `helpers` folder.
+    pub fn load_file(path: &Path) -> Result<Self, String> {
+        let text =
+            fs::read_to_string(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
         serde_json::from_str(&text).map_err(|e| format!("cannot parse {}: {e}", path.display()))
     }
 
@@ -664,19 +718,19 @@ pub async fn run<H: Host>(
             (None, vec![Message::user(content)], 0, 0.0)
         }
     };
-    let system = stored_system.unwrap_or_else(|| {
-        // Read once, so the prompt stays the same for the whole task.
+    // Read when the prompt is built, so it stays the same for the whole task.
+    let base_prompt = |desktop: bool, delegate: bool| {
         let saved_skills = toolbox
             .skills
             .as_ref()
             .filter(|_| offered.skills)
             .map(|root| Skills::new(root.clone()).list());
-        let mut text = prompt::system_prompt(&Environment {
+        prompt::system_prompt(&Environment {
             os: os_name(),
             shell: shell::shell_name(),
             workdir: task.workdir,
             date: &date,
-            desktop: offered.desktop,
+            desktop,
             web: offered.web,
             mcp_servers: &mcp_servers,
             tool_search: mcp_snapshot.as_ref().is_some_and(|snapshot| {
@@ -686,7 +740,11 @@ pub async fn run<H: Host>(
             memory: offered.memory,
             skills: saved_skills.as_deref(),
             project_instructions: task.project_instructions,
-        });
+            delegate,
+        })
+    };
+    let system = stored_system.unwrap_or_else(|| {
+        let mut text = base_prompt(offered.desktop, offered.delegate);
         text.push_str(&prompt::proactive_section(
             task.mode,
             offered.proactive,
@@ -722,6 +780,7 @@ pub async fn run<H: Host>(
         protected,
         mode: task.mode,
         data_root: dirs.root.clone(),
+        is_helper: false,
     };
     let mut state =
         tools::TaskState::new(screens::next_number(&ctx.screens_dir), host.task_rules());
@@ -767,6 +826,29 @@ pub async fn run<H: Host>(
 
     // A resumed task gets a fresh per-task budget; the daily one still holds.
     let cost_before = cost_usd;
+    // What the whole run, helpers included, has spent; the limits are checked against it.
+    let limits = delegate::Limits::new(settings, spent_before, cost_before);
+    let delegation = offered.delegate.then(|| delegate::Delegation {
+        client,
+        ledger: &ledger,
+        limits: &limits,
+        task_dir: &task_dir,
+        system: base_prompt(false, false),
+        definitions: tools::definitions(
+            &delegate::helper_settings(settings),
+            &delegate::helper_toolbox(toolbox),
+            tools::Offered {
+                desktop: false,
+                delegate: false,
+                helper: true,
+                proactive: false,
+                schedule_tools: false,
+                ..offered
+            },
+            task.mode,
+            mcp_snapshot.as_ref(),
+        ),
+    });
     let last_turn = prior_turns + settings.max_turns;
     for turn in prior_turns + 1..=last_turn {
         if let Some(reason) = ctx.stop_requested() {
@@ -798,6 +880,7 @@ pub async fn run<H: Host>(
 
         let turn_cost = pricing::estimate_cost(&settings.model, &response.usage);
         cost_usd += turn_cost;
+        limits.add(turn_cost);
         if let Err(error) = ledger.add_for(&settings.model, turn_cost) {
             tracing::warn!(%error, "cannot record spending");
         }
@@ -826,20 +909,7 @@ pub async fn run<H: Host>(
                 Outcome::Refused { category, answer: response.answer_text() },
             );
         }
-        if cost_usd - cost_before >= settings.per_task_usd {
-            let outcome = Outcome::BudgetExceeded {
-                scope: BudgetScope::Task,
-                spent_usd: cost_usd - cost_before,
-                limit_usd: settings.per_task_usd,
-            };
-            return finish(&messages, turn, cost_usd, outcome);
-        }
-        if spent_before + cost_usd >= settings.daily_usd {
-            let outcome = Outcome::BudgetExceeded {
-                scope: BudgetScope::Day,
-                spent_usd: spent_before + cost_usd,
-                limit_usd: settings.daily_usd,
-            };
+        if let Some(outcome) = limits.exceeded() {
             return finish(&messages, turn, cost_usd, outcome);
         }
 
@@ -869,6 +939,18 @@ pub async fn run<H: Host>(
                             content: Value::String(tools::NOT_EXECUTED.to_owned()),
                             is_error: true,
                         }
+                    } else if let Some(delegation) =
+                        delegation.as_ref().filter(|_| tool.name == tools::DELEGATE_TOOL)
+                    {
+                        let step = tools::announced(
+                            &ctx,
+                            tool,
+                            delegate::run(&ctx, delegation, &mut state, tool.input),
+                        )
+                        .await;
+                        // Helpers spent money of their own; the run's total includes it.
+                        cost_usd = limits.total();
+                        step
                     } else {
                         tools::execute(&ctx, &mut state, tool).await
                     };
@@ -884,6 +966,10 @@ pub async fn run<H: Host>(
                 }
                 messages.push(Message::user(results));
                 deliver_queued(host, &mut messages);
+                // Helpers may have used up the budget while this turn's tools ran.
+                if let Some(outcome) = limits.exceeded() {
+                    return finish(&messages, turn, cost_usd, outcome);
+                }
             }
             "max_tokens" => {
                 let note = CUT_OFF_NOTE;

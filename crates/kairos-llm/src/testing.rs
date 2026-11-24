@@ -24,6 +24,8 @@ pub enum MockReply {
     Stream(String),
     /// An error response.
     Status { status: u16, body: String },
+    /// The reply, sent after a pause.
+    Delayed(std::time::Duration, Box<MockReply>),
 }
 
 impl MockReply {
@@ -45,10 +47,14 @@ impl RecordedRequest {
     }
 }
 
+/// Chooses a reply from the request body (and how many requests came before it).
+pub type Responder = Box<dyn Fn(&Value, usize) -> MockReply + Send + Sync>;
+
 #[derive(Default)]
 struct Shared {
     replies: Mutex<VecDeque<MockReply>>,
     requests: Mutex<Vec<RecordedRequest>>,
+    responder: Option<Responder>,
 }
 
 pub struct MockServer {
@@ -65,8 +71,19 @@ impl Drop for MockServer {
 
 impl MockServer {
     pub async fn start(replies: Vec<MockReply>) -> Self {
-        let shared =
-            Arc::new(Shared { replies: Mutex::new(replies.into()), requests: Mutex::default() });
+        Self::serve(Shared { replies: Mutex::new(replies.into()), ..Shared::default() }).await
+    }
+
+    /// A server that picks each reply from the request, for tests where
+    /// concurrent callers make the order of requests unpredictable.
+    pub async fn start_with(
+        responder: impl Fn(&Value, usize) -> MockReply + Send + Sync + 'static,
+    ) -> Self {
+        Self::serve(Shared { responder: Some(Box::new(responder)), ..Shared::default() }).await
+    }
+
+    async fn serve(shared: Shared) -> Self {
+        let shared = Arc::new(shared);
         let app = Router::new().route("/v1/messages", post(handle)).with_state(shared.clone());
         let listener =
             tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind mock server");
@@ -88,17 +105,25 @@ async fn handle(State(shared): State<Arc<Shared>>, headers: HeaderMap, body: Str
         .filter_map(|(name, value)| Some((name.to_string(), value.to_str().ok()?.to_owned())))
         .collect();
     let body = serde_json::from_str(&body).unwrap_or(Value::String(body));
-    shared
-        .requests
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .push(RecordedRequest { headers, body });
+    let before = {
+        let mut requests = shared.requests.lock().unwrap_or_else(PoisonError::into_inner);
+        requests.push(RecordedRequest { headers, body: body.clone() });
+        requests.len() - 1
+    };
 
-    let reply = shared.replies.lock().unwrap_or_else(PoisonError::into_inner).pop_front();
+    let mut reply = match &shared.responder {
+        Some(responder) => Some(responder(&body, before)),
+        None => shared.replies.lock().unwrap_or_else(PoisonError::into_inner).pop_front(),
+    };
+    while let Some(MockReply::Delayed(pause, inner)) = reply {
+        tokio::time::sleep(pause).await;
+        reply = Some(*inner);
+    }
     let (status, content_type, body) = match reply {
         Some(MockReply::Stream(text)) => (200, "text/event-stream", text),
         Some(MockReply::Status { status, body }) => (status, "application/json", body),
-        None => (
+        // Delays were resolved above, so only a missing reply is left.
+        Some(MockReply::Delayed(..)) | None => (
             500,
             "application/json",
             r#"{"error":{"type":"api_error","message":"no scripted reply left"}}"#.to_owned(),

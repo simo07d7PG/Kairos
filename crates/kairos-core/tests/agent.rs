@@ -119,6 +119,7 @@ fn fixture() -> Fixture {
         memory_approval: MemoryApproval::Guarded,
         small_model: "claude-haiku-5-5".to_owned(),
         auto_title: false,
+        agents: Default::default(),
     };
     Fixture { _temp: temp, workdir, dirs, settings, toolbox: Toolbox::default() }
 }
@@ -231,7 +232,8 @@ async fn completes_a_task_with_the_editor_and_shell() {
             json!("str_replace_based_edit_tool"),
             json!("ask_user"),
             json!("update_plan"),
-            json!("notify")
+            json!("notify"),
+            json!("delegate")
         ]
     );
     assert!(first.get("temperature").is_none());

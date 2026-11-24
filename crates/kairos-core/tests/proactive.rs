@@ -108,6 +108,7 @@ fn fixture() -> Fixture {
         memory_approval: MemoryApproval::Auto,
         small_model: "claude-haiku-5-5".to_owned(),
         auto_title: false,
+        agents: Default::default(),
     };
     let toolbox = Toolbox { proactive: true, ..Toolbox::default() };
     Fixture { _temp: temp, workdir, dirs, settings, toolbox }

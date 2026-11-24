@@ -9,6 +9,15 @@ const PATHS: Record<string, ReactNode> = {
       <path d="M9 4v16" />
     </>
   ),
+  users: (
+    <>
+      <circle cx="9" cy="8" r="3.2" />
+      <path d="M3 19a6 6 0 0 1 12 0" />
+      <circle cx="17" cy="9" r="2.5" />
+      <path d="M17 14a4.5 4.5 0 0 1 4 4.5" />
+    </>
+  ),
+  upload: <path d="M12 16V5M7 9l5-5 5 5M5 20h14" />,
   bell: (
     <>
       <path d="M6 16V11a6 6 0 0 1 12 0v5l1.5 2h-15z" />

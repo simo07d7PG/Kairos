@@ -13,6 +13,7 @@ import { PlanPinned, PlanSummary } from "./PlanView";
 import { PreviewPanel } from "./Preview";
 import { ResultFiles } from "./ResultFiles";
 import { ScreenViewer } from "./Screens";
+import { DelegateGroup } from "./Helpers";
 import { StepGroup } from "./Steps";
 import { AuthError, api, followTask } from "./api";
 import { STATUS_LABEL, displayTitle, formatCost, statusTone } from "./format";
@@ -108,6 +109,7 @@ export function TaskView({ taskId, dataDir, projects, info, find, onAuthError, o
             const next = { ...current };
             if (event.type === "turn_started") next.turns = event.turn;
             if (event.type === "turn_finished") next.cost_usd = event.cost_usd;
+            if (event.type === "helper_cost") next.cost_usd = event.total_usd;
             if (event.type === "approval_requested") next.status = "waiting_approval";
             if (event.type === "question_asked") next.status = "waiting_answer";
             if (
@@ -775,6 +777,8 @@ function BlockView({
           onPreviewPath={onPreviewPath}
         />
       );
+    case "delegate":
+      return <DelegateGroup call={block.call} active={active} waiting={waiting} />;
     case "plan":
       return <PlanSummary steps={block.steps} />;
     case "approval":

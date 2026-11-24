@@ -56,11 +56,19 @@ export type PlanStep = { text: string, status: PlanStatus, };
 
 export type QueuedMessage = { id: number, text: string, attachments: Array<AttachmentInfo>, };
 
+export type HelperLabel = { id: number, title: string, };
+
+export type HelperEnd = "completed" | "failed" | "stopped" | "budget_exceeded" | "turn_limit" | "refused";
+
 export type TaskEvent = { "type": "turn_started", turn: number, } | { "type": "block_started", kind: string, } | { "type": "text", text: string, } | { "type": "thinking", text: string, } | { "type": "retrying", attempt: number, } | { "type": "tool_started", name: string, summary: string, } | { "type": "tool_finished", ok: boolean, output: string, } | { "type": "turn_finished", cost_usd: number, } | { "type": "server_tool", name: string, } | { "type": "waiting", reason: string, } | { "type": "approval_requested", id: number, action: string, reasons: Array<string>, 
 /**
  * What the user may remember with the answer, if anything.
  */
-offer: RuleOffer | null, } | { "type": "approval_resolved", id: number, approved: boolean, 
+offer: RuleOffer | null, 
+/**
+ * The helper that asks, when it is not the conversation's own run.
+ */
+helper?: HelperLabel | null, } | { "type": "approval_resolved", id: number, approved: boolean, 
 /**
  * What the user chose to remember with an approval.
  */
@@ -68,7 +76,11 @@ remember: Remember | null, } | { "type": "auto_approved", action: string, rule: 
 /**
  * Sent while the task was running and delivered at a safe point.
  */
-steered: boolean, } | { "type": "queue", messages: Array<QueuedMessage>, } | { "type": "summary", task: TaskSummary, } | { "type": "rewound", events: Array<TaskEvent>, } | { "type": "backlog_added", id: string, title: string, } | { "type": "files_changed", files: Array<ChangedFile>, } | { "type": "screenshot", file: string, } | { "type": "screens_dropped", count: number, } | { "type": "plan", steps: Array<PlanStep>, } | { "type": "notice", title: string, body: string, } | { "type": "finished", status: Status, message: string, answer: string | null, transcript: string | null, };
+steered: boolean, } | { "type": "queue", messages: Array<QueuedMessage>, } | { "type": "summary", task: TaskSummary, } | { "type": "rewound", events: Array<TaskEvent>, } | { "type": "backlog_added", id: string, title: string, } | { "type": "files_changed", files: Array<ChangedFile>, } | { "type": "screenshot", file: string, } | { "type": "screens_dropped", count: number, } | { "type": "plan", steps: Array<PlanStep>, } | { "type": "notice", title: string, body: string, } | { "type": "helper_started", helper: number, title: string, brief: string, } | { "type": "helper_running", helper: number, } | { "type": "helper_step", helper: number, name: string, summary: string, } | { "type": "helper_step_finished", helper: number, ok: boolean, output: string, } | { "type": "helper_cost", helper: number, cost_usd: number, turns: number, 
+/**
+ * What the whole conversation has cost, helpers included.
+ */
+total_usd: number, } | { "type": "helper_finished", helper: number, status: HelperEnd, report: string, cost_usd: number, turns: number, } | { "type": "finished", status: Status, message: string, answer: string | null, transcript: string | null, };
 
 export type TaskSnapshot = { task: TaskSummary, events: Array<TaskEvent>, 
 /**
@@ -614,11 +626,17 @@ export type MemoryList = { files: Array<MemoryFile>, deleted: Array<DeletedItem>
 
 export type FileText = { path: string, text: string, };
 
+export type SkillFile = { path: string, size: number, };
+
 export type SkillDetail = { name: string, description: string, 
 /**
  * Markdown instructions, without the header.
  */
-content: string, updated: string | null, };
+content: string, updated: string | null, 
+/**
+ * Plain-text files saved next to `SKILL.md`, which Claude can read with the skill.
+ */
+files: Array<SkillFile>, };
 
 export type DeletedSkills = { deleted: Array<DeletedItem>, };
 
@@ -653,3 +671,67 @@ top_tasks: Array<UsageTask>,
  * What the heartbeat spent today and in the period, and its own daily cap.
  */
 heartbeat_today_usd: number, heartbeat_total_usd: number, heartbeat_daily_cap_usd: number, };
+
+export type ImportFile = { path: string, size: number, 
+/**
+ * The file's text, in full.
+ */
+text: string, };
+
+export type ImportSkill = { name: string, description: string, 
+/**
+ * The Markdown instructions, in full.
+ */
+content: string, files: Array<ImportFile>, 
+/**
+ * Things that were changed or left out of this skill (shown, not blocking).
+ */
+warnings: Array<string>, 
+/**
+ * Why this skill cannot be imported; empty when it can.
+ */
+error: string | null, 
+/**
+ * A skill of this name exists already.
+ */
+conflict: boolean, };
+
+export type Skipped = { path: string, reason: string, };
+
+export type ImportPreview = { 
+/**
+ * Hand this back to import.
+ */
+id: string, 
+/**
+ * The uploaded file's name.
+ */
+source: string, skills: Array<ImportSkill>, skipped: Array<Skipped>, };
+
+export type ImportDecision = { 
+/**
+ * The skill's name as the preview showed it.
+ */
+name: string, 
+/**
+ * `import` (no conflict), `skip`, `overwrite` or `rename`.
+ */
+action: string, 
+/**
+ * The new name, for `rename`.
+ */
+new_name?: string | null, };
+
+export type ImportBody = { id: string, decisions: Array<ImportDecision>, };
+
+export type ImportOutcome = { name: string, 
+/**
+ * `imported`, `overwritten`, `renamed`, `skipped` or `failed`.
+ */
+result: string, 
+/**
+ * The name it was saved under, or why it failed.
+ */
+detail: string, };
+
+export type ImportResult = { outcomes: Array<ImportOutcome>, };

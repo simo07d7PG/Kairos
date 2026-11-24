@@ -141,6 +141,7 @@ fn fixture() -> Fixture {
         memory_approval: MemoryApproval::Ask,
         small_model: "claude-haiku-5-5".to_owned(),
         auto_title: false,
+        agents: Default::default(),
     };
     Fixture { temp, workdir, dirs, settings, toolbox: Toolbox::default() }
 }

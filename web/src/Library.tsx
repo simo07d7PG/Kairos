@@ -102,6 +102,7 @@ const COMMAND_LABEL: Record<string, string> = {
   delete: "삭제",
   rename: "이름 바꿈",
   save: "저장",
+  import: "가져옴",
 };
 
 const ORIGIN_LABEL: Record<string, string> = { user: "내가", claude: "비서가" };

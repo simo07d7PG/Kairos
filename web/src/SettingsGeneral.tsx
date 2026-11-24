@@ -22,6 +22,7 @@ interface Meta {
 
 const GROUPS: { id: string; title: string; note?: string }[] = [
   { id: "model", title: "모델" },
+  { id: "agents", title: "도우미 에이전트", note: "큰 업무를 나눠 맡길 때 Claude가 부르는 도우미입니다. 도우미가 쓰는 비용도 업무의 예산에 포함됩니다." },
   { id: "budget", title: "예산", note: "한도에 닿으면 작업이 멈춥니다. 추정 금액 기준입니다." },
   { id: "tools", title: "도구" },
   { id: "policy", title: "승인 정책", note: "어떤 일을 하기 전에 먼저 물을지 정합니다." },
@@ -45,6 +46,15 @@ const META: Record<string, Meta> = {
   "llm.refusal_fallback": { label: "거절 시 다른 모델로 재시도", help: "안전 분류기가 거절하면 다른 모델로 한 번 더 시도합니다." },
   "llm.small_model": { label: "작은 모델", help: "대화 제목처럼 작은 요청에 씁니다." },
   "llm.auto_title": { label: "제목 자동 생성", help: "새 대화에 작은 모델로 제목을 붙입니다." },
+  "agents.max_parallel": { label: "동시에 일하는 도우미", unit: "명", help: "한 번에 함께 일할 수 있는 도우미 수입니다." },
+  "agents.max_per_task": { label: "업무당 도우미 수", unit: "명", help: "업무 하나가 시작할 수 있는 도우미의 총 수입니다." },
+  "agents.max_turns": { label: "도우미 최대 반복 횟수", unit: "회", help: "도우미 한 명이 모델을 부르는 최대 횟수입니다." },
+  "agents.model": { label: "도우미 모델", help: "비우면 업무와 같은 모델을 씁니다. 더 저렴한 모델을 고르면 비용이 줄어듭니다." },
+  "agents.effort": {
+    label: "도우미 추론 강도",
+    help: "업무와 같게 하거나 따로 정합니다.",
+    names: { same: "업무와 같게", ...EFFORT_LABEL },
+  },
   "budget.daily_usd": { label: "하루 한도", unit: "달러", help: "하루에 쓸 수 있는 전체 금액입니다." },
   "budget.per_task_usd": { label: "업무당 한도", unit: "달러", help: "업무 하나가 쓸 수 있는 금액입니다. 하루 한도 이하여야 합니다." },
   "server.max_running_tasks": { label: "동시 업무", unit: "개", help: "동시에 진행할 수 있는 업무 수입니다." },
@@ -143,6 +153,7 @@ function problem(field: ConfigField, draft: Draft, drafts: Record<string, Draft>
   const value = fromDraft(field, draft);
   switch (field.kind) {
     case "model":
+      if (value === "" && field.key === "agents.model") return null;
       if (value === "") return "모델 이름을 입력하세요.";
       if (typeof value === "string" && !/^[A-Za-z0-9._:/-]+$/.test(value)) return "모델 이름에는 영문, 숫자, - . _ : 만 쓸 수 있습니다.";
       return null;
@@ -374,7 +385,16 @@ function SettingRow({
   let control: ReactNode;
   switch (field.kind) {
     case "model":
-      control = <ModelPicker id={id} value={String(draft)} models={models} onChange={onChange} invalid={!!message} />;
+      control = (
+        <ModelPicker
+          id={id}
+          value={String(draft)}
+          models={models}
+          onChange={onChange}
+          invalid={!!message}
+          defaultLabel={field.key === "agents.model" ? "업무와 같은 모델" : undefined}
+        />
+      );
       break;
     case "choice":
       control = (

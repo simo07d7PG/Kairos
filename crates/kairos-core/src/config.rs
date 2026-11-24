@@ -32,6 +32,42 @@ pub struct Config {
     pub app: AppConfig,
     pub notifications: NotificationsConfig,
     pub proactive: ProactiveConfig,
+    pub agents: AgentsConfig,
+}
+
+/// Helper agents: how many may work at once and what they may spend effort on.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct AgentsConfig {
+    /// Helpers that run at the same time.
+    pub max_parallel: u32,
+    /// Helpers one run may start in total.
+    pub max_per_task: u32,
+    /// Most model turns one helper may take.
+    pub max_turns: u32,
+    /// Model for helpers; empty means the task's own model.
+    pub model: String,
+    /// Effort for helpers: `same` (as the task) or `low`, `medium`, `high`, `xhigh`, `max`.
+    pub effort: String,
+}
+
+impl Default for AgentsConfig {
+    fn default() -> Self {
+        Self {
+            max_parallel: 3,
+            max_per_task: 8,
+            max_turns: 25,
+            model: String::new(),
+            effort: "same".to_owned(),
+        }
+    }
+}
+
+impl AgentsConfig {
+    /// The helper effort, or `None` to follow the task.
+    pub fn effort_override(&self) -> Option<Effort> {
+        self.effort.parse().ok()
+    }
 }
 
 /// Whether and how far Kairos acts on its own.
@@ -611,6 +647,42 @@ impl Config {
         }
         if self.llm.max_turns == 0 {
             add("llm.max_turns", "llm.max_turns must be at least 1".to_owned());
+        }
+        if !(1..=16).contains(&self.agents.max_parallel) {
+            add(
+                "agents.max_parallel",
+                format!(
+                    "agents.max_parallel must be between 1 and 16, got {}",
+                    self.agents.max_parallel
+                ),
+            );
+        }
+        if !(1..=64).contains(&self.agents.max_per_task) {
+            add(
+                "agents.max_per_task",
+                format!(
+                    "agents.max_per_task must be between 1 and 64, got {}",
+                    self.agents.max_per_task
+                ),
+            );
+        }
+        if !(1..=1000).contains(&self.agents.max_turns) {
+            add(
+                "agents.max_turns",
+                format!(
+                    "agents.max_turns must be between 1 and 1000, got {}",
+                    self.agents.max_turns
+                ),
+            );
+        }
+        if self.agents.effort != "same" && self.agents.effort.parse::<Effort>().is_err() {
+            add(
+                "agents.effort",
+                format!(
+                    "agents.effort must be same, low, medium, high, xhigh or max, got {:?}",
+                    self.agents.effort
+                ),
+            );
         }
         if self.llm.compact_at_tokens != 0 && self.llm.compact_at_tokens < 50_000 {
             add(

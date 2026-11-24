@@ -29,6 +29,16 @@ pub const MAX_DESCRIPTION_CHARS: usize = 300;
 pub const MAX_BODY_BYTES: usize = 32 * 1024;
 /// Most skills listed in the system prompt, most recently updated first.
 pub const MAX_LISTED: usize = 100;
+/// Supporting files (next to `SKILL.md`): plain-text references a skill may carry.
+pub const MAX_SUPPORT_FILE_BYTES: usize = 64 * 1024;
+pub const MAX_SUPPORT_TOTAL_BYTES: usize = 256 * 1024;
+pub const MAX_SUPPORT_FILES: usize = 20;
+const MAX_SUPPORT_DEPTH: usize = 3;
+const MAX_SUPPORT_NAME_CHARS: usize = 64;
+/// Extensions of the text files a skill may carry. Scripts and programs are
+/// not among them: a skill is instructions, and it never brings code along.
+pub const SUPPORT_EXTENSIONS: &[&str] =
+    &["md", "markdown", "txt", "json", "yaml", "yml", "toml", "csv", "tsv", "xml", "html"];
 
 /// The history directory for a skills directory: its sibling `skills-history`.
 pub fn history_dir(root: &Path) -> Option<PathBuf> {
@@ -98,7 +108,10 @@ impl Skills {
         let command = field("command").ok_or("Error: missing `command`")?;
         let name = field("name").ok_or("Error: missing `name`")?;
         match command {
-            "view" => self.view(name),
+            "view" => match field("path").filter(|p| !p.trim().is_empty()) {
+                Some(path) => self.read_support(name, path),
+                None => self.view_with_files(name),
+            },
             "save" => self.save(
                 name,
                 field("description").ok_or("Error: missing `description`")?,
@@ -138,6 +151,146 @@ impl Skills {
             .ok_or_else(|| format!("Error: skill `{name}` has no readable header"))
     }
 
+    /// `SKILL.md` as Claude reads it: followed by the list of supporting files, if any.
+    fn view_with_files(&self, name: &str) -> Result<String, String> {
+        let mut text = self.view(name)?;
+        let files = self.support_files(name).unwrap_or_default();
+        if !files.is_empty() {
+            text.push_str(
+                "\n\n---\nSupporting files of this skill (read one with `view` and `path`):",
+            );
+            for file in &files {
+                text.push_str(&format!("\n- {} ({} bytes)", file.path, file.size));
+            }
+        }
+        Ok(text)
+    }
+
+    /// The plain-text files saved next to `SKILL.md`, sorted by path.
+    pub fn support_files(&self, name: &str) -> Result<Vec<SupportFile>, String> {
+        let dir = self.dir(name)?;
+        let mut found = Vec::new();
+        collect_support(&dir, "", 0, &mut found);
+        found.sort_by(|a, b| a.path.cmp(&b.path));
+        Ok(found)
+    }
+
+    /// Reads one supporting file. The path must be one `check_support_path`
+    /// accepts and name a plain file inside the skill's own folder.
+    pub fn read_support(&self, name: &str, path: &str) -> Result<String, String> {
+        let dir = self.dir(name)?;
+        check_support_path(path)?;
+        let mut file = dir.clone();
+        for part in path.split('/') {
+            file.push(part);
+            // No folder or file on the way may be a link out of the skill.
+            if fs::symlink_metadata(&file).is_ok_and(|m| m.file_type().is_symlink()) {
+                return Err(format!("Error: `{path}` is not a file of skill `{name}`"));
+            }
+        }
+        let meta = fs::symlink_metadata(&file)
+            .ok()
+            .filter(|m| m.is_file())
+            .ok_or_else(|| format!("Error: skill `{name}` has no file `{path}`"))?;
+        if meta.len() > MAX_SUPPORT_FILE_BYTES as u64 {
+            return Err(format!(
+                "Error: `{path}` is larger than {} KB",
+                MAX_SUPPORT_FILE_BYTES / 1024
+            ));
+        }
+        fs::read_to_string(&file).map_err(|_| format!("Error: `{path}` is not readable text"))
+    }
+
+    /// Copies the supporting files of `from` to the skill `to` (used by rename).
+    pub fn copy_support(&self, from: &str, to: &str) -> Result<(), String> {
+        let files = self.support_files(from)?;
+        let target = self.dir(to)?;
+        for file in files {
+            let text = self.read_support(from, &file.path)?;
+            let destination = join_support(&target, &file.path);
+            if let Some(parent) = destination.parent() {
+                fs::create_dir_all(parent).map_err(|e| format!("Error: cannot copy: {e}"))?;
+            }
+            fs::write(&destination, text).map_err(|e| format!("Error: cannot copy: {e}"))?;
+        }
+        Ok(())
+    }
+
+    /// Writes a skill that came from outside (an imported file), with its
+    /// supporting files, all or nothing. Replaces the skill of that name only
+    /// when `replace` is set. The change is logged as an `import`.
+    pub fn install(&self, skill: &Incoming, replace: bool) -> Result<(), String> {
+        let name = skill.name.as_str();
+        let dir = self.dir(name)?;
+        let description = check_description(&skill.description)?;
+        if skill.body.trim().is_empty() {
+            return Err("Error: `content` must not be empty".to_owned());
+        }
+        if skill.body.len() > MAX_BODY_BYTES {
+            return Err(format!(
+                "Error: skills are limited to {} KB; keep the steps short or split the skill",
+                MAX_BODY_BYTES / 1024
+            ));
+        }
+        let mut total = 0;
+        if skill.files.len() > MAX_SUPPORT_FILES {
+            return Err(format!("Error: at most {MAX_SUPPORT_FILES} supporting files"));
+        }
+        for (path, text) in &skill.files {
+            check_support_path(path)?;
+            total += text.len();
+            if text.len() > MAX_SUPPORT_FILE_BYTES || total > MAX_SUPPORT_TOTAL_BYTES {
+                return Err("Error: supporting files are too large".to_owned());
+            }
+        }
+        let file = dir.join(FILE_NAME);
+        let exists = file.is_file();
+        if exists && !replace {
+            return Err(format!("Error: skill `{name}` already exists"));
+        }
+        let previous = fs::read(&file).ok();
+        // Built beside the target and moved into place, so a failure leaves the old skill whole.
+        let staging = self.root.join(format!(".import-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&staging);
+        let built = (|| -> std::io::Result<()> {
+            fs::create_dir_all(&staging)?;
+            let text = format!(
+                "---\nname: {name}\ndescription: {description}\n---\n\n{}\n",
+                skill.body.trim()
+            );
+            fs::write(staging.join(FILE_NAME), text)?;
+            for (path, text) in &skill.files {
+                let destination = join_support(&staging, path);
+                if let Some(parent) = destination.parent() {
+                    fs::create_dir_all(parent)?;
+                }
+                fs::write(destination, text)?;
+            }
+            Ok(())
+        })();
+        if let Err(error) = built {
+            let _ = fs::remove_dir_all(&staging);
+            return Err(format!("Error: cannot import skill `{name}`: {error}"));
+        }
+        let old = self.root.join(format!(".old-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&old);
+        if exists && let Err(error) = fs::rename(&dir, &old) {
+            let _ = fs::remove_dir_all(&staging);
+            return Err(format!("Error: cannot replace skill `{name}`: {error}"));
+        }
+        if let Err(error) = fs::rename(&staging, &dir) {
+            if exists {
+                let _ = fs::rename(&old, &dir);
+            }
+            let _ = fs::remove_dir_all(&staging);
+            return Err(format!("Error: cannot import skill `{name}`: {error}"));
+        }
+        let _ = fs::remove_dir_all(&old);
+        let kept = previous.and_then(|bytes| self.keep(name, Version::Bytes(&bytes)));
+        self.log("import", name, kept.as_deref());
+        Ok(())
+    }
+
     fn dir(&self, name: &str) -> Result<PathBuf, String> {
         check_name(name)?;
         let dir = self.root.join(name);
@@ -146,6 +299,11 @@ impl Skills {
             return Err(format!("Error: `{name}` is not a valid skill folder"));
         }
         Ok(dir)
+    }
+
+    /// The stored `SKILL.md` as written, for export.
+    pub fn raw(&self, name: &str) -> Result<String, String> {
+        self.view(name)
     }
 
     fn view(&self, name: &str) -> Result<String, String> {
@@ -209,6 +367,147 @@ impl Skills {
         });
         append_log(history, &entry);
     }
+}
+
+/// A supporting file of a skill, as listed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SupportFile {
+    /// Relative to the skill's folder, with `/`.
+    pub path: String,
+    pub size: u64,
+}
+
+/// A skill to be installed from outside, already checked by the caller.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Incoming {
+    pub name: String,
+    pub description: String,
+    /// Markdown instructions, without the header.
+    pub body: String,
+    /// Supporting files: relative path and text.
+    pub files: Vec<(String, String)>,
+}
+
+fn join_support(base: &Path, path: &str) -> PathBuf {
+    path.split('/').fold(base.to_path_buf(), |dir, part| dir.join(part))
+}
+
+fn collect_support(dir: &Path, prefix: &str, depth: usize, out: &mut Vec<SupportFile>) {
+    let Ok(entries) = fs::read_dir(dir) else { return };
+    for entry in entries.filter_map(Result::ok) {
+        let Some(name) = entry.file_name().to_str().map(str::to_owned) else { continue };
+        let Ok(kind) = entry.file_type() else { continue };
+        let path = if prefix.is_empty() { name.clone() } else { format!("{prefix}/{name}") };
+        if kind.is_dir() && depth + 1 < MAX_SUPPORT_DEPTH {
+            collect_support(&entry.path(), &path, depth + 1, out);
+        } else if kind.is_file() && check_support_path(&path).is_ok() {
+            let size = entry.metadata().map(|m| m.len()).unwrap_or(0);
+            out.push(SupportFile { path, size });
+        }
+    }
+}
+
+/// Whether `path` may name a supporting file: relative, `/`-separated, at most
+/// three levels, plain names only, a text extension, and not `SKILL.md` itself.
+pub fn check_support_path(path: &str) -> Result<(), String> {
+    let bad = || Err(format!("Error: invalid file path `{}`", shorten(path, 60)));
+    let parts: Vec<&str> = path.split('/').collect();
+    if parts.is_empty() || parts.len() > MAX_SUPPORT_DEPTH {
+        return bad();
+    }
+    for part in &parts {
+        let valid = !part.is_empty()
+            && part.chars().count() <= MAX_SUPPORT_NAME_CHARS
+            && !part.starts_with('.')
+            && part.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'));
+        if !valid {
+            return bad();
+        }
+    }
+    let file = parts[parts.len() - 1];
+    let extension = file.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase());
+    if file.eq_ignore_ascii_case(FILE_NAME)
+        || !extension.is_some_and(|e| SUPPORT_EXTENSIONS.contains(&e.as_str()))
+    {
+        return bad();
+    }
+    Ok(())
+}
+
+/// The header of a skill file as written by other tools: only `name` and
+/// `description` are read; everything else is reported but not kept.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Header {
+    pub name: Option<String>,
+    /// On one line, whitespace collapsed.
+    pub description: Option<String>,
+    /// Other top-level keys found in the header.
+    pub other_keys: Vec<String>,
+    /// Markdown after the header.
+    pub body: String,
+}
+
+/// Reads a `SKILL.md` leniently: quoted and folded (`>`, `|`) descriptions, CRLF
+/// line ends and a byte-order mark are accepted.
+pub fn parse_header(text: &str) -> Result<Header, String> {
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text).replace("\r\n", "\n");
+    let rest = text
+        .strip_prefix("---\n")
+        .ok_or("the file must start with a `---` header holding name and description")?;
+    let mut head = Vec::new();
+    let mut body = None;
+    let mut lines = rest.split('\n');
+    for line in lines.by_ref() {
+        if line.trim_end() == "---" {
+            body = Some(lines.collect::<Vec<_>>().join("\n"));
+            break;
+        }
+        head.push(line);
+    }
+    let body = body.ok_or("the header is not closed with `---`")?;
+    let mut header = Header { body: body.trim().to_owned(), ..Header::default() };
+    let mut at = 0;
+    while at < head.len() {
+        let line = head[at];
+        at += 1;
+        let indented = line.starts_with([' ', '\t']);
+        if line.trim().is_empty() || indented || line.trim_start().starts_with('#') {
+            continue;
+        }
+        let Some((key, value)) = line.split_once(':') else { continue };
+        let key = key.trim().to_owned();
+        let value = value.trim();
+        let mut parts = vec![value.to_owned()];
+        // Continuation lines belong to this key.
+        while at < head.len() && (head[at].starts_with([' ', '\t']) || head[at].trim().is_empty()) {
+            parts.push(head[at].trim().to_owned());
+            at += 1;
+        }
+        let joined =
+            if value.starts_with(['>', '|']) { parts[1..].join(" ") } else { parts.join(" ") };
+        let joined = unquote(joined.trim());
+        let single_line: String = joined.split_whitespace().collect::<Vec<_>>().join(" ");
+        match key.as_str() {
+            "name" => header.name = Some(single_line),
+            "description" => header.description = Some(single_line),
+            _ => header.other_keys.push(key),
+        }
+    }
+    Ok(header)
+}
+
+fn unquote(value: &str) -> String {
+    for quote in ['"', '\''] {
+        if value.len() >= 2 && value.starts_with(quote) && value.ends_with(quote) {
+            let inner = &value[1..value.len() - 1];
+            return if quote == '"' {
+                inner.replace("\\\"", "\"").replace("\\\\", "\\")
+            } else {
+                inner.replace("''", "'")
+            };
+        }
+    }
+    value.to_owned()
 }
 
 fn unknown(name: &str) -> String {
@@ -467,6 +766,172 @@ mod tests {
         assert!(lines[0]["previous"].is_null());
         assert_eq!(lines[1]["previous"], format!("versions/{}", kept[0].0));
         assert_eq!(lines[2]["previous"], format!("versions/{}", kept[1].0));
+    }
+
+    fn incoming(name: &str, files: &[(&str, &str)]) -> Incoming {
+        Incoming {
+            name: name.to_owned(),
+            description: "Imported skill".to_owned(),
+            body: "1. Do it".to_owned(),
+            files: files.iter().map(|(p, t)| ((*p).to_owned(), (*t).to_owned())).collect(),
+        }
+    }
+
+    #[test]
+    fn installed_skills_keep_supporting_files_that_view_can_list_and_read() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let skills = with_history(&dir);
+        skills
+            .install(&incoming("ref", &[("refs/api.md", "# API"), ("notes.txt", "n")]), false)
+            .expect("install");
+        let listed = view(&skills, "ref").expect("view");
+        assert!(listed.contains("1. Do it"));
+        assert!(
+            listed.contains("- notes.txt (1 bytes)") && listed.contains("- refs/api.md (5 bytes)")
+        );
+        let read = skills
+            .execute(&json!({"command": "view", "name": "ref", "path": "refs/api.md"}))
+            .expect("support file");
+        assert_eq!(read, "# API");
+        // The plain read the UI uses is not cluttered by the listing.
+        let (description, body) = skills.read("ref").expect("read");
+        assert_eq!(description, "Imported skill");
+        assert_eq!(body, "1. Do it");
+        assert_eq!(skills.list().len(), 1);
+
+        // Saving again keeps the files; replacing needs the flag and drops the old ones.
+        save(&skills, "ref", "Edited", "new").expect("save keeps files");
+        assert_eq!(skills.support_files("ref").expect("files").len(), 2);
+        assert!(
+            skills
+                .install(&incoming("ref", &[]), false)
+                .expect_err("exists")
+                .contains("already exists")
+        );
+        skills.install(&incoming("ref", &[("other.md", "o")]), true).expect("replace");
+        let files: Vec<String> =
+            skills.support_files("ref").expect("files").into_iter().map(|f| f.path).collect();
+        assert_eq!(files, ["other.md"]);
+
+        let log = fs::read_to_string(dir.path().join("skills-history/log.jsonl")).expect("log");
+        let commands: Vec<String> = log
+            .lines()
+            .map(|l| {
+                serde_json::from_str::<Value>(l).expect("json")["command"]
+                    .as_str()
+                    .unwrap_or("")
+                    .to_owned()
+            })
+            .collect();
+        assert_eq!(commands, ["import", "save", "import"]);
+        assert!(
+            dir.path()
+                .join("skills")
+                .read_dir()
+                .expect("dir")
+                .all(|e| { !e.expect("entry").file_name().to_string_lossy().starts_with('.') }),
+            "no staging folders are left behind"
+        );
+    }
+
+    #[test]
+    fn supporting_file_paths_are_checked_when_read_and_installed() {
+        let (dir, skills) = setup();
+        skills.install(&incoming("safe", &[("a.md", "x")]), false).expect("install");
+        fs::write(dir.path().join("secret.md"), "secret").expect("secret");
+        for path in [
+            "../secret.md",
+            "../../secret.md",
+            "/etc/passwd",
+            "C:\\x.md",
+            "a/../a.md",
+            "./a.md",
+            "SKILL.md",
+            "skill.md",
+            ".hidden.md",
+            "run.sh",
+            "tool.exe",
+            "noextension",
+            "a/b/c/d.md",
+            "sp ace.md",
+        ] {
+            assert!(
+                skills.execute(&json!({"command": "view", "name": "safe", "path": path})).is_err(),
+                "read {path:?}"
+            );
+            assert!(
+                skills.install(&incoming("bad", &[(path, "x")]), false).is_err(),
+                "installed {path:?}"
+            );
+        }
+        assert!(skills.list().iter().all(|s| s.name != "bad"));
+        assert!(
+            skills
+                .execute(&json!({"command": "view", "name": "safe", "path": "missing.md"}))
+                .is_err()
+        );
+        assert!(
+            skills.execute(&json!({"command": "view", "name": "../x", "path": "a.md"})).is_err()
+        );
+    }
+
+    #[test]
+    fn install_enforces_the_limits_before_writing() {
+        let (dir, skills) = setup();
+        let big = "x".repeat(MAX_SUPPORT_FILE_BYTES + 1);
+        assert!(skills.install(&incoming("big", &[("a.md", &big)]), false).is_err());
+        let many: Vec<(String, String)> =
+            (0..=MAX_SUPPORT_FILES).map(|i| (format!("f{i}.md"), "x".to_owned())).collect();
+        let refs: Vec<(&str, &str)> = many.iter().map(|(p, t)| (p.as_str(), t.as_str())).collect();
+        assert!(skills.install(&incoming("many", &refs), false).is_err());
+        let half = "x".repeat(MAX_SUPPORT_FILE_BYTES);
+        let over: Vec<(String, String)> =
+            (0..5).map(|i| (format!("f{i}.md"), half.clone())).collect();
+        let refs: Vec<(&str, &str)> = over.iter().map(|(p, t)| (p.as_str(), t.as_str())).collect();
+        assert!(skills.install(&incoming("total", &refs), false).is_err());
+        let mut bad = incoming("Bad Name", &[]);
+        assert!(skills.install(&bad, false).is_err());
+        bad.name = "ok-name".to_owned();
+        bad.description = "two\nlines".to_owned();
+        assert!(skills.install(&bad, false).is_err());
+        bad.description = "fine".to_owned();
+        bad.body = "x".repeat(MAX_BODY_BYTES + 1);
+        assert!(skills.install(&bad, false).is_err());
+        assert!(!dir.path().join("skills").exists() || skills.list().is_empty());
+    }
+
+    #[test]
+    fn headers_written_by_other_tools_are_read_leniently() {
+        let folded = "---\r\nname: pdf-tools\r\ndescription: >\r\n  Work with PDF files.\r\n  Use when asked.\r\nlicense: MIT\r\nallowed-tools: Bash\r\nmetadata:\r\n  author: me\r\n---\r\n\r\n# Steps\r\n1. Go\r\n";
+        let header = parse_header(folded).expect("header");
+        assert_eq!(header.name.as_deref(), Some("pdf-tools"));
+        assert_eq!(header.description.as_deref(), Some("Work with PDF files. Use when asked."));
+        assert_eq!(header.other_keys, ["license", "allowed-tools", "metadata"]);
+        assert_eq!(header.body, "# Steps\n1. Go");
+
+        let quoted = "\u{feff}---\nname: \"quoted\"\ndescription: 'It''s quoted: yes'\n---\nBody";
+        let header = parse_header(quoted).expect("header");
+        assert_eq!(header.name.as_deref(), Some("quoted"));
+        assert_eq!(header.description.as_deref(), Some("It's quoted: yes"));
+
+        assert!(parse_header("no header").is_err());
+        assert!(parse_header("---\nname: x\nstill open").is_err());
+        let missing = parse_header("---\nname: x\n---\nb").expect("header");
+        assert_eq!(missing.description, None);
+    }
+
+    #[test]
+    fn copy_support_carries_files_to_a_renamed_skill() {
+        let (_dir, skills) = setup();
+        skills.install(&incoming("old", &[("refs/a.md", "a")]), false).expect("install");
+        save(&skills, "new", "d", "c").expect("save");
+        skills.copy_support("old", "new").expect("copy");
+        assert_eq!(
+            skills
+                .execute(&json!({"command": "view", "name": "new", "path": "refs/a.md"}))
+                .expect("read"),
+            "a"
+        );
     }
 
     #[test]

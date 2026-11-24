@@ -23,6 +23,7 @@ mod proactive_api;
 mod projects;
 mod rules_api;
 mod search;
+mod skill_exchange;
 mod start;
 mod tasks;
 #[cfg(test)]
@@ -92,6 +93,8 @@ pub struct AppState {
     dialog_open: Arc<AtomicBool>,
     /// The desktop app around the server, if there is one.
     app: Option<Arc<dyn AppBridge>>,
+    /// Skill files uploaded for import, waiting for the user's decision.
+    imports: Arc<skill_exchange::ImportStaging>,
 }
 
 impl AppState {
@@ -108,7 +111,12 @@ impl AppState {
             checker: Arc::new(kairos_core::recommended::SystemChecker),
             dialog_open: Arc::default(),
             app: None,
+            imports: Arc::default(),
         }
+    }
+
+    pub(crate) fn imports(&self) -> Arc<skill_exchange::ImportStaging> {
+        self.imports.clone()
     }
 
     /// Connects the desktop app, so the page can ask it to quit and the
@@ -191,11 +199,15 @@ pub fn router(state: AppState) -> Router {
             "/skills/{name}",
             get(manage::skill_read).put(manage::skill_write).delete(manage::skill_delete),
         )
+        .route("/skills/{name}/file", get(manage::skill_file))
         .route("/skills/{name}/rename", post(manage::skill_rename))
         .route("/skills/{name}/history", get(manage::skill_history))
         .route("/skills/{name}/version", get(manage::skill_version))
         .route("/skills/{name}/restore", post(manage::skill_restore))
         .route("/deleted-skills", get(manage::skills_deleted))
+        .route("/skill-exchange/export", get(manage::skills_export))
+        .route("/skill-exchange/preview", post(manage::skills_import_preview))
+        .route("/skill-exchange/import", post(manage::skills_import))
         .route("/memory", get(manage::memory_list))
         .route(
             "/memory/file",

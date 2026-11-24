@@ -19,7 +19,7 @@ use crate::{
     },
     manage::{
         DeletedItem, DeletedSkills, FileText, HistoryItem, MemoryFile, MemoryList, ModelCost,
-        SkillDetail, Usage, UsageDay, UsageTask, VersionText,
+        SkillDetail, SkillFile, Usage, UsageDay, UsageTask, VersionText,
     },
     proactive_api::{
         AnswerItemBody, BacklogBody, BacklogItem, BriefingBody, LastTask, MoveBody,
@@ -28,9 +28,13 @@ use crate::{
     projects::{Project, ProjectBody},
     rules_api::{Remember, RuleItem, RuleOfferView, RuleScopeView, RuleView},
     search::{Field, Hit},
+    skill_exchange::{
+        ImportBody, ImportDecision, ImportFile, ImportOutcome, ImportPreview, ImportResult,
+        ImportSkill, Skipped,
+    },
     tasks::{
-        PlanStatus, PlanStep, QueuedMessage, Status, TaskEvent, TaskOptions, TaskOrigin, TaskPatch,
-        TaskSnapshot, TaskSummary,
+        HelperEnd, HelperLabel, PlanStatus, PlanStep, QueuedMessage, Status, TaskEvent,
+        TaskOptions, TaskOrigin, TaskPatch, TaskSnapshot, TaskSummary,
     },
 };
 
@@ -51,6 +55,8 @@ fn render() -> String {
         PlanStatus::decl(&cfg),
         PlanStep::decl(&cfg),
         QueuedMessage::decl(&cfg),
+        HelperLabel::decl(&cfg),
+        HelperEnd::decl(&cfg),
         TaskEvent::decl(&cfg),
         TaskSnapshot::decl(&cfg),
         McpInfo::decl(&cfg),
@@ -112,12 +118,21 @@ fn render() -> String {
         MemoryFile::decl(&cfg),
         MemoryList::decl(&cfg),
         FileText::decl(&cfg),
+        SkillFile::decl(&cfg),
         SkillDetail::decl(&cfg),
         DeletedSkills::decl(&cfg),
         ModelCost::decl(&cfg),
         UsageDay::decl(&cfg),
         UsageTask::decl(&cfg),
         Usage::decl(&cfg),
+        ImportFile::decl(&cfg),
+        ImportSkill::decl(&cfg),
+        Skipped::decl(&cfg),
+        ImportPreview::decl(&cfg),
+        ImportDecision::decl(&cfg),
+        ImportBody::decl(&cfg),
+        ImportOutcome::decl(&cfg),
+        ImportResult::decl(&cfg),
     ];
     let mut out = String::from(HEADER);
     for decl in decls {

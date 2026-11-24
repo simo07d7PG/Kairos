@@ -61,6 +61,7 @@ export const TOOL_LABEL: Record<string, string> = {
   backlog_add: "할 일 제안",
   schedule_create: "예약 만들기",
   watcher_create: "감시 만들기",
+  delegate: "도우미",
 };
 
 const SERVER_TOOL_LABEL: Record<string, string> = {

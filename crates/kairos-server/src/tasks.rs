@@ -23,8 +23,8 @@ use std::{
 use kairos_core::{
     Config, DataDirs,
     agent::{
-        self, AgentEvent, ApprovalRequest, Decision, Host, Outcome, Resume, RuleScope, RunMode,
-        Settings, Task, Transcript, UserMessage, title,
+        self, AgentEvent, ApprovalRequest, Decision, HelperEvent, HelperRef, HelperStatus, Host,
+        Outcome, Resume, RuleScope, RunMode, Settings, Task, Transcript, UserMessage, title,
     },
     config::{Effort, ShellApproval},
     notify::Kind as NoticeKind,
@@ -142,6 +142,10 @@ pub enum TaskEvent {
         /// What the user may remember with the answer, if anything.
         #[serde(default)]
         offer: Option<RuleOfferView>,
+        /// The helper that asks, when it is not the conversation's own run.
+        #[serde(default)]
+        #[cfg_attr(test, ts(optional = nullable))]
+        helper: Option<HelperLabel>,
     },
     ApprovalResolved {
         #[cfg_attr(test, ts(type = "number"))]
@@ -217,12 +221,89 @@ pub enum TaskEvent {
         title: String,
         body: String,
     },
+    /// A helper was created by `delegate`. Helper numbers count from 1 within one call, which is
+    /// the `delegate` tool call that is open when these events arrive.
+    HelperStarted {
+        #[cfg_attr(test, ts(type = "number"))]
+        helper: u32,
+        title: String,
+        brief: String,
+    },
+    /// The helper got a free slot and is working.
+    HelperRunning {
+        #[cfg_attr(test, ts(type = "number"))]
+        helper: u32,
+    },
+    HelperStep {
+        #[cfg_attr(test, ts(type = "number"))]
+        helper: u32,
+        name: String,
+        summary: String,
+    },
+    HelperStepFinished {
+        #[cfg_attr(test, ts(type = "number"))]
+        helper: u32,
+        ok: bool,
+        output: String,
+    },
+    /// A helper turn finished: its own cost so far.
+    HelperCost {
+        #[cfg_attr(test, ts(type = "number"))]
+        helper: u32,
+        cost_usd: f64,
+        turns: u32,
+        /// What the whole conversation has cost, helpers included.
+        total_usd: f64,
+    },
+    HelperFinished {
+        #[cfg_attr(test, ts(type = "number"))]
+        helper: u32,
+        status: HelperEnd,
+        report: String,
+        cost_usd: f64,
+        turns: u32,
+    },
     Finished {
         status: Status,
         message: String,
         answer: Option<String>,
         transcript: Option<String>,
     },
+}
+
+/// A helper as shown next to an approval request.
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HelperLabel {
+    #[cfg_attr(test, ts(type = "number"))]
+    pub id: u32,
+    pub title: String,
+}
+
+/// How a helper ended.
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HelperEnd {
+    Completed,
+    Failed,
+    Stopped,
+    BudgetExceeded,
+    TurnLimit,
+    Refused,
+}
+
+impl From<HelperStatus> for HelperEnd {
+    fn from(status: HelperStatus) -> Self {
+        match status {
+            HelperStatus::Completed => Self::Completed,
+            HelperStatus::Failed => Self::Failed,
+            HelperStatus::Stopped => Self::Stopped,
+            HelperStatus::BudgetExceeded => Self::BudgetExceeded,
+            HelperStatus::TurnLimit => Self::TurnLimit,
+            HelperStatus::Refused => Self::Refused,
+        }
+    }
 }
 
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -389,7 +470,8 @@ struct TaskState {
     log: Vec<TaskEvent>,
     plan: Vec<PlanStep>,
     queued: Vec<QueuedMessage>,
-    pending: Option<Pending>,
+    /// Approvals and questions waiting for an answer. Helpers can ask at the same time.
+    pending: Vec<Pending>,
     abort: Option<tokio::task::AbortHandle>,
     /// Held while the task runs; released as soon as it ends or is aborted.
     run_lock: Option<TaskLock>,
@@ -424,7 +506,7 @@ impl TaskEntry {
                 log: snapshot.events,
                 plan: snapshot.plan,
                 queued: snapshot.queued,
-                pending: None,
+                pending: Vec::new(),
                 abort: None,
                 run_lock: None,
                 run: 0,
@@ -464,6 +546,12 @@ impl TaskEntry {
     /// Records an event, updates the summary and notifies subscribers.
     fn push(&self, event: TaskEvent) {
         let mut state = self.lock();
+        // What the task waits for once an answer arrives: another helper may still be asking.
+        let after_answer = match state.pending.last().map(|p| &p.kind) {
+            Some(PendingKind::Approval { .. }) => Status::WaitingApproval,
+            Some(PendingKind::Question(_)) => Status::WaitingAnswer,
+            None => Status::Running,
+        };
         let summary = &mut state.summary;
         if !summary.status.is_active() {
             return; // Nothing is reported after a task has ended.
@@ -473,9 +561,12 @@ impl TaskEntry {
             TaskEvent::TurnFinished { cost_usd } => summary.cost_usd = *cost_usd,
             TaskEvent::ApprovalRequested { .. } => summary.status = Status::WaitingApproval,
             TaskEvent::QuestionAsked { .. } => summary.status = Status::WaitingAnswer,
-            TaskEvent::ApprovalResolved { .. }
-            | TaskEvent::QuestionAnswered { .. }
-            | TaskEvent::Resumed => summary.status = Status::Running,
+            // Another helper may still be waiting for an answer.
+            TaskEvent::ApprovalResolved { .. } | TaskEvent::QuestionAnswered { .. } => {
+                summary.status = after_answer
+            }
+            TaskEvent::Resumed => summary.status = Status::Running,
+            TaskEvent::HelperCost { total_usd, .. } => summary.cost_usd = *total_usd,
             TaskEvent::UserMessage { steered, .. } => {
                 summary.status = Status::Running;
                 if !*steered {
@@ -587,6 +678,34 @@ struct WebHost {
 }
 
 impl WebHost {
+    async fn decide_as(&self, request: &ApprovalRequest, helper: Option<HelperLabel>) -> Decision {
+        let id = self.entry.next_request.fetch_add(1, Ordering::Relaxed) + 1;
+        let (sender, receiver) = oneshot::channel();
+        self.entry.lock().pending.push(Pending {
+            id,
+            kind: PendingKind::Approval { sender, offer: request.offer.clone() },
+        });
+        self.entry.push(TaskEvent::ApprovalRequested {
+            id,
+            action: request.action.clone(),
+            reasons: request.reasons.clone(),
+            offer: request.offer.as_ref().map(RuleOfferView::from),
+            helper,
+        });
+        let decision = receiver.await.unwrap_or(Decision::Deny);
+        let remember = match decision {
+            Decision::AllowForTask => Some(Remember::Task),
+            Decision::AllowAlways => Some(Remember::Always),
+            Decision::Deny | Decision::Allow => None,
+        };
+        self.entry.push(TaskEvent::ApprovalResolved {
+            id,
+            approved: decision != Decision::Deny,
+            remember,
+        });
+        decision
+    }
+
     /// What Claude receives for a queued message: its text, then its attachments.
     fn content_of(&self, message: &QueuedMessage) -> Vec<Block> {
         let files = attachments::describe(&self.entry.dir, &message.attachments);
@@ -629,6 +748,7 @@ impl Host for WebHost {
             AgentEvent::BacklogAdded { id, title } => {
                 TaskEvent::BacklogAdded { id: id.to_owned(), title: title.to_owned() }
             }
+            AgentEvent::Helper { id, event } => helper_event(id, event),
             AgentEvent::AutoApproved { action, rule, scope } => TaskEvent::AutoApproved {
                 action: action.to_owned(),
                 rule: rule.into(),
@@ -646,30 +766,12 @@ impl Host for WebHost {
     }
 
     async fn decide(&self, request: &ApprovalRequest) -> Decision {
-        let id = self.entry.next_request.fetch_add(1, Ordering::Relaxed) + 1;
-        let (sender, receiver) = oneshot::channel();
-        self.entry.lock().pending = Some(Pending {
-            id,
-            kind: PendingKind::Approval { sender, offer: request.offer.clone() },
-        });
-        self.entry.push(TaskEvent::ApprovalRequested {
-            id,
-            action: request.action.clone(),
-            reasons: request.reasons.clone(),
-            offer: request.offer.as_ref().map(RuleOfferView::from),
-        });
-        let decision = receiver.await.unwrap_or(Decision::Deny);
-        let remember = match decision {
-            Decision::AllowForTask => Some(Remember::Task),
-            Decision::AllowAlways => Some(Remember::Always),
-            Decision::Deny | Decision::Allow => None,
-        };
-        self.entry.push(TaskEvent::ApprovalResolved {
-            id,
-            approved: decision != Decision::Deny,
-            remember,
-        });
-        decision
+        self.decide_as(request, None).await
+    }
+
+    async fn decide_for_helper(&self, helper: &HelperRef, request: &ApprovalRequest) -> Decision {
+        let label = HelperLabel { id: helper.id, title: helper.title.clone() };
+        self.decide_as(request, Some(label)).await
     }
 
     fn task_rules(&self) -> Vec<RuleSpec> {
@@ -711,7 +813,7 @@ impl Host for WebHost {
     async fn ask(&self, question: &str) -> Option<String> {
         let id = self.entry.next_request.fetch_add(1, Ordering::Relaxed) + 1;
         let (sender, receiver) = oneshot::channel();
-        self.entry.lock().pending = Some(Pending { id, kind: PendingKind::Question(sender) });
+        self.entry.lock().pending.push(Pending { id, kind: PendingKind::Question(sender) });
         self.entry.push(TaskEvent::QuestionAsked { id, question: question.to_owned() });
         let answer = receiver.await.unwrap_or(None);
         self.entry.push(TaskEvent::QuestionAnswered { id, answer: answer.clone() });
@@ -719,11 +821,42 @@ impl Host for WebHost {
     }
 }
 
+fn helper_event(id: u32, event: HelperEvent<'_>) -> TaskEvent {
+    match event {
+        HelperEvent::Started { title, brief } => TaskEvent::HelperStarted {
+            helper: id,
+            title: title.to_owned(),
+            brief: brief.to_owned(),
+        },
+        HelperEvent::Running => TaskEvent::HelperRunning { helper: id },
+        HelperEvent::StepStarted { name, summary } => {
+            TaskEvent::HelperStep { helper: id, name: name.to_owned(), summary: summary.to_owned() }
+        }
+        HelperEvent::StepFinished { ok, output } => {
+            TaskEvent::HelperStepFinished { helper: id, ok, output: output.to_owned() }
+        }
+        HelperEvent::Cost { cost_usd, turns, run_usd } => {
+            TaskEvent::HelperCost { helper: id, cost_usd, turns, total_usd: run_usd }
+        }
+        HelperEvent::Finished { status, report, cost_usd, turns } => TaskEvent::HelperFinished {
+            helper: id,
+            status: status.into(),
+            report: report.to_owned(),
+            cost_usd,
+            turns,
+        },
+    }
+}
+
 /// Tells the activity tracker about an event the user may want to hear about.
 fn announce_event(activity: &Activity, id: &str, title: &str, event: &TaskEvent) {
     match event {
-        TaskEvent::ApprovalRequested { action, .. } => {
-            activity.emit(id, title, NoticeKind::Approval, action);
+        TaskEvent::ApprovalRequested { action, helper, .. } => {
+            let text = match helper {
+                Some(helper) => format!("[도우미 {}: {}] {action}", helper.id, helper.title),
+                None => action.clone(),
+            };
+            activity.emit(id, title, NoticeKind::Approval, &text);
         }
         TaskEvent::QuestionAsked { question, .. } => {
             activity.emit(id, title, NoticeKind::Question, question);
@@ -1878,11 +2011,16 @@ impl TaskManager {
             }
             let dir = task_entry.dir.clone();
             let files = tokio::task::spawn_blocking(move || {
-                let edited = Transcript::load(&dir)
+                let mut edited = Transcript::load(&dir)
                     .map(|t| {
                         changes::edited_paths(&t.messages[earlier_messages.min(t.messages.len())..])
                     })
                     .unwrap_or_default();
+                for path in changes::helper_edited_paths(&dir, started) {
+                    if !edited.contains(&path) {
+                        edited.push(path);
+                    }
+                }
                 changes::collect(&workdir, started, &edited)
             })
             .await
@@ -1915,66 +2053,64 @@ impl TaskManager {
     ) -> Result<(), TaskError> {
         let entry = self.find(id)?;
         let mut state = entry.lock();
-        match state.pending.take() {
-            Some(Pending { id: pending_id, kind: PendingKind::Approval { sender, offer } })
-                if pending_id == request_id =>
-            {
-                let decision = match (approved, remember) {
-                    (false, _) => Decision::Deny,
-                    (true, None) => Decision::Allow,
-                    (true, Some(wanted)) => {
-                        let allowed = match (&offer, wanted) {
-                            (None, _) => false,
-                            (Some(_), Remember::Task) => true,
-                            (Some(offer), Remember::Always) => offer.always,
-                        };
-                        if !allowed {
-                            // Still waiting: the user can answer again.
-                            state.pending = Some(Pending {
-                                id: pending_id,
-                                kind: PendingKind::Approval { sender, offer },
-                            });
-                            return Err(TaskError::BadRequest(
-                                "이 요청은 규칙으로 기억할 수 없습니다. 이번 한 번만 허용하세요."
-                                    .to_owned(),
-                            ));
-                        }
-                        match wanted {
-                            Remember::Task => Decision::AllowForTask,
-                            Remember::Always => Decision::AllowAlways,
-                        }
-                    }
+        let at = state
+            .pending
+            .iter()
+            .position(|p| p.id == request_id && matches!(p.kind, PendingKind::Approval { .. }));
+        let Some(at) = at else {
+            return Err(TaskError::Conflict(
+                "이미 처리되었거나 더 이상 기다리지 않는 승인 요청입니다.".to_owned(),
+            ));
+        };
+        let wanted_rule = match &state.pending[at].kind {
+            PendingKind::Approval { offer, .. } => offer.clone(),
+            PendingKind::Question(_) => None,
+        };
+        let decision = match (approved, remember) {
+            (false, _) => Decision::Deny,
+            (true, None) => Decision::Allow,
+            (true, Some(wanted)) => {
+                let allowed = match (&wanted_rule, wanted) {
+                    (None, _) => false,
+                    (Some(_), Remember::Task) => true,
+                    (Some(offer), Remember::Always) => offer.always,
                 };
-                let _ = sender.send(decision);
-                Ok(())
+                if !allowed {
+                    // Still waiting: the user can answer again.
+                    return Err(TaskError::BadRequest(
+                        "이 요청은 규칙으로 기억할 수 없습니다. 이번 한 번만 허용하세요."
+                            .to_owned(),
+                    ));
+                }
+                match wanted {
+                    Remember::Task => Decision::AllowForTask,
+                    Remember::Always => Decision::AllowAlways,
+                }
             }
-            other => {
-                state.pending = other;
-                Err(TaskError::Conflict(
-                    "이미 처리되었거나 더 이상 기다리지 않는 승인 요청입니다.".to_owned(),
-                ))
-            }
+        };
+        if let PendingKind::Approval { sender, .. } = state.pending.remove(at).kind {
+            let _ = sender.send(decision);
         }
+        Ok(())
     }
 
     pub fn answer(&self, id: &str, request_id: u64, answer: String) -> Result<(), TaskError> {
         let entry = self.find(id)?;
         let mut state = entry.lock();
-        match state.pending.take() {
-            Some(Pending { id: pending_id, kind: PendingKind::Question(sender) })
-                if pending_id == request_id =>
-            {
-                let answer = Some(answer.trim().to_owned()).filter(|a| !a.is_empty());
-                let _ = sender.send(answer);
-                Ok(())
-            }
-            other => {
-                state.pending = other;
-                Err(TaskError::Conflict(
-                    "이미 처리되었거나 더 이상 기다리지 않는 질문입니다.".to_owned(),
-                ))
-            }
+        let at = state
+            .pending
+            .iter()
+            .position(|p| p.id == request_id && matches!(p.kind, PendingKind::Question(_)));
+        let Some(at) = at else {
+            return Err(TaskError::Conflict(
+                "이미 처리되었거나 더 이상 기다리지 않는 질문입니다.".to_owned(),
+            ));
+        };
+        if let PendingKind::Question(sender) = state.pending.remove(at).kind {
+            let answer = Some(answer.trim().to_owned()).filter(|a| !a.is_empty());
+            let _ = sender.send(answer);
         }
+        Ok(())
     }
 
     /// Stops a running task. Its shell commands are killed and nothing
@@ -1992,7 +2128,7 @@ impl TaskManager {
             if !state.summary.status.is_active() {
                 return Err(TaskError::Conflict("이미 끝난 업무입니다.".to_owned()));
             }
-            state.pending = None;
+            state.pending.clear();
             if let Some(abort) = state.abort.take() {
                 abort.abort();
             }

@@ -21,6 +21,9 @@ import type {
   FileText,
   FolderDialogResult,
   HistoryItem,
+  ImportBody,
+  ImportPreview,
+  ImportResult,
   Info,
   ConnectionBody,
   ConnectionPatch,
@@ -126,6 +129,45 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
   return (await response.json()) as T;
 }
 
+/** Sends `body` as raw bytes and reads the JSON answer. */
+async function rawRequest<T>(path: string, body: Blob): Promise<T> {
+  const response = await fetch(path, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${token ?? ""}`, "Content-Type": "application/octet-stream" },
+    body,
+  });
+  if (response.status === 401) throw new AuthError("접근 토큰이 없거나 맞지 않습니다.");
+  if (!response.ok) {
+    let message = `요청이 실패했습니다 (${response.status}).`;
+    try {
+      const data = (await response.json()) as { error?: string };
+      if (data.error) message = data.error;
+    } catch {
+      // Keep the generic message.
+    }
+    throw new ApiError(message);
+  }
+  return (await response.json()) as T;
+}
+
+/** Downloads a file the server builds. The name comes from the server's `Content-Disposition`. */
+async function fileRequest(path: string): Promise<{ blob: Blob; name: string }> {
+  const response = await fetch(path, { headers: { Authorization: `Bearer ${token ?? ""}` } });
+  if (response.status === 401) throw new AuthError("접근 토큰이 없거나 맞지 않습니다.");
+  if (!response.ok) {
+    let message = `요청이 실패했습니다 (${response.status}).`;
+    try {
+      const data = (await response.json()) as { error?: string };
+      if (data.error) message = data.error;
+    } catch {
+      // Keep the generic message.
+    }
+    throw new ApiError(message);
+  }
+  const named = /filename="([^"]+)"/.exec(response.headers.get("Content-Disposition") ?? "");
+  return { blob: await response.blob(), name: named?.[1] ?? "kairos-skills.zip" };
+}
+
 export const api = {
   info: () => request<Info>("GET", "/api/info"),
   saveKey: (key: string) => request<void>("PUT", "/api/key", { key } satisfies SaveKeyBody),
@@ -229,6 +271,17 @@ export const api = {
     ),
   restoreSkill: (name: string, version: string) =>
     request<void>("POST", `/api/skills/${encodeURIComponent(name)}/restore`, { version }),
+  exportSkills: (names: string[] | "all") =>
+    fileRequest(
+      names === "all"
+        ? "/api/skill-exchange/export?all=true"
+        : `/api/skill-exchange/export?names=${encodeURIComponent(names.join(","))}`,
+    ),
+  previewSkillImport: (file: File) =>
+    rawRequest<ImportPreview>(`/api/skill-exchange/preview?name=${encodeURIComponent(file.name)}`, file),
+  importSkills: (body: ImportBody) => request<ImportResult>("POST", "/api/skill-exchange/import", body),
+  skillFile: (name: string, path: string) =>
+    request<FileText>("GET", `/api/skills/${encodeURIComponent(name)}/file?path=${encodeURIComponent(path)}`),
   deletedSkills: () => request<DeletedSkills>("GET", "/api/deleted-skills"),
   usage: (days: number) => request<Usage>("GET", `/api/usage?days=${days}`),
   rules: () => request<StoredRule[]>("GET", "/api/rules"),
