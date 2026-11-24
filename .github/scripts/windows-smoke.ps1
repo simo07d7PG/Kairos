@@ -84,11 +84,80 @@ function QuitAndCheck($process, [string]$label) {
     if ($logText -match 'did not stop cleanly') { Fail "${label}: the log reports 'server did not stop cleanly'" }
 }
 
-# A visible top-level window of the process (title and handle), or $null.
+# Top-level windows of a process, through Win32. Process.MainWindowHandle is not reliable here: it
+# can point at a hidden helper window such as the one tauri-plugin-single-instance creates.
+Add-Type -TypeDefinition @'
+using System;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+using System.Text;
+
+public static class KairosWin
+{
+    private delegate bool EnumProc(IntPtr hwnd, IntPtr lParam);
+    [StructLayout(LayoutKind.Sequential)]
+    private struct Rect { public int Left, Top, Right, Bottom; }
+
+    [DllImport("user32.dll")] private static extern bool EnumWindows(EnumProc proc, IntPtr lParam);
+    [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
+    [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr hwnd);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetWindowText(IntPtr hwnd, StringBuilder text, int max);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetClassName(IntPtr hwnd, StringBuilder text, int max);
+    [DllImport("user32.dll")] private static extern bool GetWindowRect(IntPtr hwnd, out Rect rect);
+    [DllImport("user32.dll")] private static extern bool PostMessage(IntPtr hwnd, uint msg, IntPtr wParam, IntPtr lParam);
+
+    public static string[] List(int processId)
+    {
+        var found = new List<string>();
+        EnumWindows(delegate (IntPtr hwnd, IntPtr lParam)
+        {
+            uint pid;
+            GetWindowThreadProcessId(hwnd, out pid);
+            if (pid != (uint)processId) return true;
+            var title = new StringBuilder(512);
+            GetWindowText(hwnd, title, title.Capacity);
+            var cls = new StringBuilder(256);
+            GetClassName(hwnd, cls, cls.Capacity);
+            Rect r;
+            GetWindowRect(hwnd, out r);
+            found.Add(string.Join("\t", new string[] {
+                hwnd.ToInt64().ToString(), IsWindowVisible(hwnd) ? "1" : "0", cls.ToString(),
+                title.ToString(), (r.Right - r.Left).ToString(), (r.Bottom - r.Top).ToString() }));
+            return true;
+        }, IntPtr.Zero);
+        return found.ToArray();
+    }
+
+    public static bool Close(long hwnd)
+    {
+        return PostMessage(new IntPtr(hwnd), 0x0010, IntPtr.Zero, IntPtr.Zero);
+    }
+}
+'@
+
+# Every top-level window owned by the process, as objects.
+function TopWindows([int]$processId) {
+    foreach ($line in [KairosWin]::List($processId)) {
+        $f = $line -split "`t"
+        [pscustomobject]@{ Handle = [int64]$f[0]; Visible = ($f[1] -eq '1'); Class = $f[2]
+                           Title = $f[3]; Width = [int]$f[4]; Height = [int]$f[5] }
+    }
+}
+
+# The app's main window: owned by the process, visible, titled exactly 'Kairos', not tiny.
+# Returns the window object or $null.
 function VisibleWindow($process) {
-    $process.Refresh()
-    if ($process.MainWindowHandle -ne 0) { return $process.MainWindowHandle }
-    return $null
+    TopWindows $process.Id |
+        Where-Object { $_.Visible -and $_.Title -ceq 'Kairos' -and $_.Width -ge 200 -and $_.Height -ge 150 } |
+        Select-Object -First 1
+}
+
+function DescribeWindows($process) {
+    $rows = @(TopWindows $process.Id)
+    if ($rows.Count -eq 0) { return '  (the process owns no top-level windows)' }
+    ($rows | ForEach-Object {
+        "  handle=$($_.Handle) visible=$($_.Visible) class='$($_.Class)' title='$($_.Title)' size=$($_.Width)x$($_.Height)"
+    }) -join "`n"
 }
 
 $app = $null
@@ -101,6 +170,10 @@ function Fail([string]$message) {
     Write-Host '--- Kairos processes ---'
     Get-Process -Name 'Kairos*' -ErrorAction SilentlyContinue |
         Format-Table Id, ProcessName, HasExited, MainWindowHandle, MainWindowTitle -AutoSize | Out-String | Write-Host
+    if ($app) {
+        Write-Host "--- top-level windows of pid $($app.Id) ---"
+        Write-Host (DescribeWindows $app)
+    }
     Write-Host '--- autostart registry values ---'
     foreach ($key in 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run', 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Run') {
         Write-Host "$key : $((Get-ItemProperty $key -ErrorAction SilentlyContinue | Out-String).Trim())"
@@ -171,6 +244,8 @@ windows_registry = false
     if (-not $info.app.shortcut_active -and -not $info.app.shortcut_error) {
         Fail 'the quick-entry shortcut is neither registered nor explained by an error'
     }
+    # A fresh start with autostart off must not report an error (nothing to remove is not one).
+    if ($info.app.autostart_error) { Fail "a fresh start reported an autostart error: $($info.app.autostart_error)" }
     Note "quick-entry shortcut: active=$($info.app.shortcut_active) error='$($info.app.shortcut_error)'"
 
     # Toasts need the AppUserModelID registered; the app does it at start.
@@ -229,9 +304,8 @@ windows_registry = false
         if ($window) { break }
         Start-Sleep -Milliseconds 500
     }
-    if (-not $window) { Fail 'Kairos.exe has no visible main window' }
-    Note "main window: handle=$window title='$($app.MainWindowTitle)'"
-    if ($app.MainWindowTitle -notlike '*Kairos*') { Fail "unexpected window title '$($app.MainWindowTitle)'" }
+    if (-not $window) { Fail "Kairos.exe has no visible main window titled 'Kairos'. Windows:`n$(DescribeWindows $app)" }
+    Note "main window: handle=$($window.Handle) class='$($window.Class)' title='$($window.Title)' size=$($window.Width)x$($window.Height)"
     Start-Sleep -Seconds 3
     Capture 'before-close'
 
@@ -248,7 +322,7 @@ windows_registry = false
     Start-Sleep -Seconds 5
     $app.Refresh()
     if ($app.HasExited) { Fail "the hidden app exited with code $($app.ExitCode)" }
-    if (VisibleWindow $app) { Fail "a window is visible after a --hidden start: '$($app.MainWindowTitle)'" }
+    if (VisibleWindow $app) { Fail "the main window is visible after a --hidden start. Windows:`n$(DescribeWindows $app)" }
     Note 'hidden start: the server answers and no window is visible'
     Capture 'hidden-start'
 
@@ -266,20 +340,19 @@ windows_registry = false
         $window = VisibleWindow $app
         if (-not $window) { Start-Sleep -Milliseconds 500 }
     }
-    if (-not $window) { Fail 'the window did not become visible after a second launch' }
-    Note "second launch showed the window: handle=$window title='$($app.MainWindowTitle)'"
-    if ($app.MainWindowTitle -notlike '*Kairos*') { Fail "unexpected window title '$($app.MainWindowTitle)'" }
+    if (-not $window) { Fail "the main window did not become visible after a second launch. Windows:`n$(DescribeWindows $app)" }
+    Note "second launch showed the window: handle=$($window.Handle) class='$($window.Class)' title='$($window.Title)' size=$($window.Width)x$($window.Height)"
     Start-Sleep -Seconds 3
     Capture 'second-launch-window'
 
     # Closing the window hides it; the app and its server keep running.
-    [void]$app.CloseMainWindow()
+    if (-not [KairosWin]::Close($window.Handle)) { Fail "could not post WM_CLOSE to window $($window.Handle)" }
     $deadline = (Get-Date).AddSeconds(15)
     while ((Get-Date) -lt $deadline -and (VisibleWindow $app)) { Start-Sleep -Milliseconds 500 }
     Start-Sleep -Seconds 2
     $app.Refresh()
     if ($app.HasExited) { Fail "closing the window ended the process (exit code $($app.ExitCode)); it should stay in the tray" }
-    if (VisibleWindow $app) { Fail 'the window is still visible after it was closed' }
+    if (VisibleWindow $app) { Fail "the window is still visible after it was closed. Windows:`n$(DescribeWindows $app)" }
     try { $still = Invoke-RestMethod "http://127.0.0.1:$port/healthz" -TimeoutSec 5 } catch { Fail "the server stopped answering after the window was closed: $_" }
     Note 'closed the window: the process stays alive, no window is visible, the server still answers'
     Capture 'after-close-to-tray'
