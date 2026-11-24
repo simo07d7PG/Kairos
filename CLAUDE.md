@@ -31,9 +31,9 @@ their status.
   - `cd web && npm run build`
 - `clippy::unwrap_used` is denied outside tests (use `expect("...")` in tests). `unsafe` is denied
   except in `kairos-desktop`'s `win32` module. Never discard a `#[must_use]` value such as
-  `ExitCode`; CI's Rust is newer than the local one and treats that as an error. For the same
-  reason do not call the atomics' `fetch_update` (deprecated there) or `try_update` (missing
-  here); write a `compare_exchange` loop.
+  `ExitCode`. CI uses the latest stable Rust; if CI reports a lint the local toolchain does not,
+  run `rustup update stable` (the local toolchain was last matched to CI at 1.100). Do not call
+  the atomics' deprecated `fetch_update`; write a `compare_exchange` loop.
 - rustfmt: 100 columns, `use_small_heuristics = "Max"`. Comments are short, plain English, and
   only where they explain why.
 - No new npm dependencies without a strong reason; no CSS frameworks. Support light and dark
