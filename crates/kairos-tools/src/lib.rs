@@ -12,3 +12,6 @@ pub mod memory;
 pub mod output;
 pub mod shell;
 pub mod skills;
+#[doc(hidden)]
+pub mod testing;
+pub mod wsl;

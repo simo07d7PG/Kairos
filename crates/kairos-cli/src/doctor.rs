@@ -8,7 +8,7 @@ use kairos_core::{
     secrets::{self, KeySource},
 };
 use kairos_desktop::{Desktop, Support};
-use kairos_tools::mcp::{ServerSource, ServerStatus};
+use kairos_tools::mcp::{ConnState, ServerSource, ServerStatus, TransportKind};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Status {
@@ -62,7 +62,7 @@ pub struct Inputs<'a> {
     pub config_path: Option<&'a Path>,
     pub api_key: Option<KeySource>,
     pub desktop: &'a dyn Desktop,
-    /// Connection results of the configured MCP servers.
+    /// Connection state of every connected service.
     pub mcp: &'a [ServerStatus],
 }
 
@@ -136,23 +136,48 @@ pub fn run(inputs: &Inputs<'_>) -> Report {
     });
 
     for server in inputs.mcp {
-        let source = match server.source {
-            ServerSource::Config => "config",
-            ServerSource::WindowsRegistry => "Windows registry",
-        };
-        checks.push(match &server.result {
-            Ok(tools) => check(
-                "mcp server",
-                Status::Pass,
-                format!("{} ({source}): {tools} tools", server.name),
-            ),
-            Err(error) => {
-                check("mcp server", Status::Warn, format!("{} ({source}): {error}", server.name))
-            }
-        });
+        checks.push(connection_check(server));
     }
 
     Report { checks }
+}
+
+/// One line for a connected service: its state, as the connections screen shows it.
+fn connection_check(server: &ServerStatus) -> Check {
+    let source = match server.source {
+        ServerSource::Config => "config",
+        ServerSource::WindowsRegistry => "Windows registry",
+    };
+    let transport = match server.transport {
+        TransportKind::Stdio => "local",
+        TransportKind::Http => "remote",
+    };
+    let who = format!("{} ({source}, {transport})", server.name);
+    match &server.state {
+        ConnState::Connected => {
+            let off = server.tools_total.saturating_sub(server.tools);
+            let note =
+                if off > 0 { format!(", {off} switched off or refused") } else { String::new() };
+            check(
+                "connection",
+                Status::Pass,
+                format!("{who}: connected, {} tools{note}", server.tools),
+            )
+        }
+        ConnState::Disabled => check("connection", Status::Pass, format!("{who}: switched off")),
+        ConnState::Connecting => {
+            check("connection", Status::Warn, format!("{who}: still connecting"))
+        }
+        ConnState::NeedsLogin(why) => check(
+            "connection",
+            Status::Warn,
+            format!("{who}: sign-in needed ({why}); sign in from the Kairos window"),
+        ),
+        ConnState::LoggingIn(_) => check("connection", Status::Warn, format!("{who}: signing in")),
+        ConnState::Failed(why) => {
+            check("connection", Status::Warn, format!("{who}: failed: {why}"))
+        }
+    }
 }
 
 /// Renders an error together with its causes.
@@ -278,5 +303,67 @@ mod tests {
         assert_eq!(status_of(&report, "config"), Some(Status::Pass));
         assert_eq!(status_of(&report, "data directory"), Some(Status::Fail));
         assert!(report.has_failures());
+    }
+
+    #[test]
+    fn connection_states_are_reported_like_the_connections_screen() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let config = write_config(dir.path(), "");
+        let status = |name: &str, source, transport, state, tools, total| ServerStatus {
+            name: name.to_owned(),
+            source,
+            transport,
+            state,
+            tools,
+            tools_total: total,
+            signed_in: None,
+        };
+        let mcp = [
+            status("files", ServerSource::Config, TransportKind::Stdio, ConnState::Connected, 3, 5),
+            status(
+                "broken",
+                ServerSource::Config,
+                TransportKind::Stdio,
+                ConnState::Failed("cannot start `nope`".to_owned()),
+                0,
+                0,
+            ),
+            status(
+                "notion",
+                ServerSource::Config,
+                TransportKind::Http,
+                ConnState::NeedsLogin("sign-in needed".to_owned()),
+                0,
+                0,
+            ),
+            status("old", ServerSource::Config, TransportKind::Http, ConnState::Disabled, 0, 0),
+            status(
+                "windows-files",
+                ServerSource::WindowsRegistry,
+                TransportKind::Stdio,
+                ConnState::Connected,
+                9,
+                9,
+            ),
+        ];
+        let report = run(&Inputs {
+            config_path: Some(&config),
+            api_key: Some(KeySource::Environment),
+            desktop: &FakeDesktop(Support::Ready),
+            mcp: &mcp,
+        });
+        let text = report.to_string();
+        assert!(
+            text.contains("files (config, local): connected, 3 tools, 2 switched off or refused"),
+            "{text}"
+        );
+        assert!(text.contains("broken (config, local): failed: cannot start `nope`"), "{text}");
+        assert!(text.contains("notion (config, remote): sign-in needed"), "{text}");
+        assert!(text.contains("old (config, remote): switched off"), "{text}");
+        assert!(
+            text.contains("windows-files (Windows registry, local): connected, 9 tools"),
+            "{text}"
+        );
+        assert!(!report.has_failures(), "{text}");
     }
 }

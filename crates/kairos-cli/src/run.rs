@@ -15,6 +15,7 @@ use kairos_core::{
     toolbox::Toolbox,
 };
 use kairos_llm::{Client, ClientOptions};
+use kairos_tools::mcp::ConnState;
 
 use crate::terminal::{self, TerminalHost};
 
@@ -303,12 +304,23 @@ fn describe_toolbox(toolbox: &Toolbox) {
     if toolbox.web {
         parts.push("web search".to_owned());
     }
-    if let Some(hub) = &toolbox.mcp {
-        for server in hub.status() {
-            match server.result {
-                Ok(tools) => parts.push(format!("{} ({tools} tools)", server.name)),
-                Err(error) => {
-                    terminal::warn(&format!("MCP server {} is unavailable: {error}", server.name))
+    if toolbox.wsl.is_some() {
+        parts.push("bash (WSL)".to_owned());
+    }
+    if let Some(connections) = &toolbox.mcp {
+        for server in connections.hub().status() {
+            match server.state {
+                ConnState::Connected => {
+                    parts.push(format!("{} ({} tools)", server.name, server.tools))
+                }
+                ConnState::Disabled => {}
+                _ => {
+                    if let Err(error) = server.result() {
+                        terminal::warn(&format!(
+                            "MCP server {} is unavailable: {error}",
+                            server.name
+                        ));
+                    }
                 }
             }
         }

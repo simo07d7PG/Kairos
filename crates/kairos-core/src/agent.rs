@@ -17,6 +17,7 @@ mod tools;
 
 pub use plan::{PlanStatus, PlanStep};
 pub use screens::{DIR as SCREENS_DIR, MAX_KEPT as MAX_SCREENS};
+pub use tools::builtin_tool_names;
 
 use std::{
     collections::BTreeMap,
@@ -643,15 +644,10 @@ pub async fn run<H: Host>(
     }
 
     let offered = tools::offered(settings, toolbox, task.mode);
-    let mcp_servers: Vec<String> = toolbox
-        .mcp
-        .as_ref()
-        .map(|hub| {
-            let mut names: Vec<String> = hub.tools().into_iter().map(|tool| tool.server).collect();
-            names.dedup();
-            names
-        })
-        .unwrap_or_default();
+    // Taken once: what is connected, or switched off, while the task runs does not change it.
+    let mcp_snapshot = toolbox.mcp.as_ref().map(|connections| connections.snapshot());
+    let mcp_servers: Vec<String> =
+        mcp_snapshot.as_ref().map(|snapshot| snapshot.server_names()).unwrap_or_default();
     let date = started.format("%Y-%m-%d (%A)").to_string();
     let (stored_system, mut messages, prior_turns, mut cost_usd) = match resume {
         Some(resume) => {
@@ -683,6 +679,10 @@ pub async fn run<H: Host>(
             desktop: offered.desktop,
             web: offered.web,
             mcp_servers: &mcp_servers,
+            tool_search: mcp_snapshot.as_ref().is_some_and(|snapshot| {
+                tools::use_tool_search(settings, snapshot, snapshot.tools().len())
+            }),
+            wsl: toolbox.wsl.as_ref().filter(|_| offered.wsl).map(|wsl| wsl.distro.as_str()),
             memory: offered.memory,
             skills: saved_skills.as_deref(),
             project_instructions: task.project_instructions,
@@ -694,7 +694,8 @@ pub async fn run<H: Host>(
         ));
         text
     });
-    let tool_definitions = tools::definitions(settings, toolbox, offered, task.mode);
+    let tool_definitions =
+        tools::definitions(settings, toolbox, offered, task.mode, mcp_snapshot.as_ref());
     let mut protected = vec![dirs.root.clone()];
     if let Some(config_dir) = crate::config::path_from_env()
         .or_else(crate::config::default_config_path)
@@ -710,6 +711,7 @@ pub async fn run<H: Host>(
         screen_in_use: &screen_in_use,
         settings,
         toolbox,
+        mcp: mcp_snapshot.as_ref(),
         host,
         editor: &editor,
         workdir: task.workdir,

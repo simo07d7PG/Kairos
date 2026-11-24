@@ -181,7 +181,8 @@ fn run(cli: Cli) -> anyhow::Result<ExitCode> {
     }
 }
 
-/// Starts the configured MCP servers once to report whether they work.
+/// Starts the connected services once to report whether they work, the way
+/// the Kairos window lists them. Secrets come from the credential store.
 fn mcp_status(
     config: &kairos_core::Config,
 ) -> anyhow::Result<Vec<kairos_tools::mcp::ServerStatus>> {
@@ -190,15 +191,12 @@ fn mcp_status(
         .build()
         .context("cannot start async runtime")?;
     Ok(runtime.block_on(async {
-        let specs = kairos_core::toolbox::mcp_specs(config).await;
-        if specs.is_empty() {
-            return Vec::new();
-        }
-        let hub =
-            kairos_tools::mcp::McpHub::connect(specs, kairos_core::toolbox::MCP_CONNECT_TIMEOUT)
-                .await;
-        let status = hub.status();
-        hub.shutdown().await;
+        let connections =
+            kairos_core::connections::Connections::new(config, secrets::system_vault());
+        connections.discover_registry(config).await;
+        connections.settle(kairos_core::toolbox::MCP_CONNECT_TIMEOUT).await;
+        let status = connections.hub().status();
+        connections.hub().clone().shutdown().await;
         status
     }))
 }

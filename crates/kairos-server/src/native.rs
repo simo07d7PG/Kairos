@@ -48,6 +48,41 @@ impl FolderPicker for SystemFolderPicker {
     }
 }
 
+/// Opens web addresses in the default browser.
+pub struct SystemBrowser;
+
+impl kairos_tools::mcp::oauth::BrowserOpener for SystemBrowser {
+    fn open(&self, url: &str) -> Result<(), String> {
+        // Only web addresses: this is for sign-in pages, not for starting programs.
+        if !(url.starts_with("https://") || url.starts_with("http://")) {
+            return Err("not a web address".to_owned());
+        }
+        launch(&mut command_url(url))
+    }
+}
+
+#[cfg(windows)]
+fn command_url(url: &str) -> std::process::Command {
+    // The address is one argument; no shell sees it.
+    let mut command = std::process::Command::new("rundll32.exe");
+    command.arg("url.dll,FileProtocolHandler").arg(url);
+    command
+}
+
+#[cfg(target_os = "macos")]
+fn command_url(url: &str) -> std::process::Command {
+    let mut command = std::process::Command::new("open");
+    command.arg(url);
+    command
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+fn command_url(url: &str) -> std::process::Command {
+    let mut command = std::process::Command::new("xdg-open");
+    command.arg(url);
+    command
+}
+
 /// Opens through the desktop shell. Paths are passed as arguments, never
 /// joined into a command line for a shell to interpret.
 pub struct SystemOpener;

@@ -13,6 +13,7 @@ mod app;
 mod attachments;
 mod changes;
 mod config_api;
+mod connections_api;
 mod keys;
 mod manage;
 mod native;
@@ -58,8 +59,9 @@ use axum::{
 pub use changes::ChangedFile;
 use futures_util::{Stream, StreamExt, stream};
 use kairos_core::secrets::KeySource;
+use kairos_tools::mcp::ConnState;
 pub use keys::{KeyStore, SystemKeyStore};
-pub use native::{FolderPicker, Opener, SystemFolderPicker, SystemOpener};
+pub use native::{FolderPicker, Opener, SystemBrowser, SystemFolderPicker, SystemOpener};
 pub use proactive::spawn_loops;
 pub use projects::{Project, ProjectBody};
 pub use rules_api::Remember;
@@ -82,6 +84,10 @@ pub struct AppState {
     keys: Arc<dyn KeyStore>,
     picker: Arc<dyn FolderPicker>,
     opener: Arc<dyn Opener>,
+    /// Opens sign-in pages for connected services.
+    browser: Arc<dyn kairos_tools::mcp::oauth::BrowserOpener>,
+    /// Looks for the programs recommended connections need.
+    checker: Arc<dyn kairos_core::recommended::Checker>,
     /// Set while the folder dialog is open; a second request is refused.
     dialog_open: Arc<AtomicBool>,
     /// The desktop app around the server, if there is one.
@@ -98,6 +104,8 @@ impl AppState {
             keys: Arc::new(SystemKeyStore),
             picker: Arc::new(SystemFolderPicker),
             opener: Arc::new(SystemOpener),
+            browser: Arc::new(SystemBrowser),
+            checker: Arc::new(kairos_core::recommended::SystemChecker),
             dialog_open: Arc::default(),
             app: None,
         }
@@ -127,6 +135,23 @@ impl AppState {
     #[must_use]
     pub fn with_opener(mut self, opener: Arc<dyn Opener>) -> Self {
         self.opener = opener;
+        self
+    }
+
+    /// Replaces how sign-in pages are opened.
+    #[must_use]
+    pub fn with_browser(
+        mut self,
+        browser: Arc<dyn kairos_tools::mcp::oauth::BrowserOpener>,
+    ) -> Self {
+        self.browser = browser;
+        self
+    }
+
+    /// Replaces how the programs recommended connections need are looked for.
+    #[must_use]
+    pub fn with_checker(mut self, checker: Arc<dyn kairos_core::recommended::Checker>) -> Self {
+        self.checker = checker;
         self
     }
 
@@ -184,6 +209,19 @@ pub fn router(state: AppState) -> Router {
         .route("/rules", get(manage::rules_list))
         .route("/rules/{id}", axum::routing::delete(manage::rules_delete))
         .route("/config", get(get_config).put(put_config))
+        .route("/connections", get(connections_api::list).post(connections_api::add))
+        .route("/connections/recommended", get(connections_api::recommended))
+        .route(
+            "/connections/{name}",
+            axum::routing::put(connections_api::edit)
+                .patch(connections_api::patch)
+                .delete(connections_api::remove),
+        )
+        .route("/connections/{name}/tools", get(connections_api::tools))
+        .route("/connections/{name}/reconnect", post(connections_api::reconnect))
+        .route("/connections/{name}/login", post(connections_api::login))
+        .route("/connections/{name}/login/cancel", post(connections_api::cancel_login))
+        .route("/connections/{name}/logout", post(connections_api::logout))
         .route("/app/quit", post(app_quit))
         .route("/app/quick/close", post(quick_close))
         .route("/app/quick/hold", post(quick_hold))
@@ -377,8 +415,11 @@ struct Info {
 #[derive(Serialize)]
 struct McpInfo {
     name: String,
+    /// Tools offered, when the service is connected.
     tools: Option<usize>,
     error: Option<String>,
+    /// `connecting`, `connected`, `failed`, `needs_login`, `logging_in` or `disabled`.
+    state: String,
 }
 
 async fn info(State(state): State<AppState>) -> Json<Info> {
@@ -413,13 +454,18 @@ async fn info(State(state): State<AppState>) -> Json<Info> {
         mcp: toolbox
             .mcp
             .as_ref()
-            .map(|hub| {
-                hub.status()
+            .map(|connections| {
+                connections
+                    .hub()
+                    .status()
                     .into_iter()
                     .map(|s| McpInfo {
+                        tools: matches!(s.state, ConnState::Connected).then_some(s.tools),
+                        state: connections_api::state_name(&s.state).to_owned(),
+                        error: s.result().err().filter(|_| {
+                            matches!(s.state, ConnState::Failed(_) | ConnState::NeedsLogin(_))
+                        }),
                         name: s.name,
-                        tools: s.result.as_ref().ok().copied(),
-                        error: s.result.err(),
                     })
                     .collect()
             })

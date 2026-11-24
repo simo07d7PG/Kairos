@@ -22,6 +22,11 @@ import type {
   FolderDialogResult,
   HistoryItem,
   Info,
+  ConnectionBody,
+  ConnectionPatch,
+  ConnectionsView,
+  RecommendedView,
+  ToolView,
   MemoryList,
   MessageBody,
   Notable,
@@ -177,6 +182,23 @@ export const api = {
   config: () => request<ConfigView>("GET", "/api/config"),
   saveConfig: (values: ConfigChanges["values"]) =>
     request<ConfigView>("PUT", "/api/config", { values } satisfies ConfigChanges),
+  connections: () => request<ConnectionsView>("GET", "/api/connections"),
+  recommendedConnections: () => request<RecommendedView[]>("GET", "/api/connections/recommended"),
+  connectionTools: (name: string) =>
+    request<ToolView[]>("GET", `/api/connections/${encodeURIComponent(name)}/tools`),
+  addConnection: (body: ConnectionBody) => request<ConnectionsView>("POST", "/api/connections", body),
+  editConnection: (name: string, body: ConnectionBody) =>
+    request<ConnectionsView>("PUT", `/api/connections/${encodeURIComponent(name)}`, body),
+  patchConnection: (name: string, patch: ConnectionPatch) =>
+    request<ConnectionsView>("PATCH", `/api/connections/${encodeURIComponent(name)}`, patch),
+  removeConnection: (name: string) =>
+    request<ConnectionsView>("DELETE", `/api/connections/${encodeURIComponent(name)}`),
+  reconnect: (name: string) =>
+    request<ConnectionsView>("POST", `/api/connections/${encodeURIComponent(name)}/reconnect`),
+  login: (name: string) => request<ConnectionsView>("POST", `/api/connections/${encodeURIComponent(name)}/login`),
+  cancelLogin: (name: string) =>
+    request<ConnectionsView>("POST", `/api/connections/${encodeURIComponent(name)}/login/cancel`),
+  logout: (name: string) => request<ConnectionsView>("POST", `/api/connections/${encodeURIComponent(name)}/logout`),
   memory: () => request<MemoryList>("GET", "/api/memory"),
   memoryFile: (path: string) => request<FileText>("GET", `/api/memory/file?path=${encodeURIComponent(path)}`),
   writeMemory: (path: string, text: string, create: boolean) =>

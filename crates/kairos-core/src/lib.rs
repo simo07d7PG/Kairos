@@ -4,12 +4,14 @@
 pub mod agent;
 pub mod config;
 pub mod config_edit;
+pub mod connections;
 pub mod error;
 pub mod logging;
 pub mod notify;
 pub mod policy;
 pub mod proactive;
 pub mod prompt;
+pub mod recommended;
 pub mod rules;
 pub mod secrets;
 pub mod task_lock;

@@ -12,7 +12,10 @@ use std::{
 
 use tokio::process::Command;
 
-use crate::output::{DEFAULT_LIMIT, truncate_middle};
+use crate::{
+    output::{DEFAULT_LIMIT, truncate_middle},
+    wsl,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ShellOutput {
@@ -105,7 +108,43 @@ fn build(command: &str) -> Command {
 
 /// Runs `command` in `cwd`, killing it after `timeout`.
 pub async fn run(command: &str, cwd: &Path, timeout: Duration) -> std::io::Result<ShellOutput> {
-    let child = build(command)
+    run_process(build(command), cwd, timeout).await
+}
+
+/// Runs `command` with bash in the given WSL distro, starting in `cwd`
+/// (translated to its Linux path). Same limits and output as [`run`].
+pub async fn run_wsl(
+    distro: &str,
+    command: &str,
+    cwd: &Path,
+    timeout: Duration,
+) -> std::io::Result<ShellOutput> {
+    let linux_cwd = wsl::to_wsl_path(&cwd.display().to_string()).ok_or_else(|| {
+        std::io::Error::other(format!(
+            "the working folder {} cannot be reached from WSL",
+            cwd.display()
+        ))
+    })?;
+    let (program, args) = wsl::command_line(distro, &linux_cwd, command, timeout.as_secs().max(1));
+    let mut cmd = Command::new(program);
+    cmd.args(args);
+    #[cfg(windows)]
+    cmd.creation_flags(0x0800_0000);
+    // The time limit is also enforced inside the distro; this one leaves it a little time to act.
+    let mut output = run_process(cmd, cwd, timeout + Duration::from_secs(4)).await?;
+    if output.exit_code == Some(wsl::TIMEOUT_EXIT) {
+        output.timed_out = true;
+        output.exit_code = None;
+    }
+    Ok(output)
+}
+
+async fn run_process(
+    mut command: Command,
+    cwd: &Path,
+    timeout: Duration,
+) -> std::io::Result<ShellOutput> {
+    let child = command
         .current_dir(cwd)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

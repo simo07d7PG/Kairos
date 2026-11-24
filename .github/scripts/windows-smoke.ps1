@@ -98,6 +98,13 @@ function Fail([string]$message) {
     Capture 'failure'
     if ($app -and -not $app.HasExited) { Stop-Process -Id $app.Id -Force -ErrorAction SilentlyContinue }
     ShowLogs
+    Write-Host '--- Kairos processes ---'
+    Get-Process -Name 'Kairos*' -ErrorAction SilentlyContinue |
+        Format-Table Id, ProcessName, HasExited, MainWindowHandle, MainWindowTitle -AutoSize | Out-String | Write-Host
+    Write-Host '--- autostart registry values ---'
+    foreach ($key in 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run', 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Run') {
+        Write-Host "$key : $((Get-ItemProperty $key -ErrorAction SilentlyContinue | Out-String).Trim())"
+    }
     Write-Host '--- processes with a window ---'
     Get-Process | Where-Object { $_.MainWindowHandle -ne 0 } |
         Format-Table Id, ProcessName, MainWindowTitle -AutoSize | Out-String | Write-Host
@@ -175,17 +182,38 @@ windows_registry = false
     if ($toast.StatusCode -ne 204) { Fail "/api/app/test-notification returned $($toast.StatusCode): $($toast.Content)" }
     Note 'test notification accepted (whether Windows displays it cannot be checked here)'
 
-    # Start with Windows: the setting writes and removes the Run entry, with --hidden.
+    # Start with Windows: the setting writes the user's Run entry (with --hidden) and removes it.
+    # The app writes HKCU only; HKLM is read too so a stray machine-wide entry shows up.
+    function AutostartState([string]$label) {
+        $text = @()
+        foreach ($root in 'HKCU', 'HKLM') {
+            $runKey = "${root}:\Software\Microsoft\Windows\CurrentVersion\Run"
+            $value = (Get-ItemProperty $runKey -ErrorAction SilentlyContinue).Kairos
+            $approvedKey = "${root}:\Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run"
+            $approved = (Get-ItemProperty $approvedKey -ErrorAction SilentlyContinue).Kairos
+            $marker = if ($approved) { ($approved | ForEach-Object { '{0:x2}' -f $_ }) -join ' ' } else { '' }
+            $text += "$root Run Kairos='$value' StartupApproved='$marker'"
+        }
+        $now = (ApiGet '/api/info').app
+        Note "autostart ($label): $($text -join '; ') | info autostart_active=$($now.autostart_active) autostart_error='$($now.autostart_error)'"
+        return $now
+    }
+
     $run = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
     $saved = ApiSend 'PUT' '/api/config' @{ values = @{ 'app.autostart' = $true } }
     if ($saved.StatusCode -ne 200) { Fail "enabling app.autostart returned $($saved.StatusCode): $($saved.Content)" }
+    $now = AutostartState 'enabled'
+    if ($now.autostart_error) { Fail "enabling autostart reported an error: $($now.autostart_error)" }
     $entry = (Get-ItemProperty $run -ErrorAction SilentlyContinue).Kairos
-    if (-not $entry -or $entry -notlike '*--hidden*') { Fail "the Run entry is missing or lacks --hidden: '$entry'" }
-    Note "autostart entry: $entry"
-    if ((ApiGet '/api/info').app.autostart_active -ne $true) { Fail 'info.app.autostart_active is not true after enabling' }
+    if (-not $entry -or $entry -notlike '*--hidden*') { Fail "the HKCU Run entry is missing or lacks --hidden: '$entry'" }
+    if (-not $entry.Contains($exePath)) { Fail "the Run entry does not point at $exePath : '$entry'" }
+    if ($now.autostart_active -ne $true) { Fail 'info.app.autostart_active is not true after enabling' }
     $saved = ApiSend 'PUT' '/api/config' @{ values = @{ 'app.autostart' = $false } }
     if ($saved.StatusCode -ne 200) { Fail "disabling app.autostart returned $($saved.StatusCode): $($saved.Content)" }
+    $now = AutostartState 'disabled'
+    if ($now.autostart_error) { Fail "disabling autostart reported an error: $($now.autostart_error)" }
     if ((Get-ItemProperty $run -ErrorAction SilentlyContinue).Kairos) { Fail 'the Run entry is still there after disabling autostart' }
+    if ($now.autostart_active -ne $false) { Fail 'info.app.autostart_active is not false after disabling' }
     Note 'autostart entry added and removed'
 
     # Give the web view time to load the page.

@@ -256,7 +256,10 @@ async fn settings_list_values_defaults_and_restart_flags() {
     );
     assert_eq!(field(&view, "llm.max_turns")["min"], 1.0);
     assert_eq!(field(&view, "server.bind")["restart"], true);
-    assert_eq!(field(&view, "mcp.windows_registry")["restart"], true);
+    // Connected services follow the config without a restart.
+    assert_eq!(field(&view, "mcp.windows_registry")["restart"], false);
+    assert_eq!(field(&view, "tools.wsl")["options"], json!(["auto", "off"]));
+    assert_eq!(field(&view, "tools.mcp_search_after")["value"], 40);
     assert_eq!(field(&view, "paths.data_dir")["restart"], true);
     assert_eq!(field(&view, "paths.data_dir")["value"], Value::Null);
     assert_eq!(field(&view, "tools.web")["restart"], false);

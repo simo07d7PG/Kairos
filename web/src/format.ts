@@ -196,6 +196,12 @@ export function describeRule(rule: RuleSpec): { kind: string; what: string; limi
         what: rule.words.join(" "),
         limits: `"${rule.words.join(" ")}"(으)로 시작하는 한 줄짜리 명령이고 승인 이유가 "${reasonLabel(rule.reason)}"일 때만. ;, &&, | 로 이어진 명령과 --force 같은 강제·삭제 옵션은 해당되지 않습니다.`,
       };
+    case "wsl_shell":
+      return {
+        kind: "bash 명령 (WSL)",
+        what: rule.words.join(" "),
+        limits: `WSL의 bash에서 "${rule.words.join(" ")}"(으)로 시작하는 한 줄짜리 명령이고 승인 이유가 "${reasonLabel(rule.reason)}"일 때만. PowerShell 명령에는 적용되지 않습니다.`,
+      };
     case "mcp":
       return { kind: "연결 도구", what: `${rule.server} › ${rule.tool}`, limits: "이 서버의 이 도구만." };
     case "folder":

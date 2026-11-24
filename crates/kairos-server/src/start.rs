@@ -98,7 +98,13 @@ pub async fn start_with(
     let listener = listen.bind().await?;
     let addr = listener.local_addr().context("cannot read the listening address")?;
 
-    let toolbox = Toolbox::from_config(config).await;
+    // Connected services keep starting in the background; the window shows their state.
+    let toolbox =
+        Toolbox::start(config, secrets::system_vault(), std::time::Duration::from_secs(3)).await;
+    let wsl_found = match config.tools.wsl {
+        kairos_core::config::WslMode::Auto => toolbox.wsl.clone(),
+        kairos_core::config::WslMode::Off => kairos_tools::wsl::detect_installed().await,
+    };
     let mut tasks = TaskManager::new(
         Settings::from_config(config),
         toolbox,
@@ -106,7 +112,8 @@ pub async fn start_with(
         config.default_workdir(),
         client,
         config.server.max_running_tasks,
-    );
+    )
+    .with_wsl_support(wsl_found);
     if let Some(file) = config_file {
         tasks = tasks.with_config(config.clone(), file);
     }

@@ -19,11 +19,12 @@ pub fn run(
     runtime.block_on(async {
         let server = kairos_server::start_with(&config, config_file, Listen::Address(config.server.bind), None).await?;
         let toolbox = server.state().tasks().toolbox();
-        if let Some(hub) = &toolbox.mcp {
-            for server in hub.status() {
-                match server.result {
+        if let Some(connections) = &toolbox.mcp {
+            for server in connections.hub().status() {
+                match server.result() {
                     Ok(tools) => println!("MCP server {}: {tools} tools", server.name),
-                    Err(error) => println!("MCP server {} is unavailable: {error}", server.name),
+                    // Servers that are still starting show up in the window once they are up.
+                    Err(error) => println!("MCP server {}: {error}", server.name),
                 }
             }
         }

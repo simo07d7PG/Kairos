@@ -88,6 +88,12 @@ pub enum RuleSpec {
         words: Vec<String>,
         reason: ApprovalCategory,
     },
+    /// Like `Shell`, for the `bash` tool (WSL). Kept apart so that what was
+    /// allowed in PowerShell is never allowed in bash, and the other way round.
+    WslShell {
+        words: Vec<String>,
+        reason: ApprovalCategory,
+    },
     Mcp {
         server: String,
         tool: String,
@@ -119,6 +125,11 @@ pub enum Probe<'a> {
         command: &'a str,
         categories: &'a [ApprovalCategory],
     },
+    /// A command for the `bash` tool (WSL).
+    WslShell {
+        command: &'a str,
+        categories: &'a [ApprovalCategory],
+    },
     Mcp {
         server: &'a str,
         tool: &'a str,
@@ -135,6 +146,9 @@ impl RuleSpec {
     pub fn matches(&self, probe: &Probe<'_>) -> bool {
         match (self, probe) {
             (Self::Shell { words, reason }, Probe::Shell { command, categories }) => {
+                shell_matches(words, *reason, command, categories)
+            }
+            (Self::WslShell { words, reason }, Probe::WslShell { command, categories }) => {
                 shell_matches(words, *reason, command, categories)
             }
             (Self::Mcp { server, tool }, Probe::Mcp { server: s, tool: t }) => {
@@ -173,6 +187,17 @@ pub fn offer_shell(command: &str, categories: &[ApprovalCategory]) -> Option<Rul
         return None;
     }
     Some(RuleOffer { spec: RuleSpec::Shell { words: leading, reason: *reason }, always: true })
+}
+
+/// Like [`offer_shell`], for a command of the `bash` tool.
+pub fn offer_wsl_shell(command: &str, categories: &[ApprovalCategory]) -> Option<RuleOffer> {
+    let offer = offer_shell(command, categories)?;
+    match offer.spec {
+        RuleSpec::Shell { words, reason } => {
+            Some(RuleOffer { spec: RuleSpec::WslShell { words, reason }, always: offer.always })
+        }
+        _ => None,
+    }
 }
 
 /// The rule to offer for a file write outside the working folder: the folder
@@ -672,6 +697,25 @@ mod tests {
         }
         // `#` inside a word is not a comment.
         assert!(words("git commit -m a#b").is_some());
+    }
+
+    #[test]
+    fn powershell_and_bash_rules_do_not_cover_each_other() {
+        let categories = [ApprovalCategory::Send];
+        let offer = offer_shell("git push origin main", &categories).expect("offer");
+        let wsl_offer = offer_wsl_shell("git push origin main", &categories).expect("offer");
+        assert!(matches!(offer.spec, RuleSpec::Shell { .. }));
+        assert!(matches!(wsl_offer.spec, RuleSpec::WslShell { .. }));
+
+        let native = Probe::Shell { command: "git push origin main", categories: &categories };
+        let wsl = Probe::WslShell { command: "git push origin main", categories: &categories };
+        assert!(offer.spec.matches(&native));
+        assert!(!offer.spec.matches(&wsl));
+        assert!(wsl_offer.spec.matches(&wsl));
+        assert!(!wsl_offer.spec.matches(&native));
+        // Stored as a different kind.
+        let text = serde_json::to_string(&wsl_offer.spec).expect("json");
+        assert!(text.contains("wsl_shell"), "{text}");
     }
 
     #[test]

@@ -39,7 +39,6 @@ tempfile = "3"
 thiserror = "2"
 tauri = { version = "2.12", default-features = false, features = ["wry", "compression", "common-controls-v6", "tray-icon", "image-png"] }
 tauri-build = { version = "2.7", features = [] }
-tauri-plugin-autostart = "2"
 tauri-plugin-global-shortcut = "2"
 tauri-plugin-notification = "2"
 tauri-plugin-single-instance = "2.5"

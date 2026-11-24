@@ -473,17 +473,18 @@ pub struct Scan {
 /// Whether `entry` is a link or junction, which a scan never follows.
 fn is_link(entry: &fs::DirEntry) -> bool {
     let Ok(kind) = entry.file_type() else { return true };
-    if kind.is_symlink() {
-        return true;
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        const REPARSE_POINT: u32 = 0x400;
-        if entry.metadata().is_ok_and(|m| m.file_attributes() & REPARSE_POINT != 0) {
-            return true;
-        }
-    }
+    kind.is_symlink() || is_reparse_point(entry)
+}
+
+#[cfg(windows)]
+fn is_reparse_point(entry: &fs::DirEntry) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    const REPARSE_POINT: u32 = 0x400;
+    entry.metadata().is_ok_and(|m| m.file_attributes() & REPARSE_POINT != 0)
+}
+
+#[cfg(not(windows))]
+fn is_reparse_point(_entry: &fs::DirEntry) -> bool {
     false
 }
 

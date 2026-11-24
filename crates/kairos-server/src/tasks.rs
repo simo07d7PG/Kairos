@@ -852,6 +852,8 @@ pub struct TaskManager {
     toolbox: RwLock<Arc<Toolbox>>,
     /// Screen control, when this PC supports it (whether or not it is on).
     desktop_capable: Option<Arc<dyn Desktop>>,
+    /// The WSL distro, when there is one (whether or not the setting is on).
+    wsl_capable: Option<kairos_tools::wsl::Wsl>,
     dirs: DataDirs,
     default_workdir: PathBuf,
     client: ClientFactory,
@@ -887,6 +889,7 @@ impl TaskManager {
         });
         Self {
             settings: RwLock::new(Arc::new(settings)),
+            wsl_capable: toolbox.wsl.clone(),
             toolbox: RwLock::new(Arc::new(toolbox)),
             desktop_capable,
             rules: RuleStore::new(&dirs.root),
@@ -934,6 +937,13 @@ impl TaskManager {
     #[must_use]
     pub fn with_desktop_support(mut self, desktop: Option<Arc<dyn Desktop>>) -> Self {
         self.desktop_capable = desktop;
+        self
+    }
+
+    /// Sets the WSL distro the PC has, which the `tools.wsl` setting then turns on or off.
+    #[must_use]
+    pub fn with_wsl_support(mut self, wsl: Option<kairos_tools::wsl::Wsl>) -> Self {
+        self.wsl_capable = wsl;
         self
     }
 
@@ -1000,6 +1010,14 @@ impl TaskManager {
         toolbox.memory = config.tools.memory.then(|| self.dirs.memories.clone());
         toolbox.skills = config.tools.skills.then(|| self.dirs.skills.clone());
         toolbox.desktop = config.tools.desktop.then(|| self.desktop_capable.clone()).flatten();
+        toolbox.wsl = match config.tools.wsl {
+            kairos_core::config::WslMode::Auto => self.wsl_capable.clone(),
+            kairos_core::config::WslMode::Off => None,
+        };
+        // The connected services follow the config without a restart.
+        if let Some(connections) = &toolbox.mcp {
+            connections.sync(config);
+        }
         *self.toolbox.write().unwrap_or_else(PoisonError::into_inner) = Arc::new(toolbox);
     }
 

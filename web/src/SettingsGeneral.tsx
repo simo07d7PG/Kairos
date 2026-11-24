@@ -54,6 +54,16 @@ const META: Record<string, Meta> = {
   "tools.skills": { label: "배운 절차", help: "저장된 절차를 쓰고 새로 저장합니다." },
   "tools.shell_timeout_secs": { label: "명령 제한 시간", unit: "초", help: "명령 하나가 실행될 수 있는 기본 시간입니다." },
   "tools.mcp_timeout_secs": { label: "연결 도구 제한 시간", unit: "초", help: "연결 도구 호출 하나의 제한 시간입니다." },
+  "tools.mcp_search_after": {
+    label: "도구 검색으로 바꾸는 기준",
+    unit: "개",
+    help: "연결된 도구가 이 수보다 많으면 모든 정의를 매번 보내지 않고 Claude가 필요한 도구를 검색해 불러옵니다. 0이면 항상 모두 보냅니다. 지원하는 모델에서만 쓰입니다.",
+  },
+  "tools.wsl": {
+    label: "WSL bash 도구",
+    help: "WSL(Linux용 Windows 하위 시스템)이 설치되어 있으면 bash 명령을 실행하는 도구를 추가합니다. 작업 폴더가 같이 연결됩니다.",
+    names: { auto: "WSL이 있으면 사용", off: "사용 안 함" },
+  },
   "tools.max_images": {
     label: "기억해 두는 이미지 수",
     unit: "장",
@@ -303,7 +313,7 @@ export function SettingsGeneral({ info, onChanged, onAuthError }: { info: Info; 
                     </li>
                   ))}
                 </ul>
-                <p className="hint">도구 서버 목록은 설정 파일에서 바꿉니다.</p>
+                <p className="hint">연결 항목에서 추가하고 바꿀 수 있습니다.</p>
               </div>
             )}
           </section>

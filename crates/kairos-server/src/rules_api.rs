@@ -15,6 +15,11 @@ pub enum RuleView {
         words: Vec<String>,
         reason: String,
     },
+    /// Like `Shell`, for the `bash` tool (WSL).
+    WslShell {
+        words: Vec<String>,
+        reason: String,
+    },
     Mcp {
         server: String,
         tool: String,
@@ -32,6 +37,9 @@ impl From<&RuleSpec> for RuleView {
         match spec {
             RuleSpec::Shell { words, reason } => {
                 Self::Shell { words: words.clone(), reason: reason.to_string() }
+            }
+            RuleSpec::WslShell { words, reason } => {
+                Self::WslShell { words: words.clone(), reason: reason.to_string() }
             }
             RuleSpec::Mcp { server, tool } => {
                 Self::Mcp { server: server.clone(), tool: tool.clone() }

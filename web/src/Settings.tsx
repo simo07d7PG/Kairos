@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { KeyForm } from "./KeyForm";
+import { SettingsConnections } from "./SettingsConnections";
 import { Icon, type IconName } from "./icons";
 import { SettingsApp } from "./SettingsApp";
 import { SettingsGeneral } from "./SettingsGeneral";
@@ -19,10 +20,11 @@ interface Props {
   onOpenTask: (id: string) => void;
 }
 
-type Section = "general" | "proactive" | "app" | "key" | "memory" | "skills" | "rules" | "usage" | "about";
+type Section = "general" | "connections" | "proactive" | "app" | "key" | "memory" | "skills" | "rules" | "usage" | "about";
 
 const SECTIONS: { id: Section; label: string; icon: IconName }[] = [
   { id: "general", label: "일반", icon: "sliders" },
+  { id: "connections", label: "연결", icon: "plug" },
   { id: "proactive", label: "능동성", icon: "spark" },
   { id: "app", label: "앱", icon: "bell" },
   { id: "key", label: "API 키", icon: "key" },
@@ -82,6 +84,7 @@ export function Settings({ info, onChanged, onClose, onAuthError, onOpenTask }: 
             <Icon name="x" />
           </button>
           {section === "general" && <SettingsGeneral info={info} onChanged={onChanged} onAuthError={onAuthError} />}
+          {section === "connections" && <SettingsConnections info={info} onChanged={onChanged} onAuthError={onAuthError} />}
           {section === "proactive" && (
             <SettingsProactive onChanged={onChanged} onAuthError={onAuthError} onOpenTask={onOpenTask} onGoToApp={() => setSection("app")} />
           )}

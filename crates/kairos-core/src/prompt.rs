@@ -18,6 +18,10 @@ pub struct Environment<'a> {
     pub web: bool,
     /// Names of connected MCP servers.
     pub mcp_servers: &'a [String],
+    /// Connected tools are not all listed; Claude finds them with the search tool.
+    pub tool_search: bool,
+    /// Name of the WSL distro behind the `bash` tool, when it is offered.
+    pub wsl: Option<&'a str>,
     /// The memory tool is available.
     pub memory: bool,
     /// Saved skills to list, or `None` when the skill tool is off.
@@ -61,6 +65,16 @@ You are Kairos, a personal assistant that works directly on the user's own compu
         prompt.push_str(&format!(
             "\n\n# Connected tools\nTools named `mcp__<server>__<tool>` come from connected services: {}. When one fits the task, prefer it over the shell or the screen.",
             env.mcp_servers.join(", ")
+        ));
+        if env.tool_search {
+            prompt.push_str(
+                " There are many of them, so their definitions are not all loaded: when a connected service might help, look for its tools with the tool search tool before falling back to the shell or the screen.",
+            );
+        }
+    }
+    if let Some(distro) = env.wsl {
+        prompt.push_str(&format!(
+            "\n\n# bash (WSL)\nThe `bash` tool runs a command with bash in the Linux distro `{distro}` (Windows Subsystem for Linux), in the same working folder: `C:\\x` is `/mnt/c/x` there. Prefer it for Linux tools and POSIX shell scripts (grep, sed, awk, make, apt, Linux builds and test runs); prefer `shell` for Windows programs, PowerShell cmdlets and anything that must see Windows settings. Files on the Windows drive are visible to both, but a program running in WSL is slower on them than on the distro's own disk. Each call starts a new process, like `shell`."
         ));
     }
     if env.memory {
@@ -200,6 +214,8 @@ mod tests {
             desktop,
             web,
             mcp_servers,
+            tool_search: false,
+            wsl: None,
             memory: desktop,
             skills: None,
             project_instructions: None,
@@ -254,6 +270,8 @@ mod tests {
             desktop: false,
             web: false,
             mcp_servers: &[],
+            tool_search: false,
+            wsl: None,
             memory,
             skills,
             project_instructions: None,
@@ -329,6 +347,8 @@ mod tests {
             desktop: false,
             web: false,
             mcp_servers: &[],
+            tool_search: false,
+            wsl: None,
             memory: false,
             skills: None,
             project_instructions: Some(&long),

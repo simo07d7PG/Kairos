@@ -21,7 +21,6 @@ use tauri::{
     AppHandle, Manager, PhysicalPosition, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
     WindowEvent,
 };
-use tauri_plugin_autostart::ManagerExt as _;
 use tauri_plugin_global_shortcut::GlobalShortcutExt as _;
 use tauri_plugin_notification::NotificationExt as _;
 
@@ -260,23 +259,22 @@ impl Shell {
     }
 
     fn apply_autostart(&self, wanted: bool) {
-        if !cfg!(windows) {
-            return;
+        #[cfg(windows)]
+        {
+            let result = if wanted {
+                // Written again each time, so the entry follows the file if it was moved.
+                crate::autostart::enable(&[crate::HIDDEN_ARG])
+            } else {
+                crate::autostart::disable()
+            };
+            let error = result.err().map(|error| {
+                tracing::warn!(%error, wanted, "cannot change the autostart entry");
+                format!("시작 프로그램 등록을 바꾸지 못했습니다: {error}")
+            });
+            *lock(&self.autostart_error) = error;
         }
-        let launcher = self.app.autolaunch();
-        let result = if wanted {
-            // Written again each time, so the entry follows the file if it was moved.
-            launcher.enable()
-        } else if launcher.is_enabled().unwrap_or(false) {
-            launcher.disable()
-        } else {
-            Ok(())
-        };
-        let error = result.err().map(|error| {
-            tracing::warn!(%error, wanted, "cannot change the autostart entry");
-            format!("시작 프로그램 등록을 바꾸지 못했습니다: {error}")
-        });
-        *lock(&self.autostart_error) = error;
+        #[cfg(not(windows))]
+        let _ = wanted;
     }
 
     fn apply_shortcut(self: &Arc<Self>, text: &str) {
@@ -548,6 +546,19 @@ fn native_handle(_window: &WebviewWindow) -> Option<isize> {
     None
 }
 
+#[cfg(windows)]
+fn autostart_active() -> bool {
+    crate::autostart::is_enabled().unwrap_or_else(|error| {
+        tracing::warn!(%error, "cannot read the autostart entry");
+        false
+    })
+}
+
+#[cfg(not(windows))]
+fn autostart_active() -> bool {
+    false
+}
+
 /// What the server sees of the app.
 pub struct Bridge(pub Arc<Shell>);
 
@@ -560,7 +571,7 @@ impl AppBridge for Bridge {
             host: "desktop".to_owned(),
             tray: shell.tray_available(),
             autostart: on_windows,
-            autostart_active: on_windows && shell.app.autolaunch().is_enabled().unwrap_or(false),
+            autostart_active: autostart_active(),
             autostart_error: lock(&shell.autostart_error).clone(),
             quick_entry: true,
             shortcut_active: shortcut.registered.is_some(),

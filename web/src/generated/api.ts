@@ -80,7 +80,121 @@ plan: Array<PlanStep>,
  */
 queued: Array<QueuedMessage>, };
 
-export type McpInfo = { name: string, tools: number | null, error: string | null, };
+export type McpInfo = { name: string, 
+/**
+ * Tools offered, when the service is connected.
+ */
+tools: number | null, error: string | null, 
+/**
+ * `connecting`, `connected`, `failed`, `needs_login`, `logging_in` or `disabled`.
+ */
+state: string, };
+
+export type VarView = { name: string, 
+/**
+ * The value, for a plain setting.
+ */
+value: string | null, secret: boolean, 
+/**
+ * A secret has a stored value.
+ */
+set: boolean, };
+
+export type ConnectionView = { name: string, 
+/**
+ * `config` or `windows`.
+ */
+source: "config" | "windows", 
+/**
+ * `stdio` or `http`.
+ */
+transport: "stdio" | "http", 
+/**
+ * `connecting`, `connected`, `failed`, `needs_login`, `logging_in` or `disabled`.
+ */
+state: string, 
+/**
+ * Why it failed or needs a sign-in.
+ */
+reason: string | null, 
+/**
+ * While signing in: the address to open if the browser did not.
+ */
+login_url: string | null, enabled: boolean, tools: number, tools_total: number, 
+/**
+ * `read_only`, `ask` or `auto`.
+ */
+approval: string, command: string, args: Array<string>, url: string | null, env: Array<VarView>, headers: Array<VarView>, oauth: boolean, signed_in: boolean | null, 
+/**
+ * Can be edited and removed here (servers of the config file).
+ */
+editable: boolean, };
+
+export type RegistryView = { 
+/**
+ * This PC can have a Windows registry at all.
+ */
+available: boolean, enabled: boolean, approval: string, };
+
+export type ConnectionsView = { servers: Array<ConnectionView>, registry: RegistryView, 
+/**
+ * Secret values can be stored on this PC (Windows Credential Manager).
+ */
+secrets_supported: boolean, 
+/**
+ * Servers can be added and changed (there is a config file to write).
+ */
+editable: boolean, 
+/**
+ * The config file the servers are written to.
+ */
+file: string | null, };
+
+export type ToolView = { name: string, description: string, read_only: boolean, enabled: boolean, 
+/**
+ * Why the tool cannot be used, when it was refused.
+ */
+rejected: string | null, };
+
+export type VarBody = { name: string, 
+/**
+ * The value. For a secret, empty keeps the stored value.
+ */
+value: string, secret: boolean, };
+
+export type ConnectionBody = { name: string, 
+/**
+ * `stdio` or `http`.
+ */
+kind: string, command: string, args: Array<string>, url: string, env: Array<VarBody>, headers: Array<VarBody>, oauth: boolean, 
+/**
+ * `read_only`, `ask` or `auto`.
+ */
+approval: string, };
+
+export type ConnectionPatch = { enabled?: boolean | null, approval?: string | null, 
+/**
+ * The tools switched off (their names on the server).
+ */
+disabled_tools?: Array<string> | null, };
+
+export type RecommendedView = { id: string, title: string, description: string, 
+/**
+ * `stdio` or `http`.
+ */
+kind: string, command: string, args: Array<string>, url: string, oauth: boolean, approval: string, 
+/**
+ * What it needs, in words (e.g. `Node.js 20 이상`).
+ */
+needs: string | null, 
+/**
+ * The PC has what it needs.
+ */
+ready: boolean, 
+/**
+ * What is missing.
+ */
+problem: string | null, };
 
 export type AppInfo = { 
 /**
@@ -392,7 +506,7 @@ effort?: string | null, web?: boolean | null,
  */
 desktop?: boolean | null, memory?: boolean | null, skills?: boolean | null, };
 
-export type RuleSpec = { "kind": "shell", words: Array<string>, reason: string, } | { "kind": "mcp", server: string, tool: string, } | { "kind": "folder", path: string, } | { "kind": "screen" } | { "kind": "memory" };
+export type RuleSpec = { "kind": "shell", words: Array<string>, reason: string, } | { "kind": "wsl_shell", words: Array<string>, reason: string, } | { "kind": "mcp", server: string, tool: string, } | { "kind": "folder", path: string, } | { "kind": "screen" } | { "kind": "memory" };
 
 export type RuleOffer = { rule: RuleSpec, 
 /**

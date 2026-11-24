@@ -4,9 +4,13 @@
 use std::{path::PathBuf, sync::Arc, time::Duration};
 
 use kairos_desktop::{Desktop, Support};
-use kairos_tools::mcp::{McpHub, ServerSource, ServerSpec};
+use kairos_tools::{mcp::vault::Vault, wsl::Wsl};
 
-use crate::config::Config;
+use crate::{
+    config::{Config, WslMode},
+    connections::Connections,
+    secrets,
+};
 
 /// Shared by every task in a process.
 #[derive(Clone)]
@@ -15,7 +19,8 @@ pub struct Toolbox {
     pub desktop: Option<Arc<dyn Desktop>>,
     /// Held by the task that is using the screen, so tasks take turns.
     pub desktop_lock: Arc<tokio::sync::Mutex<()>>,
-    pub mcp: Option<Arc<McpHub>>,
+    /// The connected services. Tasks take a snapshot of their tools when they start.
+    pub mcp: Option<Arc<Connections>>,
     /// Offer web search and web fetch.
     pub web: bool,
     /// Directory behind the memory tool, when memory is on.
@@ -24,6 +29,8 @@ pub struct Toolbox {
     pub skills: Option<PathBuf>,
     /// Offer the backlog, schedule and watcher tools.
     pub proactive: bool,
+    /// The WSL distro behind the `bash` tool, when it is offered.
+    pub wsl: Option<Wsl>,
 }
 
 impl std::fmt::Debug for Toolbox {
@@ -35,6 +42,7 @@ impl std::fmt::Debug for Toolbox {
             .field("memory", &self.memory)
             .field("skills", &self.skills)
             .field("proactive", &self.proactive)
+            .field("wsl", &self.wsl)
             .finish()
     }
 }
@@ -50,27 +58,43 @@ impl Default for Toolbox {
             memory: None,
             skills: None,
             proactive: false,
+            wsl: None,
         }
     }
 }
 
 /// How long MCP servers get to start (some download on first use).
-pub const MCP_CONNECT_TIMEOUT: Duration = Duration::from_secs(90);
+pub const MCP_CONNECT_TIMEOUT: Duration = crate::connections::CONNECT_TIMEOUT;
 
 impl Toolbox {
-    /// Builds the toolbox from the config: connects MCP servers and checks
-    /// whether this machine supports screen control.
+    /// Builds the toolbox from the config and waits for the connected
+    /// services to start. For one-off runs (`kairos run`, `kairos doctor`).
     pub async fn from_config(config: &Config) -> Self {
+        let toolbox = Self::start(config, secrets::system_vault(), Duration::ZERO).await;
+        if let Some(connections) = &toolbox.mcp {
+            connections.discover_registry(config).await;
+            connections.settle(MCP_CONNECT_TIMEOUT).await;
+        }
+        toolbox
+    }
+
+    /// Builds the toolbox: starts the connected services, and checks whether
+    /// this machine supports screen control. Waits up to `wait` for the
+    /// services to start; the ones still starting keep connecting in the
+    /// background, and tasks see them once they are up.
+    pub async fn start(config: &Config, vault: Arc<dyn Vault>, wait: Duration) -> Self {
         let desktop = config
             .tools
             .desktop
             .then(kairos_desktop::current)
             .filter(|d| d.support() == Support::Ready);
-        let specs = mcp_specs(config).await;
-        let mcp = if specs.is_empty() {
-            None
-        } else {
-            Some(Arc::new(McpHub::connect(specs, MCP_CONNECT_TIMEOUT).await))
+        let connections = Connections::new(config, vault);
+        // Also reads the Windows registry, in the background.
+        connections.sync(config);
+        connections.settle(wait).await;
+        let wsl = match config.tools.wsl {
+            WslMode::Auto => kairos_tools::wsl::detect_installed().await,
+            WslMode::Off => None,
         };
         let dirs = config.data_dirs();
         let memory = config.tools.memory.then_some(dirs.memories);
@@ -78,35 +102,12 @@ impl Toolbox {
         Self {
             desktop,
             desktop_lock: Arc::default(),
-            mcp,
+            mcp: Some(connections),
             web: config.tools.web,
             memory,
             skills,
             proactive: true,
+            wsl,
         }
     }
-}
-
-/// MCP servers from the config, plus the Windows registry when enabled.
-pub async fn mcp_specs(config: &Config) -> Vec<ServerSpec> {
-    let mut specs: Vec<ServerSpec> = config
-        .mcp
-        .servers
-        .iter()
-        .map(|server| ServerSpec {
-            name: server.name.clone(),
-            command: server.command.clone(),
-            args: server.args.clone(),
-            env: server.env.clone(),
-            source: ServerSource::Config,
-        })
-        .collect();
-    if config.mcp.windows_registry {
-        for spec in kairos_tools::mcp::discover_windows_registry().await {
-            if !specs.iter().any(|existing| existing.name.eq_ignore_ascii_case(&spec.name)) {
-                specs.push(spec);
-            }
-        }
-    }
-    specs
 }

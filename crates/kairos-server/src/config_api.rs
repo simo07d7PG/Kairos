@@ -48,6 +48,7 @@ const SHELL: &[&str] = &["auto", "ask"];
 const DESKTOP: &[&str] = &["ask_once", "ask", "auto"];
 const MEMORY: &[&str] = &["guarded", "ask", "auto"];
 const MCP: &[&str] = &["read_only", "ask", "auto"];
+const WSL: &[&str] = &["auto", "off"];
 const PROACTIVE: &[&str] = &["off", "suggest", "act"];
 const CATEGORIES: &[&str] = &["delete", "send", "payment", "publish", "system_settings"];
 
@@ -73,14 +74,16 @@ const FIELDS: &[Field] = &[
     field("tools.skills", "tools", Kind::Bool, false),
     field("tools.shell_timeout_secs", "tools", Kind::Int { min: 1, max: 3600 }, false),
     field("tools.mcp_timeout_secs", "tools", Kind::Int { min: 1, max: 3600 }, false),
+    field("tools.mcp_search_after", "tools", Kind::Int { min: 0, max: 1000 }, false),
+    field("tools.wsl", "tools", Kind::Choice(WSL), false),
     field("tools.max_images", "tools", Kind::Int { min: 2, max: 1000 }, false),
     field("policy.require_approval", "policy", Kind::Multi(CATEGORIES), false),
     field("policy.shell", "policy", Kind::Choice(SHELL), false),
     field("policy.desktop", "policy", Kind::Choice(DESKTOP), false),
     field("policy.memory", "policy", Kind::Choice(MEMORY), false),
     field("policy.sensitive_windows", "policy", Kind::List, false),
-    field("mcp.windows_registry", "advanced", Kind::Bool, true),
-    field("mcp.windows_registry_approval", "advanced", Kind::Choice(MCP), true),
+    field("mcp.windows_registry", "advanced", Kind::Bool, false),
+    field("mcp.windows_registry_approval", "advanced", Kind::Choice(MCP), false),
     field("server.bind", "advanced", Kind::Text, true),
     field("paths.default_workdir", "advanced", Kind::Path, true),
     field("paths.data_dir", "advanced", Kind::Path, true),
@@ -177,7 +180,6 @@ pub fn live_merge(running: &Config, saved: &Config) -> Config {
     let mut merged = saved.clone();
     merged.server.bind = running.server.bind;
     merged.paths = running.paths.clone();
-    merged.mcp = running.mcp.clone();
     merged
 }
 
@@ -364,6 +366,7 @@ fn issue_message(key: &str, english: &str) -> String {
             "1 이상 3600 이하여야 합니다.".to_owned()
         }
         "tools.max_images" => "2 이상이어야 합니다.".to_owned(),
+        "mcp.servers" => "연결 설정이 올바르지 않습니다.".to_owned(),
         "app.quick_shortcut" => SHORTCUT_HELP.to_owned(),
         "notifications.quiet_hours" => HOURS_HELP.to_owned(),
         "budget.per_task_usd" if english.contains("must not exceed") => {
@@ -391,14 +394,28 @@ pub fn save(state: &ConfigState, changes: &ConfigChanges) -> Result<Config, Chan
             }
         }
     }
+    if !problems.is_empty() {
+        return Err(ChangeError::Invalid {
+            message: "설정 값을 확인하세요.".to_owned(),
+            fields: problems,
+        });
+    }
+
+    let borrowed: Vec<config_edit::Edit<'_>> =
+        edits.iter().map(|(key, value)| (*key, value.as_ref())).collect();
+    rewrite(state, |existing| config_edit::apply(existing, &borrowed))
+}
+
+/// Changes the config file text with `edit` (given the current text, empty
+/// when there is no file), checks the result and writes it. Returns the new settings.
+pub fn rewrite(
+    state: &ConfigState,
+    edit: impl FnOnce(&str) -> Result<String, String>,
+) -> Result<Config, ChangeError> {
     let invalid = |fields: BTreeMap<String, String>| ChangeError::Invalid {
         message: "설정 값을 확인하세요.".to_owned(),
         fields,
     };
-    if !problems.is_empty() {
-        return Err(invalid(problems));
-    }
-
     let existing = match fs::read_to_string(&state.path) {
         Ok(text) => text,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
@@ -406,9 +423,7 @@ pub fn save(state: &ConfigState, changes: &ConfigChanges) -> Result<Config, Chan
             return Err(ChangeError::File(format!("설정 파일을 읽을 수 없습니다: {error}")));
         }
     };
-    let borrowed: Vec<config_edit::Edit<'_>> =
-        edits.iter().map(|(key, value)| (*key, value.as_ref())).collect();
-    let text = config_edit::apply(&existing, &borrowed).map_err(|error| {
+    let text = edit(&existing).map_err(|error| {
         ChangeError::File(format!(
             "설정 파일을 고칠 수 없습니다. 파일의 형식을 확인하세요: {error}"
         ))

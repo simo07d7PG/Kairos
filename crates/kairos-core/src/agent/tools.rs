@@ -12,7 +12,7 @@ use std::{
 use base64::Engine;
 use kairos_desktop::{Action, Desktop, DesktopError};
 use kairos_llm::{Block, Message, Role, ToolUse};
-use kairos_tools::{editor, mcp, memory, shell, skills};
+use kairos_tools::{editor, mcp, mcp::McpSnapshot, memory, shell, skills};
 use serde_json::{Value, json};
 use tokio::sync::OwnedMutexGuard;
 
@@ -36,6 +36,11 @@ use crate::{
 };
 
 pub(super) const SHELL_TOOL: &str = "shell";
+/// The WSL bash tool.
+pub(super) const WSL_TOOL: &str = "bash";
+/// Anthropic's tool search tool, used when many connected tools are offered.
+pub(super) const TOOL_SEARCH_TOOL: &str = "tool_search_tool_bm25";
+const TOOL_SEARCH_TYPE: &str = "tool_search_tool_bm25_20251119";
 pub(super) const ASK_TOOL: &str = "ask_user";
 pub(super) const PLAN_TOOL: &str = "update_plan";
 pub(super) const NOTIFY_TOOL: &str = "notify";
@@ -82,6 +87,48 @@ const DYNAMIC_WEB_MODELS: &[&str] = &[
     "claude-sonnet-4-6",
 ];
 
+/// Model families that take the tool search tool and `defer_loading`.
+const TOOL_SEARCH_MODELS: &[&str] = &[
+    "claude-fable-5",
+    "claude-mythos-5",
+    "claude-opus-5",
+    "claude-opus-4",
+    "claude-sonnet-5",
+    "claude-sonnet-4",
+    "claude-haiku-5",
+];
+
+/// Whether this model can search tool definitions instead of receiving them all.
+pub(super) fn tool_search_supported(model: &str) -> bool {
+    TOOL_SEARCH_MODELS.iter().any(|prefix| model.starts_with(prefix))
+}
+
+/// Names of Kairos's own tools. Tools of connected servers may never take them.
+pub fn builtin_tool_names() -> Vec<String> {
+    [
+        SHELL_TOOL,
+        WSL_TOOL,
+        ASK_TOOL,
+        PLAN_TOOL,
+        NOTIFY_TOOL,
+        UI_TOOL,
+        BACKLOG_TOOL,
+        SCHEDULE_TOOL,
+        WATCHER_TOOL,
+        COMPUTER_TOOLSET,
+        TOOL_SEARCH_TOOL,
+        editor::TOOL_NAME,
+        memory::TOOL_NAME,
+        skills::TOOL_NAME,
+        "web_search",
+        "web_fetch",
+        "computer",
+        "str_replace_based_edit_tool",
+    ]
+    .map(str::to_owned)
+    .to_vec()
+}
+
 /// Which optional tools a task actually gets, given the model.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Offered {
@@ -89,6 +136,8 @@ pub(super) struct Offered {
     pub web: bool,
     pub memory: bool,
     pub skills: bool,
+    /// The WSL `bash` tool.
+    pub wsl: bool,
     /// The backlog tool.
     pub proactive: bool,
     /// The schedule and watcher tools, which need the user's approval.
@@ -105,6 +154,7 @@ pub(super) fn offered(settings: &Settings, toolbox: &Toolbox, mode: RunMode) -> 
         web: toolbox.web,
         memory: toolbox.memory.is_some(),
         skills: toolbox.skills.is_some(),
+        wsl: toolbox.wsl.is_some() && mode != RunMode::ReadOnly,
         proactive: toolbox.proactive,
         schedule_tools: toolbox.proactive && mode == RunMode::Normal,
     }
@@ -115,6 +165,7 @@ pub(super) fn definitions(
     toolbox: &Toolbox,
     offered: Offered,
     mode: RunMode,
+    mcp: Option<&McpSnapshot>,
 ) -> Vec<Value> {
     let shell_name = shell::shell_name();
     let mut tools = Vec::new();
@@ -132,6 +183,32 @@ pub(super) fn definitions(
                 "type": "object",
                 "properties": {
                     "command": {"type": "string", "description": "The command to run."},
+                    "timeout_secs": {
+                        "type": "integer",
+                        "description": format!(
+                            "Time limit in seconds. Default {}, maximum {MAX_SHELL_TIMEOUT_SECS}.",
+                            settings.shell_timeout.as_secs()
+                        ),
+                    },
+                },
+                "required": ["command"],
+            },
+        }));
+    }
+    if let Some(wsl) = toolbox.wsl.as_ref().filter(|_| offered.wsl) {
+        tools.push(json!({
+            "name": WSL_TOOL,
+            "description": format!(
+                "Run a command with bash in the Linux distro `{}` (Windows Subsystem for Linux) and return its \
+                 output (stdout, stderr and exit code). It starts in the task's working folder, which WSL sees as \
+                 /mnt/<drive>/... Each call starts a new process with no standard input, so interactive prompts \
+                 fail. Use it for Linux tools and POSIX shell scripts; use `{SHELL_TOOL}` for Windows programs.",
+                wsl.distro
+            ),
+            "input_schema": {
+                "type": "object",
+                "properties": {
+                    "command": {"type": "string", "description": "The bash command to run."},
                     "timeout_secs": {
                         "type": "integer",
                         "description": format!(
@@ -244,16 +321,33 @@ pub(super) fn definitions(
         tools.push(json!({"type": search, "name": "web_search"}));
         tools.push(json!({"type": fetch, "name": "web_fetch"}));
     }
-    if let Some(hub) = &toolbox.mcp {
-        tools.extend(
-            hub.tools()
-                .iter()
-                // A read-only run is offered only the tools the server marks read-only.
-                .filter(|tool| mode != RunMode::ReadOnly || tool.read_only)
-                .map(mcp::McpTool::definition),
-        );
+    if let Some(snapshot) = mcp {
+        // A read-only run is offered only the tools the server marks read-only.
+        let connected: Vec<mcp::McpTool> = snapshot
+            .tools()
+            .into_iter()
+            .filter(|tool| mode != RunMode::ReadOnly || tool.read_only)
+            .collect();
+        if use_tool_search(settings, snapshot, connected.len()) {
+            // The search tool and its deferred definitions stay the same for the whole task,
+            // and a deferred definition costs no tokens until a search finds it.
+            tools.push(json!({"type": TOOL_SEARCH_TYPE, "name": TOOL_SEARCH_TOOL}));
+            tools.extend(connected.iter().map(|tool| {
+                let mut definition = tool.definition();
+                definition["defer_loading"] = json!(true);
+                definition
+            }));
+        } else {
+            tools.extend(connected.iter().map(mcp::McpTool::definition));
+        }
     }
     tools
+}
+
+/// Whether the connected tools are searched instead of listed: there are too
+/// many, and the model can search. Where it cannot, every tool is listed.
+pub(super) fn use_tool_search(settings: &Settings, snapshot: &McpSnapshot, offered: usize) -> bool {
+    offered > 0 && snapshot.wants_search() && tool_search_supported(&settings.model)
 }
 
 fn backlog_definition() -> Value {
@@ -400,6 +494,8 @@ pub(super) fn has_outside_content(messages: &[Message]) -> bool {
 pub(super) struct Context<'a, H> {
     pub settings: &'a Settings,
     pub toolbox: &'a Toolbox,
+    /// The connected tools as they were when the task started.
+    pub mcp: Option<&'a McpSnapshot>,
     pub host: &'a H,
     pub editor: &'a editor::Editor,
     pub workdir: &'a Path,
@@ -467,7 +563,7 @@ pub(super) fn describe(tool: &ToolUse<'_>) -> (String, String) {
         return ("mcp".to_owned(), format!("{label} {args}"));
     }
     let summary = match tool.name {
-        SHELL_TOOL => field("command"),
+        SHELL_TOOL | WSL_TOOL => field("command"),
         editor::TOOL_NAME => {
             editor::Command::parse(tool.input).map(|c| c.summary()).unwrap_or_default()
         }
@@ -509,7 +605,8 @@ pub(super) async fn execute<H: Host>(
         run_mcp(ctx, state, tool.name, tool.input).await
     } else {
         match tool.name {
-            SHELL_TOOL => run_shell(ctx, state, tool.input).await.into(),
+            SHELL_TOOL => run_shell(ctx, state, tool.input, false).await.into(),
+            WSL_TOOL => run_shell(ctx, state, tool.input, true).await.into(),
             editor::TOOL_NAME => run_editor(ctx, state, tool.input).await.into(),
             ASK_TOOL => ask_user(ctx, tool.input).await.into(),
             PLAN_TOOL => update_plan(ctx, tool.input).into(),
@@ -610,6 +707,7 @@ async fn run_shell<H: Host>(
     ctx: &Context<'_, H>,
     state: &mut TaskState,
     input: &Value,
+    wsl: bool,
 ) -> Result<String, String> {
     if ctx.mode == RunMode::ReadOnly {
         return Err(READ_ONLY_REFUSAL.to_owned());
@@ -625,6 +723,15 @@ async fn run_shell<H: Host>(
         .map(|secs| Duration::from_secs(secs.clamp(1, MAX_SHELL_TIMEOUT_SECS)))
         .unwrap_or(ctx.settings.shell_timeout);
 
+    let distro = match (wsl, &ctx.toolbox.wsl) {
+        (true, Some(found)) => Some(found.distro.as_str()),
+        (true, None) => return Err("The bash tool (WSL) is not available.".to_owned()),
+        (false, _) => None,
+    };
+    let shell_label = match distro {
+        Some(distro) => format!("bash in WSL ({distro})"),
+        None => shell::shell_name().to_owned(),
+    };
     let found = policy::classify_command(command);
     let mut reasons: Vec<String> = found
         .iter()
@@ -638,22 +745,31 @@ async fn run_shell<H: Host>(
     if !reasons.is_empty() {
         // Rules never override a review of every command.
         let rules_apply = ctx.settings.shell_approval == ShellApproval::Auto;
-        let offer = if rules_apply { rules::offer_shell(command, &found) } else { None };
-        let request = ApprovalRequest {
-            action: format!("Run in {}: {command}", shell::shell_name()),
-            reasons,
-            offer,
+        let offer = match (rules_apply, wsl) {
+            (false, _) => None,
+            (true, false) => rules::offer_shell(command, &found),
+            (true, true) => rules::offer_wsl_shell(command, &found),
         };
-        let probe = rules_apply.then_some(Probe::Shell { command, categories: &found });
+        let request =
+            ApprovalRequest { action: format!("Run in {shell_label}: {command}"), reasons, offer };
+        let probe = rules_apply.then_some(if wsl {
+            Probe::WslShell { command, categories: &found }
+        } else {
+            Probe::Shell { command, categories: &found }
+        });
         if !confirm(ctx, state, request, probe).await {
             return Err(declined());
         }
     }
 
-    match shell::run(command, ctx.workdir, timeout).await {
+    let result = match distro {
+        Some(distro) => shell::run_wsl(distro, command, ctx.workdir, timeout).await,
+        None => shell::run(command, ctx.workdir, timeout).await,
+    };
+    match result {
         Ok(output) if output.timed_out => Err(output.render(timeout)),
         Ok(output) => Ok(output.render(timeout)),
-        Err(error) => Err(format!("Cannot start {}: {error}", shell::shell_name())),
+        Err(error) => Err(format!("Cannot start {shell_label}: {error}")),
     }
 }
 
@@ -967,10 +1083,10 @@ async fn run_mcp<H: Host>(
     name: &str,
     input: &Value,
 ) -> Step {
-    let Some(hub) = &ctx.toolbox.mcp else {
+    let Some(snapshot) = ctx.mcp else {
         return text("No MCP servers are connected.", true);
     };
-    let Some(tool) = hub.find(name) else {
+    let Some(tool) = snapshot.find(name) else {
         return text(format!("No connected MCP tool named `{name}`."), true);
     };
     if ctx.mode == RunMode::ReadOnly && !tool.read_only {
@@ -1000,7 +1116,7 @@ async fn run_mcp<H: Host>(
             return text(declined(), true);
         }
     }
-    match hub.call(name, input, ctx.settings.mcp_timeout).await {
+    match snapshot.call(name, input, ctx.settings.mcp_timeout).await {
         Ok(output) => {
             state.saw_outside_content();
             Step::Done { content: Value::Array(output.content), is_error: output.is_error }

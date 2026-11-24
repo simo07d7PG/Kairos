@@ -279,6 +279,11 @@ pub struct ToolsConfig {
     pub skills: bool,
     /// Time limit for one MCP tool call.
     pub mcp_timeout_secs: u64,
+    /// With more connected tools than this, Claude searches for the ones it
+    /// needs instead of receiving every definition. 0 always lists them all.
+    pub mcp_search_after: usize,
+    /// A `bash` tool through WSL, where the Windows Subsystem for Linux is installed.
+    pub wsl: WslMode,
     /// Most images (screenshots and the like) a task keeps in its history.
     /// Past this, the oldest are replaced by a short note until half remain.
     pub max_images: usize,
@@ -293,9 +298,20 @@ impl Default for ToolsConfig {
             memory: true,
             skills: true,
             mcp_timeout_secs: 300,
+            mcp_search_after: 40,
+            wsl: WslMode::Auto,
             max_images: 20,
         }
     }
+}
+
+/// Whether the WSL `bash` tool is offered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum WslMode {
+    /// Offer it when WSL is installed.
+    Auto,
+    Off,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -389,18 +405,80 @@ impl Default for McpConfig {
     }
 }
 
+/// One connected service. Non-secret settings only: secret values live in
+/// the credential store, and only their names are listed here.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct McpServerConfig {
     /// Short name, shown in tool names (`mcp__<name>__<tool>`).
     pub name: String,
+    /// The program of a local server. Empty for a remote one.
+    #[serde(default)]
     pub command: String,
     #[serde(default)]
     pub args: Vec<String>,
     #[serde(default)]
     pub env: std::collections::BTreeMap<String, String>,
+    /// The address of a remote (streamable HTTP) server.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    /// Fixed request headers of a remote server (not secret).
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub headers: std::collections::BTreeMap<String, String>,
+    /// Names of environment variables whose values are in the credential store.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub secret_env: Vec<String>,
+    /// Names of headers whose values are in the credential store.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub secret_headers: Vec<String>,
+    /// A remote server that needs the user to sign in (OAuth).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub oauth: bool,
+    /// Off keeps the entry but does not connect.
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    pub enabled: bool,
+    /// Tools the user switched off (their names on the server).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub disabled_tools: Vec<String>,
     #[serde(default = "McpApproval::default_for_servers")]
     pub approval: McpApproval,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn is_true(value: &bool) -> bool {
+    *value
+}
+
+impl McpServerConfig {
+    /// A local server started with `command`.
+    pub fn local(name: &str, command: &str) -> Self {
+        Self {
+            name: name.to_owned(),
+            command: command.to_owned(),
+            args: Vec::new(),
+            env: Default::default(),
+            url: None,
+            headers: Default::default(),
+            secret_env: Vec::new(),
+            secret_headers: Vec::new(),
+            oauth: false,
+            enabled: true,
+            disabled_tools: Vec::new(),
+            approval: McpApproval::ReadOnly,
+        }
+    }
+
+    /// A remote server at `url`.
+    pub fn remote(name: &str, url: &str) -> Self {
+        Self { url: Some(url.to_owned()), ..Self::local(name, "") }
+    }
+
+    pub fn is_remote(&self) -> bool {
+        self.url.is_some()
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -567,8 +645,45 @@ impl Config {
             } else if !names.insert(server.name.to_ascii_lowercase()) {
                 add("mcp.servers", format!("mcp.servers name {:?} is used twice", server.name));
             }
-            if server.command.trim().is_empty() {
-                add("mcp.servers", format!("mcp.servers {:?} needs a command", server.name));
+            match &server.url {
+                None if server.command.trim().is_empty() => {
+                    add(
+                        "mcp.servers",
+                        format!("mcp.servers {:?} needs a command or a url", server.name),
+                    );
+                }
+                Some(_) if !server.command.trim().is_empty() => add(
+                    "mcp.servers",
+                    format!("mcp.servers {:?} has both a command and a url", server.name),
+                ),
+                Some(url) if !(url.starts_with("https://") || url.starts_with("http://")) => add(
+                    "mcp.servers",
+                    format!(
+                        "mcp.servers {:?} url must start with https:// or http://",
+                        server.name
+                    ),
+                ),
+                _ => {}
+            }
+            if server.oauth && server.url.is_none() {
+                add(
+                    "mcp.servers",
+                    format!("mcp.servers {:?} uses oauth without a url", server.name),
+                );
+            }
+            let secret_overlap = server.secret_env.iter().any(|name| server.env.contains_key(name))
+                || server
+                    .secret_headers
+                    .iter()
+                    .any(|name| server.headers.keys().any(|have| have.eq_ignore_ascii_case(name)));
+            if secret_overlap {
+                add(
+                    "mcp.servers",
+                    format!(
+                        "mcp.servers {:?} lists a setting as both secret and plain",
+                        server.name
+                    ),
+                );
             }
         }
         if self.tools.max_images < 2 {

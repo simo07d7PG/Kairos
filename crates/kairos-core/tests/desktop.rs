@@ -229,6 +229,7 @@ async fn run_task(
         memory: fixture.memory.then(|| fixture.dirs.memories.clone()),
         skills: fixture.skills.then(|| fixture.dirs.skills.clone()),
         proactive: false,
+        wsl: None,
     };
     agent::run(&client, &fixture.settings, &toolbox, host, &fixture.dirs, task)
         .await
@@ -1062,6 +1063,7 @@ async fn screen_use_ends_when_the_run_is_dropped_while_it_holds_the_screen() {
         memory: None,
         skills: None,
         proactive: false,
+        wsl: None,
     };
     let options = ClientOptions {
         base_url: server.base_url.clone(),
