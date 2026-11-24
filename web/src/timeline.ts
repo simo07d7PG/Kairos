@@ -1,14 +1,23 @@
 // Turns the task's event log into the items shown on screen.
 
 import { serverToolLabel, waitingLabel } from "./format";
-import type { AttachmentInfo, ChangedFile, PlanStep, Status, TaskEvent } from "./types";
+import type { AttachmentInfo, ChangedFile, PlanStep, Remember, RuleOffer, RuleScopeView, RuleSpec, Status, TaskEvent } from "./types";
 
 export type Item =
   | { kind: "user"; text: string; attachments: AttachmentInfo[]; steered: boolean }
   | { kind: "text"; text: string }
   | { kind: "thinking"; text: string }
   | { kind: "tool"; name: string; summary: string; ok: boolean | null; output: string; screens: string[] }
-  | { kind: "approval"; id: number; action: string; reasons: string[]; approved: boolean | null }
+  | {
+      kind: "approval";
+      id: number;
+      action: string;
+      reasons: string[];
+      offer: RuleOffer | null;
+      approved: boolean | null;
+      remember: Remember | null;
+    }
+  | { kind: "auto"; action: string; rule: RuleSpec; scope: RuleScopeView }
   | { kind: "question"; id: number; question: string; answered: boolean; answer: string | null }
   | { kind: "notice"; text: string }
   | { kind: "files"; files: ChangedFile[] }
@@ -72,16 +81,27 @@ export function apply(timeline: Timeline, event: TaskEvent): Timeline {
       break;
     }
     case "approval_requested":
-      items.push({ kind: "approval", id: event.id, action: event.action, reasons: event.reasons, approved: null });
+      items.push({
+        kind: "approval",
+        id: event.id,
+        action: event.action,
+        reasons: event.reasons,
+        offer: event.offer ?? null,
+        approved: null,
+        remember: null,
+      });
       break;
     case "approval_resolved":
       for (let i = items.length - 1; i >= 0; i--) {
         const item = items[i];
         if (item?.kind === "approval" && item.id === event.id) {
-          items[i] = { ...item, approved: event.approved };
+          items[i] = { ...item, approved: event.approved, remember: event.remember ?? null };
           break;
         }
       }
+      break;
+    case "auto_approved":
+      items.push({ kind: "auto", action: event.action, rule: event.rule, scope: event.scope });
       break;
     case "question_asked":
       items.push({ kind: "question", id: event.id, question: event.question, answered: false, answer: null });
@@ -141,7 +161,7 @@ export type Block =
   | { kind: "user"; text: string; attachments: AttachmentInfo[]; steered: boolean }
   | { kind: "text"; text: string }
   | { kind: "steps"; steps: Step[]; running: boolean }
-  | Extract<Item, { kind: "approval" | "question" | "notice" | "files" | "plan" | "result" }>;
+  | Extract<Item, { kind: "approval" | "auto" | "question" | "notice" | "files" | "plan" | "result" }>;
 
 /** Tools that already have their own card, so they are not shown as steps. */
 const CARD_TOOLS: ReadonlySet<string> = new Set(["ask_user", "update_plan"]);

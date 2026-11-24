@@ -176,7 +176,7 @@ fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                 config = %describe_source(&loaded.source),
                 "starting kairos"
             );
-            serve::run(loaded.config, open, shutdown_signal())
+            serve::run(loaded.config.clone(), loaded.file_path(), open, shutdown_signal())
         }
     }
 }

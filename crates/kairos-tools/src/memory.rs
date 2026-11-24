@@ -27,19 +27,66 @@ const ROOT: &str = "/memories";
 /// Longest text returned by one `view`; Claude pages through longer files.
 const MAX_VIEW_CHARS: usize = 16_000;
 /// Largest memory file Kairos will write.
-const MAX_FILE_BYTES: usize = 256 * 1024;
+pub const MAX_FILE_BYTES: usize = 256 * 1024;
 const MAX_IMAGE_BYTES: u64 = 4 * 1024 * 1024;
 /// Commands that change the memory directory.
 const WRITE_COMMANDS: &[&str] = &["create", "str_replace", "insert", "delete", "rename"];
 /// Name of the history directory, next to the memory directory.
 const HISTORY_DIR: &str = "memory-history";
-const HISTORY_LOG: &str = "log.jsonl";
-const HISTORY_OLD_LOG: &str = "log.old.jsonl";
-const VERSIONS_DIR: &str = "versions";
+pub(crate) const HISTORY_LOG: &str = "log.jsonl";
+pub(crate) const HISTORY_OLD_LOG: &str = "log.old.jsonl";
+pub(crate) const VERSIONS_DIR: &str = "versions";
 /// The log is rotated once it grows past this size; one old log is kept.
 const MAX_LOG_BYTES: u64 = 1024 * 1024;
 /// Oldest kept versions are removed beyond this count.
 const MAX_VERSIONS: usize = 500;
+
+/// A file in the memory directory.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileInfo {
+    /// Relative to the memory directory, with `/` separators.
+    pub path: String,
+    pub size: u64,
+    pub modified: Option<SystemTime>,
+}
+
+/// The path Claude's memory commands use for a path relative to the
+/// memory directory.
+pub fn virtual_path(relative: &str) -> String {
+    format!("{ROOT}/{}", relative.trim_start_matches('/'))
+}
+
+/// A path as logged (`/memories/a/b.md`) made relative again.
+pub fn relative_path(logged: &str) -> &str {
+    logged.strip_prefix(ROOT).unwrap_or(logged).trim_start_matches('/')
+}
+
+fn collect_files(root: &Path, dir: &Path, out: &mut Vec<FileInfo>) {
+    let Ok(entries) = fs::read_dir(dir) else { return };
+    for entry in entries.filter_map(Result::ok) {
+        let path = entry.path();
+        if hidden(&path) {
+            continue;
+        }
+        let Ok(meta) = fs::symlink_metadata(&path) else { continue };
+        if meta.file_type().is_symlink() {
+            continue;
+        }
+        if meta.is_dir() {
+            collect_files(root, &path, out);
+        } else if let Ok(relative) = path.strip_prefix(root) {
+            let parts: Vec<String> = relative
+                .components()
+                .map(|c| c.as_os_str().to_string_lossy().into_owned())
+                .collect();
+            out.push(FileInfo {
+                path: parts.join("/"),
+                size: meta.len(),
+                modified: meta.modified().ok(),
+            });
+        }
+    }
+}
 
 /// Result of a memory command: text, or content blocks (for images).
 #[derive(Debug, Clone, PartialEq)]
@@ -55,6 +102,8 @@ pub struct History {
     /// Shown in the log, e.g. an RFC 3339 timestamp.
     pub time: String,
     pub task: Option<String>,
+    /// Who made the change: `claude` for the tools, `user` for the UI.
+    pub origin: Option<String>,
 }
 
 /// The history directory for a memory directory: its sibling
@@ -118,6 +167,24 @@ impl Memory {
     pub fn with_history(mut self, history: History) -> Self {
         self.history = Some(history);
         self
+    }
+
+    /// Every text-or-image file below the memory directory, sorted by path
+    /// (relative, with `/`). Hidden entries are left out.
+    pub fn files(&self) -> Vec<FileInfo> {
+        let mut found = Vec::new();
+        collect_files(&self.root, &self.root, &mut found);
+        found.sort_by(|a, b| a.path.cmp(&b.path));
+        found
+    }
+
+    /// The text of a file, by path relative to the memory directory.
+    pub fn read_text(&self, relative: &str) -> Result<String, String> {
+        let target = self.resolve(&format!("{ROOT}/{}", relative.trim_start_matches('/')))?;
+        if !target.is_file() {
+            return Err("not a file".to_owned());
+        }
+        fs::read_to_string(&target).map_err(|_| "not a text file".to_owned())
     }
 
     /// Runs one command. Errors are returned as `Err(text)` for an error
@@ -483,6 +550,7 @@ impl Memory {
         let field = |name: &str| input.get(name).and_then(Value::as_str);
         let mut entry = json!({
             "time": history.time,
+            "origin": history.origin,
             "task": history.task,
             "command": command,
             "path": field("path").or_else(|| field("old_path")),
@@ -819,12 +887,33 @@ mod tests {
         );
     }
 
+    #[test]
+    fn files_lists_everything_visible_and_read_text_stays_inside() {
+        let (dir, memory) = setup();
+        run(&memory, json!({"command": "create", "path": "/memories/b.md", "file_text": "bee"}))
+            .expect("create");
+        run(&memory, json!({"command": "create", "path": "/memories/a/c.md", "file_text": "sea"}))
+            .expect("create");
+        fs::write(dir.path().join("memories/.hidden"), "x").expect("hidden");
+        let files = memory.files();
+        let paths: Vec<&str> = files.iter().map(|f| f.path.as_str()).collect();
+        assert_eq!(paths, ["a/c.md", "b.md"]);
+        assert_eq!(files[1].size, 3);
+        assert_eq!(memory.read_text("a/c.md").as_deref(), Ok("sea"));
+        assert!(memory.read_text("../secret").is_err());
+        assert!(memory.read_text("a").is_err(), "a folder is not a file");
+        assert!(memory.read_text("missing.md").is_err());
+        assert_eq!(virtual_path("a/c.md"), "/memories/a/c.md");
+        assert_eq!(relative_path("/memories/a/c.md"), "a/c.md");
+    }
+
     fn with_history(dir: &tempfile::TempDir) -> Memory {
         let root = dir.path().join("memories");
         let history = History {
             dir: history_dir(&root).expect("parent"),
             time: "2026-11-18T09:00:00+09:00".to_owned(),
             task: Some("task-1".to_owned()),
+            origin: Some("claude".to_owned()),
         };
         Memory::new(root).with_history(history)
     }

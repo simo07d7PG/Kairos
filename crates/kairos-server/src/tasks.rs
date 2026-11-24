@@ -14,23 +14,25 @@ use std::{
     fs,
     path::{Path, PathBuf},
     sync::{
-        Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak,
-        atomic::{AtomicU64, Ordering},
+        Arc, Mutex, MutexGuard, OnceLock, PoisonError, RwLock, Weak,
+        atomic::{AtomicU64, AtomicUsize, Ordering},
     },
     time::{Duration, Instant, SystemTime},
 };
 
 use kairos_core::{
-    DataDirs,
+    Config, DataDirs,
     agent::{
-        self, AgentEvent, ApprovalRequest, Host, Outcome, Resume, Settings, Task, Transcript,
-        UserMessage, title,
+        self, AgentEvent, ApprovalRequest, Decision, Host, Outcome, Resume, RuleScope, Settings,
+        Task, Transcript, UserMessage, title,
     },
-    config::ShellApproval,
+    config::{Effort, ShellApproval},
+    rules::{RuleOffer, RuleSpec, RuleStore},
     task_lock::TaskLock,
     toolbox::Toolbox,
     usage::Ledger,
 };
+use kairos_desktop::Desktop;
 use kairos_llm::{Block, Client};
 use serde::{Deserialize, Serialize};
 use tokio::sync::{broadcast, oneshot};
@@ -39,6 +41,7 @@ use crate::{
     attachments::{self, ATTACHMENTS_DIR, Attached, AttachmentInfo, Staging, Upload, UploadError},
     changes::{self, ChangedFile},
     projects::{Project, ProjectBody, ProjectError, ProjectStore},
+    rules_api::{Remember, RuleOfferView, RuleScopeView, RuleView},
     search::{self, Field, Hit},
 };
 
@@ -134,11 +137,23 @@ pub enum TaskEvent {
         id: u64,
         action: String,
         reasons: Vec<String>,
+        /// What the user may remember with the answer, if anything.
+        #[serde(default)]
+        offer: Option<RuleOfferView>,
     },
     ApprovalResolved {
         #[cfg_attr(test, ts(type = "number"))]
         id: u64,
         approved: bool,
+        /// What the user chose to remember with an approval.
+        #[serde(default)]
+        remember: Option<Remember>,
+    },
+    /// An action that needs approval went ahead because a rule covers it.
+    AutoApproved {
+        action: String,
+        rule: RuleView,
+        scope: RuleScopeView,
     },
     QuestionAsked {
         #[cfg_attr(test, ts(type = "number"))]
@@ -267,6 +282,36 @@ pub struct TaskSummary {
     /// Files attached to the first prompt.
     #[serde(default)]
     pub attachments: Vec<AttachmentInfo>,
+    /// Choices made for this conversation only.
+    #[serde(default)]
+    pub options: TaskOptions,
+}
+
+/// Model, effort and tools chosen for one conversation. Absent fields follow
+/// the settings. Used by the next run; a run in progress keeps what it began with.
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct TaskOptions {
+    #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
+    pub model: Option<String>,
+    /// `low`, `medium`, `high`, `xhigh` or `max`.
+    #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
+    pub effort: Option<String>,
+    #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
+    pub web: Option<bool>,
+    /// Screen control.
+    #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
+    pub desktop: Option<bool>,
+    #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
+    pub memory: Option<bool>,
+    #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
+    pub skills: Option<bool>,
 }
 
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -283,7 +328,7 @@ pub struct TaskSnapshot {
 }
 
 enum PendingKind {
-    Approval(oneshot::Sender<bool>),
+    Approval { sender: oneshot::Sender<Decision>, offer: Option<RuleOffer> },
     Question(oneshot::Sender<Option<String>>),
 }
 
@@ -304,6 +349,9 @@ struct TaskState {
     /// Counts runs and stops, so a run that was stopped cannot report late
     /// into a later run of the same task.
     run: u64,
+    /// Kinds of action the user allowed for the rest of the conversation.
+    /// Kept in memory only: a restart asks again.
+    session_rules: Vec<RuleSpec>,
 }
 
 struct TaskEntry {
@@ -331,6 +379,7 @@ impl TaskEntry {
                 abort: None,
                 run_lock: None,
                 run: 0,
+                session_rules: Vec::new(),
             }),
             events,
             next_request: AtomicU64::new(0),
@@ -494,22 +543,58 @@ impl Host for WebHost {
             AgentEvent::Plan { steps } => {
                 TaskEvent::Plan { steps: steps.iter().map(PlanStep::from).collect() }
             }
+            AgentEvent::AutoApproved { action, rule, scope } => TaskEvent::AutoApproved {
+                action: action.to_owned(),
+                rule: rule.into(),
+                scope: match scope {
+                    RuleScope::Task => RuleScopeView::Task,
+                    RuleScope::Saved => RuleScopeView::Saved,
+                },
+            },
         };
         self.entry.push(event);
     }
 
     async fn approve(&self, request: &ApprovalRequest) -> bool {
+        self.decide(request).await != Decision::Deny
+    }
+
+    async fn decide(&self, request: &ApprovalRequest) -> Decision {
         let id = self.entry.next_request.fetch_add(1, Ordering::Relaxed) + 1;
         let (sender, receiver) = oneshot::channel();
-        self.entry.lock().pending = Some(Pending { id, kind: PendingKind::Approval(sender) });
+        self.entry.lock().pending = Some(Pending {
+            id,
+            kind: PendingKind::Approval { sender, offer: request.offer.clone() },
+        });
         self.entry.push(TaskEvent::ApprovalRequested {
             id,
             action: request.action.clone(),
             reasons: request.reasons.clone(),
+            offer: request.offer.as_ref().map(RuleOfferView::from),
         });
-        let approved = receiver.await.unwrap_or(false);
-        self.entry.push(TaskEvent::ApprovalResolved { id, approved });
-        approved
+        let decision = receiver.await.unwrap_or(Decision::Deny);
+        let remember = match decision {
+            Decision::AllowForTask => Some(Remember::Task),
+            Decision::AllowAlways => Some(Remember::Always),
+            Decision::Deny | Decision::Allow => None,
+        };
+        self.entry.push(TaskEvent::ApprovalResolved {
+            id,
+            approved: decision != Decision::Deny,
+            remember,
+        });
+        decision
+    }
+
+    fn task_rules(&self) -> Vec<RuleSpec> {
+        self.entry.lock().session_rules.clone()
+    }
+
+    fn remember_for_task(&self, rule: &RuleSpec) {
+        let mut state = self.entry.lock();
+        if !state.session_rules.contains(rule) {
+            state.session_rules.push(rule.clone());
+        }
     }
 
     fn take_user_messages(&self) -> Vec<UserMessage> {
@@ -559,6 +644,10 @@ pub struct TaskPatch {
     #[serde(default)]
     #[cfg_attr(test, ts(optional = nullable))]
     pub project_id: Option<String>,
+    /// Replaces the conversation's options (used from its next run on).
+    #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
+    pub options: Option<TaskOptions>,
 }
 
 /// What went wrong with a request about a task.
@@ -580,6 +669,7 @@ pub struct NewTask {
     pub uploads: Vec<String>,
     /// The project the conversation belongs to.
     pub project_id: Option<String>,
+    pub options: TaskOptions,
 }
 
 /// Why a task is started again.
@@ -603,13 +693,28 @@ enum Retry {
     Failed(TaskError),
 }
 
+/// The config file and what is in effect: `saved` is the file's content,
+/// `running` what this process uses (settings that need a restart differ
+/// until then).
+#[derive(Debug, Clone)]
+pub struct ConfigState {
+    pub path: PathBuf,
+    pub saved: Config,
+    pub running: Config,
+}
+
 pub struct TaskManager {
-    settings: Settings,
-    toolbox: Arc<Toolbox>,
+    /// Applied to runs that start later; a run keeps the settings it began with.
+    settings: RwLock<Arc<Settings>>,
+    toolbox: RwLock<Arc<Toolbox>>,
+    /// Screen control, when this PC supports it (whether or not it is on).
+    desktop_capable: Option<Arc<dyn Desktop>>,
     dirs: DataDirs,
     default_workdir: PathBuf,
     client: ClientFactory,
-    max_running: usize,
+    max_running: AtomicUsize,
+    config: Mutex<Option<ConfigState>>,
+    rules: RuleStore,
     staging: Staging,
     projects: ProjectStore,
     tasks: Mutex<Vec<Arc<TaskEntry>>>,
@@ -630,13 +735,20 @@ impl TaskManager {
         let staging = Staging::new(dirs.root.join("uploads"));
         staging.sweep();
         let projects = ProjectStore::load(&dirs.root);
+        let desktop_capable = toolbox.desktop.clone().or_else(|| {
+            Some(kairos_desktop::current())
+                .filter(|d| d.support() == kairos_desktop::Support::Ready)
+        });
         Self {
-            settings,
-            toolbox: Arc::new(toolbox),
+            settings: RwLock::new(Arc::new(settings)),
+            toolbox: RwLock::new(Arc::new(toolbox)),
+            desktop_capable,
+            rules: RuleStore::new(&dirs.root),
             dirs,
             default_workdir,
             client,
-            max_running,
+            max_running: AtomicUsize::new(max_running),
+            config: Mutex::new(None),
             staging,
             projects,
             tasks: Mutex::new(tasks),
@@ -650,16 +762,147 @@ impl TaskManager {
         let _ = self.me.set(Arc::downgrade(self));
     }
 
-    pub fn toolbox(&self) -> &Toolbox {
-        &self.toolbox
+    /// Lets the settings screen edit the config file at `path`, which was
+    /// loaded as `config`.
+    #[must_use]
+    pub fn with_config(self, config: Config, path: PathBuf) -> Self {
+        *self.config.lock().unwrap_or_else(PoisonError::into_inner) =
+            Some(ConfigState { path, saved: config.clone(), running: config });
+        self
     }
 
-    pub fn settings(&self) -> &Settings {
-        &self.settings
+    /// The toolbox new runs start from.
+    pub fn toolbox(&self) -> Arc<Toolbox> {
+        self.toolbox.read().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
+    /// The settings new runs start from.
+    pub fn settings(&self) -> Arc<Settings> {
+        self.settings.read().unwrap_or_else(PoisonError::into_inner).clone()
     }
 
     pub fn max_running(&self) -> usize {
-        self.max_running
+        self.max_running.load(Ordering::Relaxed)
+    }
+
+    /// Whether this PC can control the screen at all.
+    pub fn desktop_supported(&self) -> bool {
+        self.desktop_capable.is_some()
+    }
+
+    pub fn rules(&self) -> &RuleStore {
+        &self.rules
+    }
+
+    pub fn dirs(&self) -> &DataDirs {
+        &self.dirs
+    }
+
+    /// The config file state, or `None` when settings cannot be edited here.
+    pub fn config_state(&self) -> Option<ConfigState> {
+        self.config.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
+    /// Runs `change` on the current state; it writes the file and returns the
+    /// new content. The part of it that can apply without a restart then
+    /// applies to runs that start later. Calls are one at a time.
+    pub fn update_config<E>(
+        &self,
+        change: impl FnOnce(&ConfigState) -> Result<Config, E>,
+    ) -> Option<Result<ConfigState, E>> {
+        let mut guard = self.config.lock().unwrap_or_else(PoisonError::into_inner);
+        let state = guard.as_mut()?;
+        let saved = match change(state) {
+            Ok(saved) => saved,
+            Err(error) => return Some(Err(error)),
+        };
+        let running = crate::config_api::live_merge(&state.running, &saved);
+        *self.settings.write().unwrap_or_else(PoisonError::into_inner) =
+            Arc::new(Settings::from_config(&running));
+        self.rebuild_toolbox(&running);
+        self.max_running.store(running.server.max_running_tasks, Ordering::Relaxed);
+        state.saved = saved;
+        state.running = running;
+        Some(Ok(state.clone()))
+    }
+
+    fn rebuild_toolbox(&self, config: &Config) {
+        let mut toolbox = (*self.toolbox()).clone();
+        toolbox.web = config.tools.web;
+        toolbox.memory = config.tools.memory.then(|| self.dirs.memories.clone());
+        toolbox.skills = config.tools.skills.then(|| self.dirs.skills.clone());
+        toolbox.desktop = config.tools.desktop.then(|| self.desktop_capable.clone()).flatten();
+        *self.toolbox.write().unwrap_or_else(PoisonError::into_inner) = Arc::new(toolbox);
+    }
+
+    /// The settings a run of a conversation with these options starts with.
+    fn settings_for(&self, options: &TaskOptions, ask_every_command: bool) -> Settings {
+        let mut settings = (*self.settings()).clone();
+        if let Some(model) = &options.model {
+            settings.model = model.clone();
+        }
+        if let Some(effort) = options.effort.as_deref().and_then(|e| e.parse::<Effort>().ok()) {
+            settings.effort = effort;
+        }
+        if ask_every_command {
+            settings.shell_approval = ShellApproval::Ask;
+        }
+        settings
+    }
+
+    /// The tools a run of a conversation with these options gets.
+    fn toolbox_for(&self, options: &TaskOptions) -> Arc<Toolbox> {
+        let base = self.toolbox();
+        if options.web.is_none()
+            && options.desktop.is_none()
+            && options.memory.is_none()
+            && options.skills.is_none()
+        {
+            return base;
+        }
+        let mut toolbox = (*base).clone();
+        if let Some(web) = options.web {
+            toolbox.web = web;
+        }
+        if let Some(on) = options.memory {
+            toolbox.memory = on.then(|| self.dirs.memories.clone());
+        }
+        if let Some(on) = options.skills {
+            toolbox.skills = on.then(|| self.dirs.skills.clone());
+        }
+        if let Some(on) = options.desktop {
+            toolbox.desktop = on.then(|| self.desktop_capable.clone()).flatten();
+        }
+        Arc::new(toolbox)
+    }
+
+    /// Checks options sent by the UI. Empty text counts as not set.
+    fn check_options(&self, options: TaskOptions) -> Result<TaskOptions, TaskError> {
+        let model = options.model.map(|m| m.trim().to_owned()).filter(|m| !m.is_empty());
+        if let Some(model) = &model
+            && (model.chars().count() > 100
+                || !model
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '.' | '_' | ':' | '/')))
+        {
+            return Err(TaskError::BadRequest(
+                "모델 이름에는 영문, 숫자, - . _ : 만 쓸 수 있습니다.".to_owned(),
+            ));
+        }
+        let effort = options.effort.map(|e| e.trim().to_owned()).filter(|e| !e.is_empty());
+        if let Some(effort) = &effort
+            && effort.parse::<Effort>().is_err()
+        {
+            return Err(TaskError::BadRequest(
+                "추론 강도는 low, medium, high, xhigh, max 중 하나여야 합니다.".to_owned(),
+            ));
+        }
+        if options.desktop == Some(true) && self.desktop_capable.is_none() {
+            return Err(TaskError::BadRequest(
+                "이 PC에서는 화면 조작을 쓸 수 없습니다.".to_owned(),
+            ));
+        }
+        Ok(TaskOptions { model, effort, ..options })
     }
 
     pub fn data_dir(&self) -> &Path {
@@ -796,6 +1039,7 @@ impl TaskManager {
             workdir.canonicalize().ok().filter(|dir| dir.is_dir()).map(strip_verbatim).ok_or_else(
                 || TaskError::BadRequest(format!("{} 폴더가 없습니다.", workdir.display())),
             )?;
+        let options = self.check_options(request.options)?;
         let staged = self.staging.find(&request.uploads).map_err(upload_error)?;
         let client = (self.client)().map_err(TaskError::Unavailable)?;
 
@@ -826,6 +1070,7 @@ impl TaskManager {
             cost_usd: 0.0,
             ask_every_command: request.ask_every_command,
             attachments: Vec::new(),
+            options,
         };
         let dir = self.dirs.workspaces.join(&id);
         fs::create_dir_all(&dir).map_err(|error| {
@@ -1156,7 +1401,8 @@ impl TaskManager {
     /// background. A failure, a spent budget or the config switch leave the
     /// default title; a name the user chose in the meantime is kept.
     fn name_with_small_model(&self, entry: &Arc<TaskEntry>, prompt: &str) {
-        if !self.settings.auto_title {
+        let settings = self.settings();
+        if !settings.auto_title {
             return;
         }
         let Ok(client) = (self.client)() else {
@@ -1164,9 +1410,9 @@ impl TaskManager {
         };
         let entry = entry.clone();
         let prompt = prompt.to_owned();
-        let model = self.settings.small_model.clone();
+        let model = settings.small_model.clone();
         let ledger = Ledger::new(self.dirs.usage.clone());
-        let daily_usd = self.settings.daily_usd;
+        let daily_usd = settings.daily_usd;
         tokio::spawn(async move {
             let Some(generated) =
                 title::generate(&client, &model, &prompt, &ledger, daily_usd).await
@@ -1197,7 +1443,11 @@ impl TaskManager {
                     .id,
             ),
         };
+        let options = patch.options.map(|options| self.check_options(options)).transpose()?;
         let mut state = entry.lock();
+        if let Some(options) = options {
+            state.summary.options = options;
+        }
         if let Some(title) = patch.title.as_deref() {
             let title = title.split_whitespace().collect::<Vec<_>>().join(" ");
             if title.chars().count() > MAX_TITLE_CHARS {
@@ -1308,10 +1558,10 @@ impl TaskManager {
     /// Refuses a new run while the most allowed tasks are active.
     fn check_capacity(&self, tasks: &[Arc<TaskEntry>]) -> Result<(), TaskError> {
         let active = tasks.iter().filter(|entry| entry.lock().summary.status.is_active()).count();
-        if active >= self.max_running {
+        let max_running = self.max_running();
+        if active >= max_running {
             return Err(TaskError::Conflict(format!(
-                "동시에 실행할 수 있는 업무는 {}개까지입니다. 진행 중인 업무가 끝나거나 중단된 뒤 다시 시도하세요.",
-                self.max_running
+                "동시에 실행할 수 있는 업무는 {max_running}개까지입니다. 진행 중인 업무가 끝나거나 중단된 뒤 다시 시도하세요."
             )));
         }
         Ok(())
@@ -1326,12 +1576,10 @@ impl TaskManager {
         resume: Option<Resume>,
         extra: Vec<Block>,
     ) {
-        let mut settings = self.settings.clone();
-        if ask_every_command {
-            settings.shell_approval = ShellApproval::Ask;
-        }
+        let options = entry.lock().summary.options.clone();
+        let settings = self.settings_for(&options, ask_every_command);
         let dirs = self.dirs.clone();
-        let toolbox = self.toolbox.clone();
+        let toolbox = self.toolbox_for(&options);
         let task_entry = entry.clone();
         let manager = self.me.get().cloned();
         let (id, run, prompt, instructions) = {
@@ -1384,23 +1632,59 @@ impl TaskManager {
             if !files.is_empty() {
                 task_entry.push(TaskEvent::FilesChanged { files });
             }
-            task_entry.push(finished_event(result));
+            let finished = finished_event(result);
+            // A run the user (or the emergency shortcut) stopped leaves queued
+            // messages for the next run the user starts.
+            let stopped = matches!(finished, TaskEvent::Finished { status: Status::Stopped, .. });
+            task_entry.push(finished);
             // Messages that arrived too late for this run start the next one.
-            if let Some(manager) = manager.and_then(|weak| weak.upgrade()) {
+            if !stopped && let Some(manager) = manager.and_then(|weak| weak.upgrade()) {
                 manager.follow_up_queued(&task_entry);
             }
         });
         entry.lock().abort = Some(handle.abort_handle());
     }
 
-    pub fn approve(&self, id: &str, request_id: u64, approved: bool) -> Result<(), TaskError> {
+    pub fn approve(
+        &self,
+        id: &str,
+        request_id: u64,
+        approved: bool,
+        remember: Option<Remember>,
+    ) -> Result<(), TaskError> {
         let entry = self.find(id)?;
         let mut state = entry.lock();
         match state.pending.take() {
-            Some(Pending { id: pending_id, kind: PendingKind::Approval(sender) })
+            Some(Pending { id: pending_id, kind: PendingKind::Approval { sender, offer } })
                 if pending_id == request_id =>
             {
-                let _ = sender.send(approved);
+                let decision = match (approved, remember) {
+                    (false, _) => Decision::Deny,
+                    (true, None) => Decision::Allow,
+                    (true, Some(wanted)) => {
+                        let allowed = match (&offer, wanted) {
+                            (None, _) => false,
+                            (Some(_), Remember::Task) => true,
+                            (Some(offer), Remember::Always) => offer.always,
+                        };
+                        if !allowed {
+                            // Still waiting: the user can answer again.
+                            state.pending = Some(Pending {
+                                id: pending_id,
+                                kind: PendingKind::Approval { sender, offer },
+                            });
+                            return Err(TaskError::BadRequest(
+                                "이 요청은 규칙으로 기억할 수 없습니다. 이번 한 번만 허용하세요."
+                                    .to_owned(),
+                            ));
+                        }
+                        match wanted {
+                            Remember::Task => Decision::AllowForTask,
+                            Remember::Always => Decision::AllowAlways,
+                        }
+                    }
+                };
+                let _ = sender.send(decision);
                 Ok(())
             }
             other => {
@@ -1460,10 +1744,8 @@ impl TaskManager {
             answer: None,
             transcript: transcript_path(&entry.dir),
         });
-        // A message typed before the stop is not dropped; it runs as a follow-up.
-        if status == Status::Stopped {
-            self.follow_up_queued(&entry);
-        }
+        // A message typed before the stop stays queued: it goes out with the
+        // next run the user starts (resume or a new message).
         Ok(())
     }
 

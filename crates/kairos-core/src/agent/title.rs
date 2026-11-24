@@ -42,7 +42,7 @@ pub async fn generate(
     request.system = vec![Block(json!({"type": "text", "text": INSTRUCTION}))];
     let response = client.stream(&request, &mut |_| {}).await.ok()?;
     let cost = pricing::estimate_cost(small_model, &response.usage);
-    if let Err(error) = ledger.add(cost) {
+    if let Err(error) = ledger.add_for(small_model, cost) {
         tracing::warn!(%error, "cannot record spending");
     }
     clean(&response.answer_text())

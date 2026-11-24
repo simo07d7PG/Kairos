@@ -3,10 +3,12 @@
 
 pub mod agent;
 pub mod config;
+pub mod config_edit;
 pub mod error;
 pub mod logging;
 pub mod policy;
 pub mod prompt;
+pub mod rules;
 pub mod secrets;
 pub mod task_lock;
 pub mod toolbox;

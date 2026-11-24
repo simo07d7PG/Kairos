@@ -1,15 +1,29 @@
 //! Daily spending ledger, one small JSON file per local day.
 
 use std::{
+    collections::BTreeMap,
     fs, io,
     path::{Path, PathBuf},
 };
 
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 struct DayRecord {
     cost_usd: f64,
+    /// Spend per model. Files from before this field existed have none, and
+    /// their total can exceed the sum of what is listed.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    models: BTreeMap<String, f64>,
+}
+
+/// One day of the ledger.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Day {
+    /// Local date, `YYYY-MM-DD`.
+    pub date: String,
+    pub cost_usd: f64,
+    pub models: BTreeMap<String, f64>,
 }
 
 #[derive(Debug, Clone)]
@@ -31,8 +45,28 @@ impl Ledger {
         read(&self.file()).cost_usd
     }
 
+    /// The last `days` days, oldest first, ending today. Days without a file
+    /// have no spend.
+    pub fn days(&self, days: usize) -> Vec<Day> {
+        let today = chrono::Local::now().date_naive();
+        (0..days)
+            .rev()
+            .filter_map(|back| today.checked_sub_days(chrono::Days::new(back as u64)))
+            .map(|date| {
+                let date = date.format("%Y-%m-%d").to_string();
+                let record = read(&self.dir.join(format!("{date}.json")));
+                Day { date, cost_usd: record.cost_usd, models: record.models }
+            })
+            .collect()
+    }
+
     /// Adds `cost_usd` to today's total. Safe across threads and processes.
     pub fn add(&self, cost_usd: f64) -> io::Result<()> {
+        self.add_for("", cost_usd)
+    }
+
+    /// Like [`Ledger::add`], also recording which model the spend was for.
+    pub fn add_for(&self, model: &str, cost_usd: f64) -> io::Result<()> {
         if cost_usd <= 0.0 {
             return Ok(());
         }
@@ -47,6 +81,9 @@ impl Ledger {
         let path = self.file();
         let mut record = read(&path);
         record.cost_usd += cost_usd;
+        if !model.is_empty() {
+            *record.models.entry(model.to_owned()).or_insert(0.0) += cost_usd;
+        }
         let text = serde_json::to_string(&record).map_err(io::Error::other)?;
         let temporary = path.with_extension("json.tmp");
         fs::write(&temporary, text)?;
@@ -75,6 +112,27 @@ mod tests {
         ledger.add(0.5).expect("add");
         ledger.add(0.0).expect("no-op");
         assert!((ledger.today() - 0.75).abs() < 1e-9);
+    }
+
+    #[test]
+    fn per_model_spend_and_old_files() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let ledger = Ledger::new(dir.path().to_path_buf());
+        // A file written before models were recorded still loads.
+        fs::write(ledger.file(), "{\"cost_usd\":1.5}").expect("write");
+        assert_eq!(ledger.today(), 1.5);
+        ledger.add_for("claude-opus-5-5", 0.5).expect("add");
+        ledger.add_for("claude-haiku-5-5", 0.25).expect("add");
+        ledger.add_for("claude-opus-5-5", 0.25).expect("add");
+        let days = ledger.days(3);
+        assert_eq!(days.len(), 3);
+        assert_eq!(days[0].cost_usd, 0.0);
+        let today = days.last().expect("today");
+        assert!((today.cost_usd - 2.5).abs() < 1e-9);
+        assert!((today.models["claude-opus-5-5"] - 0.75).abs() < 1e-9);
+        assert!(today.models.contains_key("claude-haiku-5-5"));
+        assert!(dir.path().join("nothing").read_dir().is_err());
+        assert!(Ledger::new(dir.path().join("nothing")).days(2).iter().all(|d| d.cost_usd == 0.0));
     }
 
     #[test]

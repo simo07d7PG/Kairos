@@ -137,6 +137,10 @@ impl Host for TerminalHost {
                 self.switch_to(Last::Tool);
                 print!("  {DIM}saved {}{DIM:#}\n", path.display());
             }
+            AgentEvent::AutoApproved { action, .. } => {
+                self.switch_to(Last::Tool);
+                print!("  {DIM}allowed by a rule: {}{DIM:#}\n", first_line(action, 120));
+            }
             AgentEvent::BlockStarted { .. }
             | AgentEvent::Plan { .. }
             | AgentEvent::TurnStarted { .. }

@@ -1,0 +1,393 @@
+//! Editing the settings from the UI: which settings can be changed, their
+//! current and default values, and writing the config file.
+//!
+//! Changes go into the file with `toml_edit`, so comments, key order and keys
+//! this version does not know stay as they were. Settings that can apply
+//! without a restart do so for conversations that start afterwards; the rest
+//! are saved and reported as waiting for a restart.
+
+use std::{collections::BTreeMap, fs, path::Path};
+
+use kairos_core::{Config, config_edit};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use crate::tasks::ConfigState;
+
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    Text,
+    Model,
+    Choice(&'static [&'static str]),
+    Int {
+        min: i64,
+        max: i64,
+    },
+    Float,
+    Bool,
+    Multi(&'static [&'static str]),
+    List,
+    /// A folder; empty means the built-in location.
+    Path,
+}
+
+struct Field {
+    key: &'static str,
+    group: &'static str,
+    kind: Kind,
+    /// Needs a restart to take effect.
+    restart: bool,
+}
+
+const EFFORTS: &[&str] = &["low", "medium", "high", "xhigh", "max"];
+const SHELL: &[&str] = &["auto", "ask"];
+const DESKTOP: &[&str] = &["ask_once", "ask", "auto"];
+const MEMORY: &[&str] = &["guarded", "ask", "auto"];
+const MCP: &[&str] = &["read_only", "ask", "auto"];
+const CATEGORIES: &[&str] = &["delete", "send", "payment", "publish", "system_settings"];
+
+const fn field(key: &'static str, group: &'static str, kind: Kind, restart: bool) -> Field {
+    Field { key, group, kind, restart }
+}
+
+const FIELDS: &[Field] = &[
+    field("llm.model", "model", Kind::Model, false),
+    field("llm.effort", "model", Kind::Choice(EFFORTS), false),
+    field("llm.max_turns", "model", Kind::Int { min: 1, max: 1000 }, false),
+    field("llm.max_tokens", "model", Kind::Int { min: 1, max: 128_000 }, false),
+    field("llm.compact_at_tokens", "model", Kind::Int { min: 0, max: 10_000_000 }, false),
+    field("llm.refusal_fallback", "model", Kind::Bool, false),
+    field("llm.small_model", "model", Kind::Model, false),
+    field("llm.auto_title", "model", Kind::Bool, false),
+    field("budget.daily_usd", "budget", Kind::Float, false),
+    field("budget.per_task_usd", "budget", Kind::Float, false),
+    field("server.max_running_tasks", "budget", Kind::Int { min: 1, max: 64 }, false),
+    field("tools.web", "tools", Kind::Bool, false),
+    field("tools.desktop", "tools", Kind::Bool, false),
+    field("tools.memory", "tools", Kind::Bool, false),
+    field("tools.skills", "tools", Kind::Bool, false),
+    field("tools.shell_timeout_secs", "tools", Kind::Int { min: 1, max: 3600 }, false),
+    field("tools.mcp_timeout_secs", "tools", Kind::Int { min: 1, max: 3600 }, false),
+    field("tools.max_images", "tools", Kind::Int { min: 2, max: 1000 }, false),
+    field("policy.require_approval", "policy", Kind::Multi(CATEGORIES), false),
+    field("policy.shell", "policy", Kind::Choice(SHELL), false),
+    field("policy.desktop", "policy", Kind::Choice(DESKTOP), false),
+    field("policy.memory", "policy", Kind::Choice(MEMORY), false),
+    field("policy.sensitive_windows", "policy", Kind::List, false),
+    field("mcp.windows_registry", "advanced", Kind::Bool, true),
+    field("mcp.windows_registry_approval", "advanced", Kind::Choice(MCP), true),
+    field("server.bind", "advanced", Kind::Text, true),
+    field("paths.default_workdir", "advanced", Kind::Path, true),
+    field("paths.data_dir", "advanced", Kind::Path, true),
+];
+
+/// A setting as the UI shows it.
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(Debug, Serialize)]
+pub struct ConfigField {
+    /// `section.name`, as in the config file.
+    pub key: String,
+    /// `model`, `budget`, `tools`, `policy` or `advanced`.
+    pub group: String,
+    /// `text`, `model`, `choice`, `int`, `float`, `bool`, `multi`, `list` or `path`.
+    pub kind: String,
+    /// The allowed values of a `choice` or `multi`.
+    pub options: Vec<String>,
+    #[cfg_attr(test, ts(optional = nullable))]
+    pub min: Option<f64>,
+    #[cfg_attr(test, ts(optional = nullable))]
+    pub max: Option<f64>,
+    /// The saved value (null: unset, the default applies).
+    #[cfg_attr(test, ts(type = "string | number | boolean | string[] | null"))]
+    pub value: Value,
+    #[cfg_attr(test, ts(type = "string | number | boolean | string[] | null"))]
+    pub default: Value,
+    /// A change needs a restart.
+    pub restart: bool,
+    /// Saved, but not in use yet.
+    pub pending: bool,
+}
+
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(Debug, Serialize)]
+pub struct ConfigView {
+    pub path: String,
+    /// The file exists; it is created on the first save.
+    pub exists: bool,
+    pub fields: Vec<ConfigField>,
+    /// Models the app knows, for the model picker.
+    pub models: Vec<String>,
+    /// Settings saved that wait for a restart.
+    pub pending_restart: Vec<String>,
+}
+
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(Debug, Deserialize)]
+pub struct ConfigChanges {
+    /// New values by key. `null` puts the default back.
+    #[cfg_attr(test, ts(type = "Record<string, string | number | boolean | string[] | null>"))]
+    pub values: BTreeMap<String, Value>,
+}
+
+/// Why a change was refused.
+#[derive(Debug)]
+pub enum ChangeError {
+    /// Per-setting messages (Korean), and one for the whole request.
+    Invalid { message: String, fields: BTreeMap<String, String> },
+    /// The file cannot be read or written.
+    File(String),
+}
+
+fn lookup<'a>(value: &'a Value, key: &str) -> &'a Value {
+    let mut current = value;
+    for part in key.split('.') {
+        match current.get(part) {
+            Some(next) => current = next,
+            None => return &Value::Null,
+        }
+    }
+    current
+}
+
+/// The running settings with the changes that need a restart held back.
+pub fn live_merge(running: &Config, saved: &Config) -> Config {
+    let mut merged = saved.clone();
+    merged.server.bind = running.server.bind;
+    merged.paths = running.paths.clone();
+    merged.mcp = running.mcp.clone();
+    merged
+}
+
+pub fn view(state: &ConfigState) -> ConfigView {
+    let saved = serde_json::to_value(&state.saved).unwrap_or(Value::Null);
+    let running = serde_json::to_value(&state.running).unwrap_or(Value::Null);
+    let defaults = serde_json::to_value(Config::default()).unwrap_or(Value::Null);
+    let mut pending_restart = Vec::new();
+    let fields = FIELDS
+        .iter()
+        .map(|def| {
+            let value = lookup(&saved, def.key).clone();
+            let pending = value != *lookup(&running, def.key);
+            if pending && def.restart {
+                pending_restart.push(def.key.to_owned());
+            }
+            let (kind, options, min, max) = match def.kind {
+                Kind::Text => ("text", Vec::new(), None, None),
+                Kind::Model => ("model", Vec::new(), None, None),
+                Kind::Choice(list) => ("choice", strings(list), None, None),
+                Kind::Int { min, max } => ("int", Vec::new(), Some(min as f64), Some(max as f64)),
+                Kind::Float => ("float", Vec::new(), None, None),
+                Kind::Bool => ("bool", Vec::new(), None, None),
+                Kind::Multi(list) => ("multi", strings(list), None, None),
+                Kind::List => ("list", Vec::new(), None, None),
+                Kind::Path => ("path", Vec::new(), None, None),
+            };
+            ConfigField {
+                key: def.key.to_owned(),
+                group: def.group.to_owned(),
+                kind: kind.to_owned(),
+                options,
+                min,
+                max,
+                value,
+                default: lookup(&defaults, def.key).clone(),
+                restart: def.restart,
+                pending,
+            }
+        })
+        .collect();
+    ConfigView {
+        path: state.path.display().to_string(),
+        exists: state.path.is_file(),
+        fields,
+        models: kairos_llm::pricing::KNOWN_MODELS.iter().map(|m| (*m).to_owned()).collect(),
+        pending_restart,
+    }
+}
+
+fn strings(list: &[&str]) -> Vec<String> {
+    list.iter().map(|item| (*item).to_owned()).collect()
+}
+
+/// Checks one value against its kind. `None` means "unset" (the default).
+fn check(def: &Field, value: &Value) -> Result<Option<Value>, String> {
+    if value.is_null() {
+        return Ok(None);
+    }
+    let bad = |message: &str| Err(message.to_owned());
+    match def.kind {
+        Kind::Text | Kind::Model => {
+            let Some(text) = value.as_str() else { return bad("글자로 입력하세요.") };
+            let text = text.trim();
+            if text.is_empty() {
+                return bad("값을 입력하세요.");
+            }
+            if text.chars().count() > 200 {
+                return bad("200자까지 쓸 수 있습니다.");
+            }
+            if matches!(def.kind, Kind::Model)
+                && !text
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '.' | '_' | ':' | '/'))
+            {
+                return bad("모델 이름에는 영문, 숫자, - . _ : 만 쓸 수 있습니다.");
+            }
+            Ok(Some(json!(text)))
+        }
+        Kind::Choice(options) => match value.as_str() {
+            Some(text) if options.contains(&text) => Ok(Some(value.clone())),
+            _ => bad("목록에 있는 값을 고르세요."),
+        },
+        Kind::Int { min, max } => match value.as_i64() {
+            Some(number) if (min..=max).contains(&number) => Ok(Some(value.clone())),
+            Some(_) => Err(format!("{min} 이상 {max} 이하여야 합니다.")),
+            None => bad("정수를 입력하세요."),
+        },
+        Kind::Float => match value.as_f64() {
+            Some(number) if number.is_finite() && number > 0.0 => Ok(Some(json!(number))),
+            _ => bad("0보다 큰 숫자를 입력하세요."),
+        },
+        Kind::Bool => {
+            if value.is_boolean() {
+                Ok(Some(value.clone()))
+            } else {
+                bad("켜짐 또는 꺼짐이어야 합니다.")
+            }
+        }
+        Kind::Multi(options) => {
+            let Some(items) = value.as_array() else { return bad("목록이어야 합니다.") };
+            let mut chosen = Vec::new();
+            for item in items {
+                match item.as_str() {
+                    Some(text) if options.contains(&text) => {
+                        if !chosen.contains(&json!(text)) {
+                            chosen.push(json!(text));
+                        }
+                    }
+                    _ => return bad("목록에 있는 값만 고를 수 있습니다."),
+                }
+            }
+            Ok(Some(Value::Array(chosen)))
+        }
+        Kind::List => {
+            let Some(items) = value.as_array() else { return bad("목록이어야 합니다.") };
+            let mut kept = Vec::new();
+            for item in items {
+                let Some(text) = item.as_str() else { return bad("글자로 입력하세요.") };
+                let text = text.trim();
+                if text.chars().count() > 100 {
+                    return bad("항목은 100자까지 쓸 수 있습니다.");
+                }
+                if !text.is_empty() && !kept.contains(&json!(text)) {
+                    kept.push(json!(text));
+                }
+            }
+            if kept.len() > 100 {
+                return bad("항목은 100개까지 쓸 수 있습니다.");
+            }
+            Ok(Some(Value::Array(kept)))
+        }
+        Kind::Path => {
+            let Some(text) = value.as_str() else { return bad("글자로 입력하세요.") };
+            let text = text.trim();
+            if text.is_empty() {
+                return Ok(None);
+            }
+            if text.chars().count() > 500 || text.contains('\0') {
+                return bad("경로가 올바르지 않습니다.");
+            }
+            Ok(Some(json!(text)))
+        }
+    }
+}
+
+/// Korean message for a problem `Config::issues` found.
+fn issue_message(key: &str, english: &str) -> String {
+    match key {
+        "llm.model" => "모델 이름을 입력하세요.".to_owned(),
+        "llm.max_tokens" => "1 이상 128000 이하여야 합니다.".to_owned(),
+        "llm.max_turns" => "1 이상이어야 합니다.".to_owned(),
+        "llm.compact_at_tokens" => "0(끄기) 또는 50000 이상이어야 합니다.".to_owned(),
+        "server.max_running_tasks" => "1 이상이어야 합니다.".to_owned(),
+        "tools.mcp_timeout_secs" | "tools.shell_timeout_secs" => {
+            "1 이상 3600 이하여야 합니다.".to_owned()
+        }
+        "tools.max_images" => "2 이상이어야 합니다.".to_owned(),
+        "budget.per_task_usd" if english.contains("must not exceed") => {
+            "업무당 한도는 하루 한도를 넘을 수 없습니다.".to_owned()
+        }
+        "budget.daily_usd" | "budget.per_task_usd" => "0보다 큰 숫자를 입력하세요.".to_owned(),
+        _ => "값이 올바르지 않습니다.".to_owned(),
+    }
+}
+
+/// Checks `changes`, writes them into the config file at `state.path`
+/// (created when missing) and returns the new settings.
+pub fn save(state: &ConfigState, changes: &ConfigChanges) -> Result<Config, ChangeError> {
+    let mut problems = BTreeMap::new();
+    let mut edits: Vec<(&str, Option<Value>)> = Vec::new();
+    for (key, value) in &changes.values {
+        let Some(def) = FIELDS.iter().find(|def| def.key == key) else {
+            problems.insert(key.clone(), "바꿀 수 없는 설정입니다.".to_owned());
+            continue;
+        };
+        match check(def, value) {
+            Ok(checked) => edits.push((def.key, checked)),
+            Err(message) => {
+                problems.insert(key.clone(), message);
+            }
+        }
+    }
+    let invalid = |fields: BTreeMap<String, String>| ChangeError::Invalid {
+        message: "설정 값을 확인하세요.".to_owned(),
+        fields,
+    };
+    if !problems.is_empty() {
+        return Err(invalid(problems));
+    }
+
+    let existing = match fs::read_to_string(&state.path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(error) => {
+            return Err(ChangeError::File(format!("설정 파일을 읽을 수 없습니다: {error}")));
+        }
+    };
+    let borrowed: Vec<config_edit::Edit<'_>> =
+        edits.iter().map(|(key, value)| (*key, value.as_ref())).collect();
+    let text = config_edit::apply(&existing, &borrowed).map_err(|error| {
+        ChangeError::File(format!(
+            "설정 파일을 고칠 수 없습니다. 파일의 형식을 확인하세요: {error}"
+        ))
+    })?;
+    let config = match Config::from_toml_str(&text) {
+        Ok(config) => config,
+        Err(kairos_core::config::ConfigTextError::Invalid(_)) => {
+            // Name the setting for every problem the new values cause.
+            let fields = Config::issues_in_toml_str(&text)
+                .into_iter()
+                .map(|issue| (issue.key.to_owned(), issue_message(issue.key, &issue.message)))
+                .collect();
+            return Err(invalid(fields));
+        }
+        Err(kairos_core::config::ConfigTextError::Parse(error)) => {
+            return Err(ChangeError::File(format!(
+                "설정 파일을 읽을 수 없는 값이 있습니다: {error}"
+            )));
+        }
+    };
+    write_atomic(&state.path, &text)
+        .map_err(|error| ChangeError::File(format!("설정 파일을 저장하지 못했습니다: {error}")))?;
+    Ok(config)
+}
+
+fn write_atomic(path: &Path, text: &str) -> std::io::Result<()> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let mut temporary = path.as_os_str().to_owned();
+    temporary.push(".tmp");
+    let temporary = std::path::PathBuf::from(temporary);
+    fs::write(&temporary, text)?;
+    fs::rename(&temporary, path)
+}

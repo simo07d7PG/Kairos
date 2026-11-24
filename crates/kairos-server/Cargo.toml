@@ -20,6 +20,7 @@ futures-util.workspace = true
 getrandom.workspace = true
 include_dir.workspace = true
 kairos-core.workspace = true
+kairos-desktop.workspace = true
 kairos-llm.workspace = true
 kairos-tools.workspace = true
 serde.workspace = true

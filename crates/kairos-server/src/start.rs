@@ -54,8 +54,22 @@ impl Listen {
     }
 }
 
-/// Binds the address, builds the toolbox and task manager, and starts serving.
+/// Like [`start_with`], saving settings to the config file the environment
+/// names, or the standard location.
 pub async fn start(config: &Config, listen: Listen) -> anyhow::Result<Server> {
+    let file =
+        kairos_core::config::path_from_env().or_else(kairos_core::config::default_config_path);
+    start_with(config, file, listen).await
+}
+
+/// Binds the address, builds the toolbox and task manager, and starts serving.
+/// `config_file` is where the settings screen saves changes (it is created
+/// on the first save); without it settings cannot be edited.
+pub async fn start_with(
+    config: &Config,
+    config_file: Option<std::path::PathBuf>,
+    listen: Listen,
+) -> anyhow::Result<Server> {
     let dirs = config.data_dirs();
     let token = load_or_create_token(&dirs.root.join("server-token"))
         .context("cannot create the server access token")?;
@@ -80,7 +94,7 @@ pub async fn start(config: &Config, listen: Listen) -> anyhow::Result<Server> {
     let addr = listener.local_addr().context("cannot read the listening address")?;
 
     let toolbox = Toolbox::from_config(config).await;
-    let tasks = TaskManager::new(
+    let mut tasks = TaskManager::new(
         Settings::from_config(config),
         toolbox,
         dirs,
@@ -88,6 +102,9 @@ pub async fn start(config: &Config, listen: Listen) -> anyhow::Result<Server> {
         client,
         config.server.max_running_tasks,
     );
+    if let Some(file) = config_file {
+        tasks = tasks.with_config(config.clone(), file);
+    }
     let state = AppState::new(tasks, token.clone());
     let url = format!("http://{}/#token={token}", display_host(addr));
 

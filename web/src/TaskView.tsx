@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { ApprovalCard, QuestionCard, ResultLine } from "./Cards";
+import { ApprovalCard, AutoApprovedLine, QuestionCard, ResultLine } from "./Cards";
+import { OptionsDialog, summarizeOptions } from "./ConversationOptions";
 import { CopyButton } from "./CodeBlock";
 import { copyText } from "./clipboard";
 import { downloadText } from "./download";
@@ -18,13 +19,24 @@ import { STATUS_LABEL, displayTitle, formatCost, statusTone } from "./format";
 import { Icon } from "./icons";
 import { attachmentTarget, workFileTarget, type PreviewTarget } from "./previewKind";
 import { apply, build, emptyTimeline, screenFiles, toBlocks, type Block, type Timeline } from "./timeline";
-import { ACTIVE, RESUMABLE, type AttachmentInfo, type PlanStep, type Project, type QueuedMessage, type TaskSummary } from "./types";
+import {
+  ACTIVE,
+  RESUMABLE,
+  type AttachmentInfo,
+  type Info,
+  type PlanStep,
+  type Project,
+  type QueuedMessage,
+  type Remember,
+  type TaskSummary,
+} from "./types";
 
 interface Props {
   taskId: string;
   /** The server's data folder, so attachments can be opened from the preview. */
   dataDir: string | null;
   projects: Project[];
+  info: Info | null;
   /** A search to show the first match of once the conversation has loaded. */
   find: { query: string; nonce: number } | null;
   onAuthError: () => void;
@@ -32,7 +44,7 @@ interface Props {
   onDeleted: () => void;
 }
 
-export function TaskView({ taskId, dataDir, projects, find, onAuthError, onSummary, onDeleted }: Props) {
+export function TaskView({ taskId, dataDir, projects, info, find, onAuthError, onSummary, onDeleted }: Props) {
   const [summary, setSummary] = useState<TaskSummary | null>(null);
   const [timeline, setTimeline] = useState<Timeline>(emptyTimeline);
   const [error, setError] = useState<string | null>(null);
@@ -43,6 +55,7 @@ export function TaskView({ taskId, dataDir, projects, find, onAuthError, onSumma
   const [renaming, setRenaming] = useState(false);
   const [redo, setRedo] = useState<"edit" | "regenerate" | null>(null);
   const [flash, setFlash] = useState<string | null>(null);
+  const [optionsOpen, setOptionsOpen] = useState(false);
   const [preview, setPreview] = useState<PreviewTarget | null>(null);
   const [viewing, setViewing] = useState<string | null>(null);
   const scroller = useRef<HTMLDivElement>(null);
@@ -283,7 +296,8 @@ export function TaskView({ taskId, dataDir, projects, find, onAuthError, onSumma
 
   const waiting = summary.status === "waiting_approval" || summary.status === "waiting_answer";
   const resumable = RESUMABLE.has(summary.status);
-  const approve = (id: number, approved: boolean) => void run(() => api.approve(taskId, id, approved));
+  const approve = (id: number, approved: boolean, remember?: Remember) =>
+    void run(() => api.approve(taskId, id, approved, remember ?? null));
   const answer = (id: number, text: string) => void run(() => api.answer(taskId, id, text));
 
   return (
@@ -337,6 +351,8 @@ export function TaskView({ taskId, dataDir, projects, find, onAuthError, onSumma
           onExport={exportConversation}
           workdir={summary.workdir}
           askEveryCommand={summary.ask_every_command}
+          optionsSummary={info ? summarizeOptions(summary.options ?? {}, info) : ""}
+          onOptions={info ? () => setOptionsOpen(true) : null}
           canResume={resumable}
           canDelete={!active}
           onResume={() => void run(() => api.resume(taskId))}
@@ -458,6 +474,17 @@ export function TaskView({ taskId, dataDir, projects, find, onAuthError, onSumma
         </div>
       </div>
     </div>
+    {optionsOpen && info && (
+      <OptionsDialog
+        taskId={taskId}
+        info={info}
+        initial={summary.options ?? {}}
+        running={active}
+        onSaved={() => setOptionsOpen(false)}
+        onAuthError={onAuthError}
+        onClose={() => setOptionsOpen(false)}
+      />
+    )}
     {preview && <PreviewPanel taskId={taskId} target={preview} onClose={closePreview} />}
     {viewing && <ScreenViewer taskId={taskId} files={screens} start={viewing} onClose={closeViewer} />}
     </div>
@@ -600,7 +627,7 @@ function QueuedTurn({
         <div className="user-bubble pending">{message.text}</div>
         <div className="pending-row">
           <span className="pending-label">
-            {active ? "보내는 중 · 다음 단계 전에 전달됩니다" : "대기 중 · 다음에 보낼 때 함께 전달됩니다"}
+            {active ? "보내는 중 · 다음 단계 전에 전달됩니다" : "대기 중 · 이어서 진행하거나 다음에 보낼 때 함께 전달됩니다"}
           </span>
           <button type="button" className="copy-button subtle" onClick={onCancel} aria-label="보낼 메시지 취소">
             <Icon name="x" size={13} />
@@ -652,7 +679,7 @@ interface BlockProps {
   waiting: boolean;
   redoUser: UserRedo | null;
   redoAnswer: AnswerRedo | null;
-  onApprove: (id: number, approved: boolean) => void;
+  onApprove: (id: number, approved: boolean, remember?: Remember) => void;
   onAnswer: (id: number, answer: string) => void;
   onPreview: (target: PreviewTarget) => void;
   onPreviewPath: (path: string) => void;
@@ -733,6 +760,8 @@ function BlockView({
       return <PlanSummary steps={block.steps} />;
     case "approval":
       return <ApprovalCard item={block} active={active} onApprove={onApprove} />;
+    case "auto":
+      return <AutoApprovedLine item={block} />;
     case "question":
       return <QuestionCard item={block} active={active} onAnswer={onAnswer} />;
     case "notice":
@@ -755,6 +784,8 @@ function TaskMenu({
   onExport,
   workdir,
   askEveryCommand,
+  optionsSummary,
+  onOptions,
   canResume,
   canDelete,
   onResume,
@@ -771,6 +802,8 @@ function TaskMenu({
   onExport: () => void;
   workdir: string;
   askEveryCommand: boolean;
+  optionsSummary: string;
+  onOptions: (() => void) | null;
   canResume: boolean;
   canDelete: boolean;
   onResume: () => void;
@@ -826,7 +859,14 @@ function TaskMenu({
             <span className="menu-info-label">작업 폴더</span>
             <code>{workdir}</code>
             {askEveryCommand && <span className="menu-info-label">모든 명령을 실행 전에 확인합니다</span>}
+            <span className="menu-info-label">옵션</span>
+            <span className="menu-info-value">{optionsSummary || "기본 설정을 따릅니다"}</span>
           </div>
+          {onOptions && (
+            <button type="button" role="menuitem" onClick={item(onOptions)}>
+              <Icon name="sliders" size={16} /> 이 대화의 옵션…
+            </button>
+          )}
           <button type="button" role="menuitem" onClick={item(onRename)}>
             <Icon name="pencil" size={16} /> 이름 바꾸기
           </button>

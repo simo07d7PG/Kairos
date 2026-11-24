@@ -216,6 +216,7 @@ export function App() {
             taskId={selected}
             dataDir={info?.data_dir ?? null}
             projects={projects}
+            info={info}
             find={find}
             onAuthError={onAuthError}
             onSummary={onSummary}
@@ -263,7 +264,16 @@ export function App() {
         />
       )}
       {settingsOpen && info && (
-        <Settings info={info} onChanged={() => void refresh()} onClose={() => setSettingsOpen(false)} />
+        <Settings
+          info={info}
+          onChanged={() => void refresh()}
+          onClose={() => setSettingsOpen(false)}
+          onAuthError={onAuthError}
+          onOpenTask={(id) => {
+            setSettingsOpen(false);
+            select(id);
+          }}
+        />
       )}
     </div>
   );

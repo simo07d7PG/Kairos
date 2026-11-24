@@ -6,6 +6,7 @@
 //! saved skills, CLI and scripts, then GUI control as the last resort.
 
 pub mod editor;
+pub mod history;
 pub mod mcp;
 pub mod memory;
 pub mod output;

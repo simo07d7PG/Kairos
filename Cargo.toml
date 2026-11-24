@@ -43,6 +43,7 @@ tauri-plugin-single-instance = "2.5"
 tokio-stream = { version = "0.1", features = ["sync"] }
 tokio = { version = "1", features = ["io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
 toml = "1"
+toml_edit = "0.25"
 ts-rs = "12"
 tower = { version = "0.5", features = ["util"] }
 tracing = "0.1"

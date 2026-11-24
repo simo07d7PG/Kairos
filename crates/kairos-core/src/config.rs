@@ -349,6 +349,25 @@ pub struct LoadedConfig {
     pub source: ConfigSource,
 }
 
+impl LoadedConfig {
+    /// The file settings are saved to: the one loaded, or the standard
+    /// location (created on the first save) when running on defaults.
+    pub fn file_path(&self) -> Option<PathBuf> {
+        match &self.source {
+            ConfigSource::File(path) => Some(path.clone()),
+            ConfigSource::Defaults => default_config_path(),
+        }
+    }
+}
+
+/// One problem with a setting's value.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConfigIssue {
+    /// Dotted setting name, e.g. `budget.daily_usd`.
+    pub key: &'static str,
+    pub message: String,
+}
+
 impl Config {
     /// Parses and validates a config from TOML text.
     pub fn from_toml_str(text: &str) -> Result<Self, ConfigTextError> {
@@ -357,85 +376,119 @@ impl Config {
         Ok(config)
     }
 
+    /// The problems in config text that parses but has invalid values.
+    pub fn issues_in_toml_str(text: &str) -> Vec<ConfigIssue> {
+        toml::from_str::<Self>(text).map(|config| config.issues()).unwrap_or_default()
+    }
+
     /// Checks values that the type system cannot express.
     pub fn validate(&self) -> Result<(), String> {
+        match self.issues().into_iter().next() {
+            Some(issue) => Err(issue.message),
+            None => Ok(()),
+        }
+    }
+
+    /// Every problem [`Config::validate`] would find, each with the setting it is about.
+    pub fn issues(&self) -> Vec<ConfigIssue> {
+        let mut issues = Vec::new();
+        let mut add =
+            |key: &'static str, message: String| issues.push(ConfigIssue { key, message });
         if self.llm.model.trim().is_empty() {
-            return Err("llm.model must not be empty".to_owned());
+            add("llm.model", "llm.model must not be empty".to_owned());
         }
         let base_url = self.llm.base_url.trim();
         if !(base_url.starts_with("https://") || base_url.starts_with("http://")) {
-            return Err(format!(
-                "llm.base_url must start with https:// or http://, got {base_url:?}"
-            ));
+            add(
+                "llm.base_url",
+                format!("llm.base_url must start with https:// or http://, got {base_url:?}"),
+            );
         }
         if !(1..=128_000).contains(&self.llm.max_tokens) {
-            return Err(format!(
-                "llm.max_tokens must be between 1 and 128000, got {}",
-                self.llm.max_tokens
-            ));
+            add(
+                "llm.max_tokens",
+                format!("llm.max_tokens must be between 1 and 128000, got {}", self.llm.max_tokens),
+            );
         }
         if self.server.max_running_tasks == 0 {
-            return Err("server.max_running_tasks must be at least 1".to_owned());
+            add(
+                "server.max_running_tasks",
+                "server.max_running_tasks must be at least 1".to_owned(),
+            );
         }
         if self.llm.max_turns == 0 {
-            return Err("llm.max_turns must be at least 1".to_owned());
+            add("llm.max_turns", "llm.max_turns must be at least 1".to_owned());
         }
         if self.llm.compact_at_tokens != 0 && self.llm.compact_at_tokens < 50_000 {
-            return Err(format!(
-                "llm.compact_at_tokens must be 0 (off) or at least 50000, got {}",
-                self.llm.compact_at_tokens
-            ));
+            add(
+                "llm.compact_at_tokens",
+                format!(
+                    "llm.compact_at_tokens must be 0 (off) or at least 50000, got {}",
+                    self.llm.compact_at_tokens
+                ),
+            );
         }
         if !(1..=3600).contains(&self.tools.mcp_timeout_secs) {
-            return Err(format!(
-                "tools.mcp_timeout_secs must be between 1 and 3600, got {}",
-                self.tools.mcp_timeout_secs
-            ));
+            add(
+                "tools.mcp_timeout_secs",
+                format!(
+                    "tools.mcp_timeout_secs must be between 1 and 3600, got {}",
+                    self.tools.mcp_timeout_secs
+                ),
+            );
         }
         let mut names = std::collections::HashSet::new();
         for server in &self.mcp.servers {
             let valid = (1..=32).contains(&server.name.len())
                 && server.name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
             if !valid {
-                return Err(format!(
-                    "mcp.servers name {:?} must be 1-32 letters, digits, '-' or '_'",
-                    server.name
-                ));
-            }
-            if !names.insert(server.name.to_ascii_lowercase()) {
-                return Err(format!("mcp.servers name {:?} is used twice", server.name));
+                add(
+                    "mcp.servers",
+                    format!(
+                        "mcp.servers name {:?} must be 1-32 letters, digits, '-' or '_'",
+                        server.name
+                    ),
+                );
+            } else if !names.insert(server.name.to_ascii_lowercase()) {
+                add("mcp.servers", format!("mcp.servers name {:?} is used twice", server.name));
             }
             if server.command.trim().is_empty() {
-                return Err(format!("mcp.servers {:?} needs a command", server.name));
+                add("mcp.servers", format!("mcp.servers {:?} needs a command", server.name));
             }
         }
         if self.tools.max_images < 2 {
-            return Err(format!(
-                "tools.max_images must be at least 2, got {}",
-                self.tools.max_images
-            ));
+            add(
+                "tools.max_images",
+                format!("tools.max_images must be at least 2, got {}", self.tools.max_images),
+            );
         }
         if !(1..=3600).contains(&self.tools.shell_timeout_secs) {
-            return Err(format!(
-                "tools.shell_timeout_secs must be between 1 and 3600, got {}",
-                self.tools.shell_timeout_secs
-            ));
+            add(
+                "tools.shell_timeout_secs",
+                format!(
+                    "tools.shell_timeout_secs must be between 1 and 3600, got {}",
+                    self.tools.shell_timeout_secs
+                ),
+            );
         }
         for (name, value) in [
             ("budget.daily_usd", self.budget.daily_usd),
             ("budget.per_task_usd", self.budget.per_task_usd),
         ] {
             if !value.is_finite() || value <= 0.0 {
-                return Err(format!("{name} must be a positive number, got {value}"));
+                add(name, format!("{name} must be a positive number, got {value}"));
             }
         }
         if self.budget.per_task_usd > self.budget.daily_usd {
-            return Err(format!(
-                "budget.per_task_usd ({}) must not exceed budget.daily_usd ({})",
-                self.budget.per_task_usd, self.budget.daily_usd
-            ));
+            add(
+                "budget.per_task_usd",
+                format!(
+                    "budget.per_task_usd ({}) must not exceed budget.daily_usd ({})",
+                    self.budget.per_task_usd, self.budget.daily_usd
+                ),
+            );
         }
-        Ok(())
+        issues
     }
 
     /// Working directory for tasks that do not name one.

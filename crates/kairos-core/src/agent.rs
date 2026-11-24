@@ -36,6 +36,7 @@ use crate::{
         ShellApproval,
     },
     prompt::{self, Environment},
+    rules::{RuleOffer, RuleSpec},
     toolbox::Toolbox,
     usage::Ledger,
 };
@@ -143,6 +144,30 @@ pub struct ApprovalRequest {
     pub action: String,
     /// Why approval is needed, e.g. `delete`.
     pub reasons: Vec<String>,
+    /// A rule the user may choose to remember with this approval, when a
+    /// narrow and safe one exists.
+    pub offer: Option<RuleOffer>,
+}
+
+/// The user's answer to an [`ApprovalRequest`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Decision {
+    Deny,
+    /// This action only.
+    Allow,
+    /// This action, and the same kind (the request's offer) for the rest of the conversation.
+    AllowForTask,
+    /// This action, and the same kind from now on, stored as a rule.
+    AllowAlways,
+}
+
+/// How an action was covered without asking.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RuleScope {
+    /// Chosen earlier in this conversation.
+    Task,
+    /// A stored rule.
+    Saved,
 }
 
 /// Progress reported to whoever is watching the task.
@@ -191,6 +216,12 @@ pub enum AgentEvent<'a> {
     Plan {
         steps: &'a [PlanStep],
     },
+    /// An action that needs approval went ahead because a rule covers it.
+    AutoApproved {
+        action: &'a str,
+        rule: &'a RuleSpec,
+        scope: RuleScope,
+    },
 }
 
 /// The user's side of a task: shows progress, approves actions and answers
@@ -201,6 +232,21 @@ pub trait Host: Sync {
 
     /// Returns whether the user allows the action.
     fn approve(&self, request: &ApprovalRequest) -> impl Future<Output = bool> + Send;
+
+    /// Like [`Host::approve`], with the choice to remember the decision. Hosts
+    /// that can only say yes or no need not change this.
+    fn decide(&self, request: &ApprovalRequest) -> impl Future<Output = Decision> + Send {
+        async move { if self.approve(request).await { Decision::Allow } else { Decision::Deny } }
+    }
+
+    /// Rules chosen earlier in this conversation (before this run).
+    fn task_rules(&self) -> Vec<RuleSpec> {
+        Vec::new()
+    }
+
+    /// Called when the user chose to allow a kind of action for the rest of
+    /// the conversation, so a later run can start with it.
+    fn remember_for_task(&self, _rule: &RuleSpec) {}
 
     /// Returns the user's answer, or `None` when nobody can answer.
     fn ask(&self, question: &str) -> impl Future<Output = Option<String>> + Send;
@@ -593,6 +639,13 @@ pub async fn run<H: Host>(
         })
     });
     let tool_definitions = tools::definitions(settings, toolbox, offered);
+    let mut protected = vec![dirs.root.clone()];
+    if let Some(config_dir) = crate::config::path_from_env()
+        .or_else(crate::config::default_config_path)
+        .and_then(|path| path.parent().map(Path::to_path_buf))
+    {
+        protected.push(config_dir);
+    }
     let editor = editor::Editor::new(task.workdir.to_path_buf(), Some(task_dir.join("backups")));
     let ctx = tools::Context {
         settings,
@@ -603,8 +656,11 @@ pub async fn run<H: Host>(
         task_id: &id,
         screens_dir: task_dir.join(SCREENS_DIR),
         stop_baseline: toolbox.desktop.as_ref().map_or(0, |d| d.stop_presses()),
+        rules: crate::rules::RuleStore::new(&dirs.root),
+        protected,
     };
-    let mut state = tools::TaskState::new(screens::next_number(&ctx.screens_dir));
+    let mut state =
+        tools::TaskState::new(screens::next_number(&ctx.screens_dir), host.task_rules());
     // A resumed task counts what it read before the interruption.
     if tools::has_outside_content(&messages) {
         state.saw_outside_content();
@@ -678,7 +734,7 @@ pub async fn run<H: Host>(
 
         let turn_cost = pricing::estimate_cost(&settings.model, &response.usage);
         cost_usd += turn_cost;
-        if let Err(error) = ledger.add(turn_cost) {
+        if let Err(error) = ledger.add_for(&settings.model, turn_cost) {
             tracing::warn!(%error, "cannot record spending");
         }
         let history = response.content_for_history();

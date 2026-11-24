@@ -130,6 +130,14 @@ impl Skills {
         skills
     }
 
+    /// A saved skill's description and Markdown instructions.
+    pub fn read(&self, name: &str) -> Result<(String, String), String> {
+        let text = self.view(name)?;
+        parse(&text)
+            .map(|(_, description, body)| (description, body))
+            .ok_or_else(|| format!("Error: skill `{name}` has no readable header"))
+    }
+
     fn dir(&self, name: &str) -> Result<PathBuf, String> {
         check_name(name)?;
         let dir = self.root.join(name);
@@ -193,6 +201,7 @@ impl Skills {
         let Some(history) = &self.history else { return };
         let entry = json!({
             "time": history.time,
+            "origin": history.origin,
             "task": history.task,
             "command": command,
             "name": name,
@@ -274,6 +283,7 @@ mod tests {
             dir: history_dir(&root).expect("parent"),
             time: "2026-11-20T09:00:00+09:00".to_owned(),
             task: Some("task-1".to_owned()),
+            origin: Some("claude".to_owned()),
         };
         Skills::new(root).with_history(history)
     }

@@ -12,11 +12,17 @@ use crate::{
     McpInfo, MessageBody, OpenRequest, SkillItem,
     attachments::{AttachmentInfo, Kind, Upload},
     changes::ChangedFile,
+    config_api::{ConfigChanges, ConfigField, ConfigView},
+    manage::{
+        DeletedItem, DeletedSkills, FileText, HistoryItem, MemoryFile, MemoryList, ModelCost,
+        SkillDetail, Usage, UsageDay, UsageTask, VersionText,
+    },
     projects::{Project, ProjectBody},
+    rules_api::{Remember, RuleItem, RuleOfferView, RuleScopeView, RuleView},
     search::{Field, Hit},
     tasks::{
-        PlanStatus, PlanStep, QueuedMessage, Status, TaskEvent, TaskPatch, TaskSnapshot,
-        TaskSummary,
+        PlanStatus, PlanStep, QueuedMessage, Status, TaskEvent, TaskOptions, TaskPatch,
+        TaskSnapshot, TaskSummary,
     },
 };
 
@@ -56,6 +62,27 @@ fn render() -> String {
         Hit::decl(&cfg),
         Project::decl(&cfg),
         ProjectBody::decl(&cfg),
+        TaskOptions::decl(&cfg),
+        RuleView::decl(&cfg),
+        RuleOfferView::decl(&cfg),
+        Remember::decl(&cfg),
+        RuleScopeView::decl(&cfg),
+        RuleItem::decl(&cfg),
+        ConfigField::decl(&cfg),
+        ConfigView::decl(&cfg),
+        ConfigChanges::decl(&cfg),
+        DeletedItem::decl(&cfg),
+        HistoryItem::decl(&cfg),
+        VersionText::decl(&cfg),
+        MemoryFile::decl(&cfg),
+        MemoryList::decl(&cfg),
+        FileText::decl(&cfg),
+        SkillDetail::decl(&cfg),
+        DeletedSkills::decl(&cfg),
+        ModelCost::decl(&cfg),
+        UsageDay::decl(&cfg),
+        UsageTask::decl(&cfg),
+        Usage::decl(&cfg),
     ];
     let mut out = String::from(HEADER);
     for decl in decls {

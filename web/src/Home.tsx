@@ -8,10 +8,11 @@ import {
   useAttachments,
   useDropZone,
 } from "./Attachments";
+import { OptionsControl, isCustomized } from "./ConversationOptions";
 import { FolderChip } from "./FolderChip";
 import { Icon } from "./icons";
 import { KEYS, readStored, rememberFolder, writeStored } from "./storage";
-import type { Info, Project, TaskSummary } from "./types";
+import type { Info, Project, TaskOptions, TaskSummary } from "./types";
 import { isSendKey, useAutoGrow } from "./useAutoGrow";
 
 interface Props {
@@ -43,6 +44,7 @@ export function Home({ info, project, focusSignal, onStarted }: Props) {
   const [workdir, setWorkdir] = useState(() => readStored(KEYS.workdir) ?? "");
   const [recentSignal, setRecentSignal] = useState(0);
   const [askEveryCommand, setAskEveryCommand] = useState(() => readStored(KEYS.askEveryCommand) === "1");
+  const [options, setOptions] = useState<TaskOptions>({});
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const input = useRef<HTMLTextAreaElement>(null);
@@ -78,10 +80,18 @@ export function Home({ info, project, focusSignal, onStarted }: Props) {
     setBusy(true);
     setError(null);
     try {
-      const task = await api.start(prompt, workdir, askEveryCommand, attachments.ids, projectId);
+      const task = await api.start(
+        prompt,
+        workdir,
+        askEveryCommand,
+        attachments.ids,
+        projectId,
+        isCustomized(options) ? options : null,
+      );
       if (task.workdir) rememberFolder(task.workdir);
       setRecentSignal((value) => value + 1);
       setPrompt("");
+      setOptions({});
       attachments.clear();
       onStarted(task);
     } catch (err) {
@@ -163,6 +173,7 @@ export function Home({ info, project, focusSignal, onStarted }: Props) {
               <Icon name="check" size={14} />
               <span className="chip-text">모든 명령 확인</span>
             </button>
+            {info && <OptionsControl info={info} value={options} onChange={setOptions} disabled={busy} />}
             <span className="grow" />
             <button
               type="submit"

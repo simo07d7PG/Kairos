@@ -13,10 +13,11 @@ use kairos_tools::{editor, mcp, memory, shell, skills};
 use serde_json::{Value, json};
 use tokio::sync::OwnedMutexGuard;
 
-use super::{AgentEvent, ApprovalRequest, Host, Settings, plan, screens};
+use super::{AgentEvent, ApprovalRequest, Decision, Host, RuleScope, Settings, plan, screens};
 use crate::{
     config::{DesktopApproval, McpApproval, MemoryApproval, ShellApproval},
     policy,
+    rules::{self, Probe, RuleOffer, RuleSpec, RuleStore},
     toolbox::Toolbox,
 };
 
@@ -223,11 +224,13 @@ pub(super) struct TaskState {
     outside_content: bool,
     /// Number the next saved screenshot gets.
     next_screen: u32,
+    /// Kinds of action the user allowed for the rest of the conversation.
+    session_rules: Vec<RuleSpec>,
 }
 
 impl TaskState {
-    pub(super) fn new(next_screen: u32) -> Self {
-        Self { next_screen, ..Self::default() }
+    pub(super) fn new(next_screen: u32, session_rules: Vec<RuleSpec>) -> Self {
+        Self { next_screen, session_rules, ..Self::default() }
     }
 
     pub(super) fn saw_outside_content(&mut self) {
@@ -268,6 +271,10 @@ pub(super) struct Context<'a, H> {
     pub screens_dir: PathBuf,
     /// Emergency stop presses counted before the task started.
     pub stop_baseline: u64,
+    /// Stored "always allow" rules.
+    pub rules: RuleStore,
+    /// Places no rule may cover: the data and config folders.
+    pub protected: Vec<PathBuf>,
 }
 
 impl<H> Context<'_, H> {
@@ -357,8 +364,8 @@ pub(super) async fn execute<H: Host>(
         run_mcp(ctx, state, tool.name, tool.input).await
     } else {
         match tool.name {
-            SHELL_TOOL => run_shell(ctx, tool.input).await.into(),
-            editor::TOOL_NAME => run_editor(ctx, tool.input).await.into(),
+            SHELL_TOOL => run_shell(ctx, state, tool.input).await.into(),
+            editor::TOOL_NAME => run_editor(ctx, state, tool.input).await.into(),
             ASK_TOOL => ask_user(ctx, tool.input).await.into(),
             PLAN_TOOL => update_plan(ctx, tool.input).into(),
             memory::TOOL_NAME => run_memory(ctx, state, tool.input).await,
@@ -386,11 +393,72 @@ pub(super) async fn execute<H: Host>(
     step
 }
 
+/// Asks the user about an action unless a rule already covers it. `probe`
+/// describes the action for rule matching; `request.offer` is what the user
+/// may remember. Returns whether the action may go ahead.
+async fn confirm<H: Host>(
+    ctx: &Context<'_, H>,
+    state: &mut TaskState,
+    request: ApprovalRequest,
+    probe: Option<Probe<'_>>,
+) -> bool {
+    if let Some(probe) = &probe {
+        if let Some(rule) = state.session_rules.iter().find(|rule| rule.matches(probe)) {
+            ctx.host.event(AgentEvent::AutoApproved {
+                action: &request.action,
+                rule,
+                scope: RuleScope::Task,
+            });
+            return true;
+        }
+        if let Some(stored) = ctx.rules.find_and_use(probe) {
+            ctx.host.event(AgentEvent::AutoApproved {
+                action: &request.action,
+                rule: &stored.spec,
+                scope: RuleScope::Saved,
+            });
+            return true;
+        }
+    }
+    let decision = ctx.host.decide(&request).await;
+    let Some(offer) = request.offer else { return decision != Decision::Deny };
+    match decision {
+        Decision::Deny => false,
+        Decision::Allow => true,
+        Decision::AllowForTask => {
+            remember_for_task(ctx, state, offer.spec);
+            true
+        }
+        Decision::AllowAlways => {
+            if offer.always {
+                match ctx.rules.add(offer.spec.clone()) {
+                    Ok(_) => return true,
+                    // Holds for the rest of this conversation instead.
+                    Err(error) => tracing::warn!(%error, "cannot save the rule"),
+                }
+            }
+            remember_for_task(ctx, state, offer.spec);
+            true
+        }
+    }
+}
+
+fn remember_for_task<H: Host>(ctx: &Context<'_, H>, state: &mut TaskState, spec: RuleSpec) {
+    ctx.host.remember_for_task(&spec);
+    if !state.session_rules.contains(&spec) {
+        state.session_rules.push(spec);
+    }
+}
+
 fn declined() -> String {
     "The user declined this action. Do not try it again; take another approach, or explain in your report what is blocked.".to_owned()
 }
 
-async fn run_shell<H: Host>(ctx: &Context<'_, H>, input: &Value) -> Result<String, String> {
+async fn run_shell<H: Host>(
+    ctx: &Context<'_, H>,
+    state: &mut TaskState,
+    input: &Value,
+) -> Result<String, String> {
     let command = input
         .get("command")
         .and_then(Value::as_str)
@@ -402,20 +470,27 @@ async fn run_shell<H: Host>(ctx: &Context<'_, H>, input: &Value) -> Result<Strin
         .map(|secs| Duration::from_secs(secs.clamp(1, MAX_SHELL_TIMEOUT_SECS)))
         .unwrap_or(ctx.settings.shell_timeout);
 
-    let mut reasons: Vec<String> = policy::classify_command(command)
-        .into_iter()
+    let found = policy::classify_command(command);
+    let mut reasons: Vec<String> = found
+        .iter()
         .filter(|category| ctx.settings.require_approval.contains(category))
         .map(|category| category.to_string())
         .collect();
-    if reasons.is_empty() && ctx.settings.shell_approval == ShellApproval::Ask {
+    let every_command = reasons.is_empty() && ctx.settings.shell_approval == ShellApproval::Ask;
+    if every_command {
         reasons.push("every shell command needs approval".to_owned());
     }
     if !reasons.is_empty() {
+        // Rules never override a review of every command.
+        let rules_apply = ctx.settings.shell_approval == ShellApproval::Auto;
+        let offer = if rules_apply { rules::offer_shell(command, &found) } else { None };
         let request = ApprovalRequest {
             action: format!("Run in {}: {command}", shell::shell_name()),
             reasons,
+            offer,
         };
-        if !ctx.host.approve(&request).await {
+        let probe = rules_apply.then_some(Probe::Shell { command, categories: &found });
+        if !confirm(ctx, state, request, probe).await {
             return Err(declined());
         }
     }
@@ -427,15 +502,24 @@ async fn run_shell<H: Host>(ctx: &Context<'_, H>, input: &Value) -> Result<Strin
     }
 }
 
-async fn run_editor<H: Host>(ctx: &Context<'_, H>, input: &Value) -> Result<String, String> {
+async fn run_editor<H: Host>(
+    ctx: &Context<'_, H>,
+    state: &mut TaskState,
+    input: &Value,
+) -> Result<String, String> {
     let command = editor::Command::parse(input)?;
-    if command.writes() && !ctx.editor.is_inside_root(&ctx.editor.resolve(command.path())) {
-        let request = ApprovalRequest {
-            action: format!("File editor: {}", command.summary()),
-            reasons: vec!["writes outside the working directory".to_owned()],
-        };
-        if !ctx.host.approve(&request).await {
-            return Err(declined());
+    if command.writes() {
+        let target = ctx.editor.resolve(command.path());
+        if !ctx.editor.is_inside_root(&target) {
+            let request = ApprovalRequest {
+                action: format!("File editor: {}", command.summary()),
+                reasons: vec!["writes outside the working directory".to_owned()],
+                offer: rules::offer_folder(&target, &ctx.protected),
+            };
+            let probe = Probe::Folder { target: &target, protected: &ctx.protected };
+            if !confirm(ctx, state, request, Some(probe)).await {
+                return Err(declined());
+            }
         }
     }
     ctx.editor.execute(&command)
@@ -459,7 +543,7 @@ fn update_plan<H: Host>(ctx: &Context<'_, H>, input: &Value) -> Result<String, S
     Ok(plan::acknowledge(&steps))
 }
 
-async fn run_memory<H: Host>(ctx: &Context<'_, H>, state: &TaskState, input: &Value) -> Step {
+async fn run_memory<H: Host>(ctx: &Context<'_, H>, state: &mut TaskState, input: &Value) -> Step {
     let Some(root) = &ctx.toolbox.memory else {
         return text("Memory is turned off.", true);
     };
@@ -468,18 +552,21 @@ async fn run_memory<H: Host>(ctx: &Context<'_, H>, state: &TaskState, input: &Va
     if let Some(preview) = memory::write_preview(input, MEMORY_PREVIEW_CHARS) {
         let reason = match ctx.settings.memory_approval {
             MemoryApproval::Auto => None,
-            MemoryApproval::Ask => Some("every memory write needs approval"),
+            MemoryApproval::Ask => Some(("every memory write needs approval", true)),
             MemoryApproval::Guarded if state.outside_content => {
-                Some("memory write after reading web pages, connected tools or the screen")
+                Some(("memory write after reading web pages, connected tools or the screen", false))
             }
             MemoryApproval::Guarded => None,
         };
-        if let Some(reason) = reason {
+        if let Some((reason, rememberable)) = reason {
+            // Never for a write after outside content, which may be planted.
             let request = ApprovalRequest {
                 action: format!("Memory: {preview}"),
                 reasons: vec![reason.to_owned()],
+                offer: rememberable.then_some(RuleOffer { spec: RuleSpec::Memory, always: false }),
             };
-            if !ctx.host.approve(&request).await {
+            let probe = rememberable.then_some(Probe::Memory);
+            if !confirm(ctx, state, request, probe).await {
                 return text(declined(), true);
             }
         }
@@ -490,6 +577,7 @@ async fn run_memory<H: Host>(ctx: &Context<'_, H>, state: &TaskState, input: &Va
             dir,
             time: chrono::Local::now().to_rfc3339(),
             task: Some(ctx.task_id.to_owned()),
+            origin: Some("claude".to_owned()),
         });
     }
     match store.execute(input) {
@@ -503,7 +591,7 @@ async fn run_memory<H: Host>(ctx: &Context<'_, H>, state: &TaskState, input: &Va
 
 async fn run_skill<H: Host>(
     ctx: &Context<'_, H>,
-    state: &TaskState,
+    state: &mut TaskState,
     input: &Value,
 ) -> Result<String, String> {
     let Some(root) = &ctx.toolbox.skills else {
@@ -514,18 +602,20 @@ async fn run_skill<H: Host>(
     if let Some(preview) = skills::write_preview(input, MEMORY_PREVIEW_CHARS) {
         let reason = match ctx.settings.memory_approval {
             MemoryApproval::Auto => None,
-            MemoryApproval::Ask => Some("every skill change needs approval"),
+            MemoryApproval::Ask => Some(("every skill change needs approval", true)),
             MemoryApproval::Guarded if state.outside_content => {
-                Some("skill change after reading web pages, connected tools or the screen")
+                Some(("skill change after reading web pages, connected tools or the screen", false))
             }
             MemoryApproval::Guarded => None,
         };
-        if let Some(reason) = reason {
+        if let Some((reason, rememberable)) = reason {
             let request = ApprovalRequest {
                 action: format!("Skill: {preview}"),
                 reasons: vec![reason.to_owned()],
+                offer: rememberable.then_some(RuleOffer { spec: RuleSpec::Memory, always: false }),
             };
-            if !ctx.host.approve(&request).await {
+            let probe = rememberable.then_some(Probe::Memory);
+            if !confirm(ctx, state, request, probe).await {
                 return Err(declined());
             }
         }
@@ -536,6 +626,7 @@ async fn run_skill<H: Host>(
             dir,
             time: chrono::Local::now().to_rfc3339(),
             task: Some(ctx.task_id.to_owned()),
+            origin: Some("claude".to_owned()),
         });
     }
     store.execute(input)
@@ -566,11 +657,14 @@ async fn run_mcp<H: Host>(
         McpApproval::ReadOnly => Some("connected tool that may change things"),
     };
     if let Some(reason) = reason {
+        let spec = RuleSpec::Mcp { server: tool.server.clone(), tool: tool.name.clone() };
         let request = ApprovalRequest {
             action: format!("{} › {} {}", tool.server, tool.name, preview(&input.to_string(), 300)),
             reasons: vec![reason.to_owned()],
+            offer: Some(RuleOffer { spec, always: true }),
         };
-        if !ctx.host.approve(&request).await {
+        let probe = Probe::Mcp { server: &tool.server, tool: &tool.name };
+        if !confirm(ctx, state, request, Some(probe)).await {
             return text(declined(), true);
         }
     }
@@ -614,6 +708,7 @@ async fn claim_screen<H: Host>(
                         action: "Look at the screen and use the mouse and keyboard for this task"
                             .to_owned(),
                         reasons: vec!["screen control".to_owned()],
+                        offer: None,
                     };
                     let answer = ctx.host.approve(&request).await;
                     state.desktop_approved = Some(answer);
@@ -628,8 +723,9 @@ async fn claim_screen<H: Host>(
             let request = ApprovalRequest {
                 action: format!("Screen: {}", action.map(Action::summary).unwrap_or_default()),
                 reasons: vec!["screen control".to_owned()],
+                offer: Some(RuleOffer { spec: RuleSpec::Screen, always: false }),
             };
-            if !ctx.host.approve(&request).await {
+            if !confirm(ctx, state, request, Some(Probe::Screen)).await {
                 return Err(text(declined(), true));
             }
         }
@@ -652,6 +748,8 @@ async fn claim_screen<H: Host>(
                         action.map(Action::summary).unwrap_or_default()
                     ),
                     reasons: vec!["sensitive window".to_owned()],
+                    // Never remembered: these windows always ask.
+                    offer: None,
                 };
                 if !ctx.host.approve(&request).await {
                     return Err(text(declined(), true));

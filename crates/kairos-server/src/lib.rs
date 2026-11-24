@@ -10,10 +10,13 @@
 
 mod attachments;
 mod changes;
+mod config_api;
 mod keys;
+mod manage;
 mod native;
 mod preview;
 mod projects;
+mod rules_api;
 mod search;
 mod start;
 mod tasks;
@@ -52,13 +55,14 @@ use kairos_core::secrets::KeySource;
 pub use keys::{KeyStore, SystemKeyStore};
 pub use native::{FolderPicker, Opener, SystemFolderPicker, SystemOpener};
 pub use projects::{Project, ProjectBody};
+pub use rules_api::Remember;
 pub use search::{Field as SearchField, Hit as SearchHit};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-pub use start::{Listen, Server, start};
+pub use start::{Listen, Server, start, start_with};
 pub use tasks::{
-    ClientFactory, NewTask, QueuedMessage, Status, TaskError, TaskEvent, TaskManager, TaskPatch,
-    TaskSnapshot, TaskSummary,
+    ClientFactory, ConfigState, NewTask, QueuedMessage, Status, TaskError, TaskEvent, TaskManager,
+    TaskOptions, TaskPatch, TaskSnapshot, TaskSummary,
 };
 use tokio::net::TcpListener;
 use tokio_stream::wrappers::BroadcastStream;
@@ -131,6 +135,28 @@ pub fn router(state: AppState) -> Router {
     let api = Router::new()
         .route("/info", get(info))
         .route("/skills", get(list_skills))
+        .route(
+            "/skills/{name}",
+            get(manage::skill_read).put(manage::skill_write).delete(manage::skill_delete),
+        )
+        .route("/skills/{name}/rename", post(manage::skill_rename))
+        .route("/skills/{name}/history", get(manage::skill_history))
+        .route("/skills/{name}/version", get(manage::skill_version))
+        .route("/skills/{name}/restore", post(manage::skill_restore))
+        .route("/deleted-skills", get(manage::skills_deleted))
+        .route("/memory", get(manage::memory_list))
+        .route(
+            "/memory/file",
+            get(manage::memory_read).put(manage::memory_write).delete(manage::memory_delete),
+        )
+        .route("/memory/rename", post(manage::memory_rename))
+        .route("/memory/history", get(manage::memory_history))
+        .route("/memory/version", get(manage::memory_version))
+        .route("/memory/restore", post(manage::memory_restore))
+        .route("/usage", get(manage::usage))
+        .route("/rules", get(manage::rules_list))
+        .route("/rules/{id}", axum::routing::delete(manage::rules_delete))
+        .route("/config", get(get_config).put(put_config))
         .route("/key", put(save_key).delete(delete_key))
         .route("/tasks", get(list_tasks).post(create_task))
         .route("/tasks/{id}", get(get_task).patch(patch_task).delete(delete_task))
@@ -257,8 +283,22 @@ struct Info {
     per_task_usd: f64,
     daily_usd: f64,
     max_running_tasks: usize,
+    /// Screen control is on and available.
     desktop: bool,
     web: bool,
+    memory: bool,
+    skills: bool,
+    /// This PC can control the screen at all (the setting may be off).
+    desktop_supported: bool,
+    /// Models to offer, newest first.
+    models: Vec<String>,
+    /// Largest memory file, in bytes.
+    #[cfg_attr(test, ts(type = "number"))]
+    memory_max_bytes: usize,
+    #[cfg_attr(test, ts(type = "number"))]
+    skill_max_bytes: usize,
+    #[cfg_attr(test, ts(type = "number"))]
+    skill_max_description: usize,
     mcp: Vec<McpInfo>,
 }
 
@@ -273,6 +313,7 @@ struct McpInfo {
 async fn info(State(state): State<AppState>) -> Json<Info> {
     let tasks = state.tasks();
     let settings = tasks.settings();
+    let toolbox = tasks.toolbox();
     Json(Info {
         version: kairos_core::VERSION,
         model: settings.model.clone(),
@@ -289,10 +330,16 @@ async fn info(State(state): State<AppState>) -> Json<Info> {
         per_task_usd: settings.per_task_usd,
         daily_usd: settings.daily_usd,
         max_running_tasks: tasks.max_running(),
-        desktop: tasks.toolbox().desktop.is_some(),
-        web: tasks.toolbox().web,
-        mcp: tasks
-            .toolbox()
+        desktop: toolbox.desktop.is_some(),
+        web: toolbox.web,
+        memory: toolbox.memory.is_some(),
+        skills: toolbox.skills.is_some(),
+        desktop_supported: tasks.desktop_supported(),
+        models: kairos_llm::pricing::KNOWN_MODELS.iter().map(|m| (*m).to_owned()).collect(),
+        memory_max_bytes: kairos_tools::memory::MAX_FILE_BYTES,
+        skill_max_bytes: kairos_tools::skills::MAX_BODY_BYTES,
+        skill_max_description: kairos_tools::skills::MAX_DESCRIPTION_CHARS,
+        mcp: toolbox
             .mcp
             .as_ref()
             .map(|hub| {
@@ -319,15 +366,9 @@ struct SkillItem {
     updated: String,
 }
 
-/// Saved skills, most recently updated first. Empty when skills are off.
+/// Saved skills, most recently updated first.
 async fn list_skills(State(state): State<AppState>) -> Json<Vec<SkillItem>> {
-    let skills = state
-        .tasks()
-        .toolbox()
-        .skills
-        .clone()
-        .map(|root| kairos_tools::skills::Skills::new(root).list())
-        .unwrap_or_default();
+    let skills = kairos_tools::skills::Skills::new(state.tasks().dirs().skills.clone()).list();
     Json(
         skills
             .into_iter()
@@ -409,6 +450,10 @@ struct CreateTask {
     #[serde(default)]
     #[cfg_attr(test, ts(optional = nullable))]
     project_id: Option<String>,
+    /// Model, effort and tools for this conversation only.
+    #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
+    options: Option<TaskOptions>,
 }
 
 async fn create_task(State(state): State<AppState>, Json(body): Json<CreateTask>) -> Response {
@@ -418,6 +463,7 @@ async fn create_task(State(state): State<AppState>, Json(body): Json<CreateTask>
         ask_every_command: body.ask_every_command,
         uploads: body.uploads,
         project_id: body.project_id,
+        options: body.options.unwrap_or_default(),
     };
     match state.tasks().start(request) {
         Ok(summary) => (StatusCode::CREATED, Json(summary)).into_response(),
@@ -585,6 +631,10 @@ async fn delete_project(State(state): State<AppState>, UrlPath(id): UrlPath<Stri
 #[derive(Deserialize)]
 struct ApprovalBody {
     approved: bool,
+    /// With an approval: remember it for this conversation or as a rule.
+    #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
+    remember: Option<Remember>,
 }
 
 async fn approve(
@@ -592,7 +642,7 @@ async fn approve(
     UrlPath((id, request)): UrlPath<(String, u64)>,
     Json(body): Json<ApprovalBody>,
 ) -> Response {
-    match state.tasks().approve(&id, request, body.approved) {
+    match state.tasks().approve(&id, request, body.approved, body.remember) {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(error) => task_error(error),
     }
@@ -867,5 +917,41 @@ async fn pick_folder(State(state): State<AppState>, body: Option<Json<FolderRequ
             error(StatusCode::INTERNAL_SERVER_ERROR, "폴더 선택 창을 열지 못했습니다.")
         }
         Err(_) => error(StatusCode::INTERNAL_SERVER_ERROR, "폴더 선택 창을 열지 못했습니다."),
+    }
+}
+
+async fn get_config(State(state): State<AppState>) -> Response {
+    match state.tasks().config_state() {
+        Some(config) => Json(config_api::view(&config)).into_response(),
+        None => {
+            error(StatusCode::SERVICE_UNAVAILABLE, "이 실행 방식에서는 설정을 바꿀 수 없습니다.")
+        }
+    }
+}
+
+async fn put_config(
+    State(state): State<AppState>,
+    Json(body): Json<config_api::ConfigChanges>,
+) -> Response {
+    let saved = tokio::task::spawn_blocking(move || {
+        state
+            .tasks()
+            .update_config(|current| config_api::save(current, &body))
+            .map(|result| result.map(|config| config_api::view(&config)))
+    })
+    .await;
+    match saved {
+        Ok(Some(Ok(view))) => Json(view).into_response(),
+        Ok(Some(Err(config_api::ChangeError::Invalid { message, fields }))) => {
+            (StatusCode::BAD_REQUEST, Json(json!({ "error": message, "fields": fields })))
+                .into_response()
+        }
+        Ok(Some(Err(config_api::ChangeError::File(message)))) => {
+            error(StatusCode::INTERNAL_SERVER_ERROR, &message)
+        }
+        Ok(None) => {
+            error(StatusCode::SERVICE_UNAVAILABLE, "이 실행 방식에서는 설정을 바꿀 수 없습니다.")
+        }
+        Err(_) => error(StatusCode::INTERNAL_SERVER_ERROR, "설정을 저장하지 못했습니다."),
     }
 }

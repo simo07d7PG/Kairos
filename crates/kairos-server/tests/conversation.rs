@@ -340,32 +340,94 @@ async fn a_queued_message_can_be_cancelled_until_it_is_delivered() {
 }
 
 #[tokio::test]
-async fn a_message_still_queued_when_the_task_is_stopped_becomes_a_follow_up_run() {
+async fn a_message_queued_when_the_user_stops_the_task_waits_for_the_next_run() {
     let server = MockServer::start(vec![ask_user_reply(), text_reply("Handled it.")]).await;
     let fixture = fixture(&server);
     let id = start_prompt(&fixture, "make a report").await;
     wait_for(&fixture.app, &id, status_is("waiting_answer")).await;
-    api(
-        &fixture.app,
-        "POST",
-        &format!("/api/tasks/{id}/messages"),
-        Some(json!({"text": "do this instead"})),
-    )
-    .await;
+    let path = format!("/api/tasks/{id}/messages");
+    api(&fixture.app, "POST", &path, Some(json!({"text": "do this instead"}))).await;
+    api(&fixture.app, "POST", &path, Some(json!({"text": "and this"}))).await;
     let (status, _) = api(&fixture.app, "POST", &format!("/api/tasks/{id}/stop"), None).await;
     assert_eq!(status, StatusCode::NO_CONTENT);
 
+    // Nothing starts by itself.
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    let (_, stopped) = api(&fixture.app, "GET", &format!("/api/tasks/{id}"), None).await;
+    assert_eq!(stopped["task"]["status"], "stopped");
+    assert_eq!(server.requests().len(), 1, "no new run was started");
+    assert!(events_of(&stopped, "user_message").is_empty());
+    let queued = stopped["queued"].as_array().expect("queue").clone();
+    assert_eq!(queued.len(), 2, "still pending");
+
+    // A pending message can still be cancelled.
+    let first = queued[0]["id"].as_u64().expect("id");
+    let (status, _) = api(&fixture.app, "DELETE", &format!("{path}/{first}"), None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+
+    // Resuming sends what is left.
+    let (status, _) = api(&fixture.app, "POST", &format!("/api/tasks/{id}/resume"), None).await;
+    assert_eq!(status, StatusCode::OK);
     let done = wait_for(&fixture.app, &id, |s| {
         status_is("completed")(s) && !events_of(s, "user_message").is_empty()
     })
     .await;
     assert_eq!(done["queued"], json!([]));
     let message = &events_of(&done, "user_message")[0];
-    assert_eq!(message["text"], "do this instead");
+    assert_eq!(message["text"], "and this");
     assert_eq!(message["steered"], false, "it started its own run");
     let messages = user_messages(&server, 1);
     let content = messages.last().expect("last")["content"].as_array().expect("content").clone();
-    assert_eq!(content.last().expect("text")["text"], "do this instead");
+    assert_eq!(content.last().expect("text")["text"], "and this");
+}
+
+#[tokio::test]
+async fn a_new_message_after_a_stop_is_sent_together_with_the_pending_ones() {
+    let server = MockServer::start(vec![ask_user_reply(), text_reply("Both.")]).await;
+    let fixture = fixture(&server);
+    let id = start_prompt(&fixture, "make a report").await;
+    wait_for(&fixture.app, &id, status_is("waiting_answer")).await;
+    let path = format!("/api/tasks/{id}/messages");
+    api(&fixture.app, "POST", &path, Some(json!({"text": "earlier thought"}))).await;
+    api(&fixture.app, "POST", &format!("/api/tasks/{id}/stop"), None).await;
+    wait_for(&fixture.app, &id, status_is("stopped")).await;
+
+    let (status, _) = api(&fixture.app, "POST", &path, Some(json!({"text": "now this"}))).await;
+    assert_eq!(status, StatusCode::OK);
+    let done = wait_for(&fixture.app, &id, status_is("completed")).await;
+    assert_eq!(done["queued"], json!([]));
+    let sent = &events_of(&done, "user_message")[0];
+    assert_eq!(sent["text"], "earlier thought\n\nnow this");
+    assert_eq!(server.requests().len(), 2);
+}
+
+#[tokio::test]
+async fn shutdown_keeps_queued_messages_queued() {
+    let server = MockServer::start(vec![ask_user_reply()]).await;
+    let temp = tempfile::tempdir().expect("temp dir");
+    let workdir = temp.path().join("work");
+    fs::create_dir_all(&workdir).expect("workdir");
+    let base_url = server.base_url.clone();
+    let factory: ClientFactory = Arc::new(move || client_for(&base_url));
+    let state = AppState::new(manager(temp.path(), factory, false), TOKEN.to_owned());
+    let app = router(state.clone());
+    let (_, created) = api(
+        &app,
+        "POST",
+        "/api/tasks",
+        Some(json!({"prompt": "make a report", "workdir": workdir.display().to_string()})),
+    )
+    .await;
+    let id = created["id"].as_str().expect("id").to_owned();
+    wait_for(&app, &id, status_is("waiting_answer")).await;
+    api(&app, "POST", &format!("/api/tasks/{id}/messages"), Some(json!({"text": "keep me"}))).await;
+
+    state.tasks().stop_all();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let (_, after) = api(&app, "GET", &format!("/api/tasks/{id}"), None).await;
+    assert_eq!(after["task"]["status"], "interrupted");
+    assert_eq!(after["queued"][0]["text"], "keep me", "still pending");
+    assert_eq!(server.requests().len(), 1, "no new run was started");
 }
 
 #[tokio::test]

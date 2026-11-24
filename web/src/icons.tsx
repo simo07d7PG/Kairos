@@ -101,6 +101,16 @@ const PATHS: Record<string, ReactNode> = {
   star: <path d="m12 3.5 2.6 5.4 5.9.8-4.3 4.1 1 5.9L12 16.9l-5.2 2.8 1-5.9-4.3-4.1 5.9-.8z" />,
   download: <path d="M12 4v11M7 11l5 5 5-5M5 20h14" />,
   sliders: <path d="M4 7h10M18 7h2M4 17h2M10 17h10M14 5v4M6 15v4" />,
+  shield: <path d="M12 3l7 3v5.5c0 4.5-3 7.700-7 9.500-4-1.800-7-5-7-9.500V6z" />,
+  chart: <path d="M5 20V11M12 20V4M19 20v-6" />,
+  bookmark: <path d="M7 3h10v18l-5-4-5 4z" />,
+  clock: (
+    <>
+      <circle cx="12" cy="12" r="9" />
+      <path d="M12 7v5l3 2" />
+    </>
+  ),
+  undo: <path d="M9 14 4 9l5-5M4 9h10a6 6 0 0 1 0 12h-3" />,
 };
 
 export type IconName = keyof typeof PATHS;

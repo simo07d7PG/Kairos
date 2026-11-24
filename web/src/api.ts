@@ -2,27 +2,49 @@
 // `kairos serve` prints in its link (`#token=...`).
 
 import type {
+  ConfigChanges,
+  ConfigView,
   CreateTaskBody,
+  DeletedSkills,
   EditBody,
+  FileText,
   FolderDialogResult,
+  HistoryItem,
   Info,
+  MemoryList,
   MessageBody,
   OpenBody,
   Project,
   ProjectBody,
+  Remember,
   SaveKeyBody,
   SearchHit,
   Skill,
+  SkillDetail,
+  StoredRule,
   TaskEvent,
+  TaskOptions,
   TaskPatch,
   TaskSnapshot,
   TaskSummary,
   Upload,
+  Usage,
+  VersionText,
 } from "./types";
 
 const TOKEN_KEY = "kairos.token";
 
 export class AuthError extends Error {}
+
+/** A refused request; `fields` names the settings the server found fault with. */
+export class ApiError extends Error {
+  readonly fields: Record<string, string>;
+
+  constructor(message: string, fields: Record<string, string> = {}) {
+    super(message);
+    this.fields = fields;
+  }
+}
 
 function readStorage(key: string): string | null {
   try {
@@ -72,13 +94,15 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
   if (response.status === 401) throw new AuthError("접근 토큰이 없거나 맞지 않습니다.");
   if (!response.ok) {
     let message = `요청이 실패했습니다 (${response.status}).`;
+    let fields: Record<string, string> = {};
     try {
-      const data = (await response.json()) as { error?: string };
+      const data = (await response.json()) as { error?: string; fields?: Record<string, string> };
       if (data.error) message = data.error;
+      if (data.fields) fields = data.fields;
     } catch {
       // Keep the generic message.
     }
-    throw new Error(message);
+    throw new ApiError(message, fields);
   }
   if (response.status === 204) return undefined as T;
   return (await response.json()) as T;
@@ -91,13 +115,21 @@ export const api = {
   skills: () => request<Skill[]>("GET", "/api/skills"),
   tasks: () => request<TaskSummary[]>("GET", "/api/tasks"),
   task: (id: string) => request<TaskSnapshot>("GET", `/api/tasks/${encodeURIComponent(id)}`),
-  start: (prompt: string, workdir: string, askEveryCommand: boolean, uploads: string[], projectId: string | null) =>
+  start: (
+    prompt: string,
+    workdir: string,
+    askEveryCommand: boolean,
+    uploads: string[],
+    projectId: string | null,
+    options: TaskOptions | null = null,
+  ) =>
     request<TaskSummary>("POST", "/api/tasks", {
       prompt,
       workdir: workdir.trim() || null,
       ask_every_command: askEveryCommand,
       uploads,
       project_id: projectId,
+      options,
     } satisfies CreateTaskBody),
   stop: (id: string) => request<void>("POST", `/api/tasks/${encodeURIComponent(id)}/stop`),
   remove: (id: string) => request<void>("DELETE", `/api/tasks/${encodeURIComponent(id)}`),
@@ -127,8 +159,45 @@ export const api = {
   /** Opens the native folder dialog on the PC that runs the server. `path` is null when cancelled. */
   pickFolder: (start: string | null) =>
     request<FolderDialogResult>("POST", "/api/dialogs/folder", { start }),
-  approve: (id: string, requestId: number, approved: boolean) =>
-    request<void>("POST", `/api/tasks/${encodeURIComponent(id)}/approvals/${requestId}`, { approved }),
+  approve: (id: string, requestId: number, approved: boolean, remember: Remember | null = null) =>
+    request<void>("POST", `/api/tasks/${encodeURIComponent(id)}/approvals/${requestId}`, { approved, remember }),
+  config: () => request<ConfigView>("GET", "/api/config"),
+  saveConfig: (values: ConfigChanges["values"]) =>
+    request<ConfigView>("PUT", "/api/config", { values } satisfies ConfigChanges),
+  memory: () => request<MemoryList>("GET", "/api/memory"),
+  memoryFile: (path: string) => request<FileText>("GET", `/api/memory/file?path=${encodeURIComponent(path)}`),
+  writeMemory: (path: string, text: string, create: boolean) =>
+    request<void>("PUT", "/api/memory/file", { path, text, create }),
+  deleteMemory: (path: string) => request<void>("DELETE", `/api/memory/file?path=${encodeURIComponent(path)}`),
+  renameMemory: (from: string, to: string) => request<void>("POST", "/api/memory/rename", { from, to }),
+  memoryHistory: (path: string) =>
+    request<HistoryItem[]>("GET", `/api/memory/history?path=${encodeURIComponent(path)}`),
+  memoryVersion: (path: string, version: string) =>
+    request<VersionText>(
+      "GET",
+      `/api/memory/version?path=${encodeURIComponent(path)}&version=${encodeURIComponent(version)}`,
+    ),
+  restoreMemory: (path: string, version: string) =>
+    request<void>("POST", "/api/memory/restore", { path, version }),
+  skill: (name: string) => request<SkillDetail>("GET", `/api/skills/${encodeURIComponent(name)}`),
+  writeSkill: (name: string, description: string, content: string, create: boolean) =>
+    request<void>("PUT", `/api/skills/${encodeURIComponent(name)}`, { description, content, create }),
+  deleteSkill: (name: string) => request<void>("DELETE", `/api/skills/${encodeURIComponent(name)}`),
+  renameSkill: (name: string, to: string) =>
+    request<void>("POST", `/api/skills/${encodeURIComponent(name)}/rename`, { to }),
+  skillHistory: (name: string) =>
+    request<HistoryItem[]>("GET", `/api/skills/${encodeURIComponent(name)}/history`),
+  skillVersion: (name: string, version: string) =>
+    request<VersionText>(
+      "GET",
+      `/api/skills/${encodeURIComponent(name)}/version?version=${encodeURIComponent(version)}`,
+    ),
+  restoreSkill: (name: string, version: string) =>
+    request<void>("POST", `/api/skills/${encodeURIComponent(name)}/restore`, { version }),
+  deletedSkills: () => request<DeletedSkills>("GET", "/api/deleted-skills"),
+  usage: (days: number) => request<Usage>("GET", `/api/usage?days=${days}`),
+  rules: () => request<StoredRule[]>("GET", "/api/rules"),
+  deleteRule: (id: string) => request<void>("DELETE", `/api/rules/${encodeURIComponent(id)}`),
   answer: (id: string, requestId: number, answer: string) =>
     request<void>("POST", `/api/tasks/${encodeURIComponent(id)}/answers/${requestId}`, { answer }),
 };

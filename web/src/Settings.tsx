@@ -1,22 +1,31 @@
 import { useEffect, useRef, useState } from "react";
-import { api } from "./api";
-import { formatTime } from "./format";
-import { Icon, type IconName } from "./icons";
 import { KeyForm } from "./KeyForm";
-import type { Info, Skill } from "./types";
+import { Icon, type IconName } from "./icons";
+import { SettingsGeneral } from "./SettingsGeneral";
+import { SettingsMemory } from "./SettingsMemory";
+import { SettingsRules } from "./SettingsRules";
+import { SettingsSkills } from "./SettingsSkills";
+import { SettingsUsage } from "./SettingsUsage";
+import type { Info } from "./types";
 
 interface Props {
   info: Info;
   onChanged: () => void;
   onClose: () => void;
+  onAuthError: () => void;
+  /** Opens a conversation (from the usage list) and closes the settings. */
+  onOpenTask: (id: string) => void;
 }
 
-type Section = "general" | "key" | "skills" | "about";
+type Section = "general" | "key" | "memory" | "skills" | "rules" | "usage" | "about";
 
 const SECTIONS: { id: Section; label: string; icon: IconName }[] = [
   { id: "general", label: "일반", icon: "sliders" },
   { id: "key", label: "API 키", icon: "key" },
+  { id: "memory", label: "기억", icon: "bookmark" },
   { id: "skills", label: "배운 절차", icon: "book" },
+  { id: "rules", label: "승인 규칙", icon: "shield" },
+  { id: "usage", label: "사용량", icon: "chart" },
   { id: "about", label: "정보", icon: "info" },
 ];
 
@@ -27,9 +36,7 @@ function keyStatus(info: Info): string {
   return "있음";
 }
 
-const onOff = (value: boolean) => (value ? "켜짐" : "꺼짐");
-
-export function Settings({ info, onChanged, onClose }: Props) {
+export function Settings({ info, onChanged, onClose, onAuthError, onOpenTask }: Props) {
   const [section, setSection] = useState<Section>("general");
   const dialog = useRef<HTMLDivElement>(null);
 
@@ -70,7 +77,7 @@ export function Settings({ info, onChanged, onClose }: Props) {
           <button type="button" className="icon-button panel-close" onClick={onClose} aria-label="닫기" title="닫기 (Esc)">
             <Icon name="x" />
           </button>
-          {section === "general" && <General info={info} />}
+          {section === "general" && <SettingsGeneral info={info} onChanged={onChanged} onAuthError={onAuthError} />}
           {section === "key" && (
             <section>
               <h3>Claude API 키</h3>
@@ -78,95 +85,14 @@ export function Settings({ info, onChanged, onClose }: Props) {
               <KeyForm info={info} onChanged={onChanged} compact />
             </section>
           )}
-          {section === "skills" && <Skills />}
+          {section === "memory" && <SettingsMemory info={info} onAuthError={onAuthError} />}
+          {section === "skills" && <SettingsSkills info={info} onAuthError={onAuthError} />}
+          {section === "rules" && <SettingsRules onAuthError={onAuthError} />}
+          {section === "usage" && <SettingsUsage onAuthError={onAuthError} onOpenTask={onOpenTask} />}
           {section === "about" && <About info={info} />}
         </div>
       </div>
     </div>
-  );
-}
-
-function General({ info }: { info: Info }) {
-  return (
-    <>
-      <section>
-        <h3>추론</h3>
-        <dl className="facts">
-          <dt>모델</dt>
-          <dd>{info.model}</dd>
-          <dt>추론 강도</dt>
-          <dd>{info.effort}</dd>
-        </dl>
-      </section>
-      <section>
-        <h3>한도</h3>
-        <dl className="facts">
-          <dt>업무당 한도</dt>
-          <dd>${info.per_task_usd.toFixed(2)}</dd>
-          <dt>하루 한도</dt>
-          <dd>${info.daily_usd.toFixed(2)}</dd>
-          <dt>동시 업무</dt>
-          <dd>최대 {info.max_running_tasks}개</dd>
-        </dl>
-      </section>
-      <section>
-        <h3>폴더</h3>
-        <dl className="facts">
-          <dt>작업 폴더</dt>
-          <dd>{info.default_workdir}</dd>
-        </dl>
-      </section>
-      <section>
-        <h3>도구</h3>
-        <dl className="facts">
-          <dt>화면 조작</dt>
-          <dd>{onOff(info.desktop)}</dd>
-          <dt>웹 검색</dt>
-          <dd>{onOff(info.web)}</dd>
-          {info.mcp.map((server) => (
-            <div className="fact-row" key={server.name}>
-              <dt>{server.name}</dt>
-              <dd>{server.error ? <span className="bad-text">{server.error}</span> : `연결됨 (도구 ${server.tools ?? 0}개)`}</dd>
-            </div>
-          ))}
-        </dl>
-        <p className="hint">이 값들은 설정 파일(<code>config.toml</code>)에서 바꿉니다.</p>
-      </section>
-    </>
-  );
-}
-
-function Skills() {
-  const [skills, setSkills] = useState<Skill[] | null>(null);
-  useEffect(() => {
-    let cancelled = false;
-    api
-      .skills()
-      .then((list) => !cancelled && setSkills(list))
-      .catch(() => !cancelled && setSkills([]));
-    return () => {
-      cancelled = true;
-    };
-  }, []);
-  return (
-    <section>
-      <h3>배운 절차 (스킬)</h3>
-      {skills === null ? null : skills.length === 0 ? (
-        <p className="hint">아직 배운 절차가 없습니다. 힘들게 해결한 업무는 비서가 절차로 저장해 다음에 다시 씁니다.</p>
-      ) : (
-        <ul className="skills">
-          {skills.map((skill) => (
-            <li key={skill.name}>
-              <div className="skill-head">
-                <span className="skill-name">{skill.name}</span>
-                <span className="skill-time">{formatTime(skill.updated)}</span>
-              </div>
-              {skill.description && <div className="skill-desc">{skill.description}</div>}
-            </li>
-          ))}
-        </ul>
-      )}
-    </section>
   );
 }
 
@@ -181,7 +107,7 @@ function About({ info }: { info: Info }) {
           <dt>데이터 폴더</dt>
           <dd>{info.data_dir}</dd>
         </dl>
-        <p className="hint">대화 기록, 배운 절차, 로그가 데이터 폴더에 저장됩니다.</p>
+        <p className="hint">대화 기록, 기억, 배운 절차, 로그가 데이터 폴더에 저장됩니다. 설정 화면에서 모두 볼 수 있어 폴더를 직접 열 일은 없습니다.</p>
       </section>
       <section>
         <h3>단축키</h3>

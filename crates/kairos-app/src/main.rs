@@ -40,6 +40,7 @@ fn main() {
 /// Everything the server needs, or a message for the error page.
 struct Boot {
     config: kairos_core::Config,
+    config_file: Option<std::path::PathBuf>,
     log: logging::LogGuard,
 }
 
@@ -55,14 +56,14 @@ fn boot() -> Result<Boot, String> {
     })
     .map_err(|error| format!("{error:#}"))?;
     tracing::info!(version = kairos_core::VERSION, "starting kairos app");
-    Ok(Boot { config: loaded.config, log })
+    Ok(Boot { config_file: loaded.file_path(), config: loaded.config, log })
 }
 
 fn run_app(runtime: Option<tokio::runtime::Runtime>, boot: Result<Boot, String>) {
     let server: SharedServer = Arc::default();
-    let (config, log, failure) = match boot {
-        Ok(Boot { config, log }) => (Some(config), Some(log), None),
-        Err(message) => (None, None, Some(message)),
+    let (config, config_file, log, failure) = match boot {
+        Ok(Boot { config, config_file, log }) => (Some(config), config_file, Some(log), None),
+        Err(message) => (None, None, None, Some(message)),
     };
 
     let setup_server = server.clone();
@@ -79,7 +80,8 @@ fn run_app(runtime: Option<tokio::runtime::Runtime>, boot: Result<Boot, String>)
             let window = open_window(app, failure.as_deref())?;
             if let (Some(config), Some(handle)) = (config, handle) {
                 handle.spawn(async move {
-                    match kairos_server::start(&config, Listen::PreferredLocalPort(APP_PORT)).await {
+                    let listen = Listen::PreferredLocalPort(APP_PORT);
+                    match kairos_server::start_with(&config, config_file, listen).await {
                         Ok(started) => {
                             let url = started.url().to_owned();
                             *setup_server.lock().unwrap_or_else(|e| e.into_inner()) = Some(started);
