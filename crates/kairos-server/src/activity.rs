@@ -150,11 +150,20 @@ impl Activity {
         let now = if active {
             self.screen_users.fetch_add(1, Ordering::AcqRel) + 1
         } else {
-            let before = self
-                .screen_users
-                .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| Some(n.saturating_sub(1)))
-                .unwrap_or_default();
-            before.saturating_sub(1)
+            // Saturating decrement as an explicit compare-exchange loop.
+            let mut current = self.screen_users.load(Ordering::Acquire);
+            loop {
+                let next = current.saturating_sub(1);
+                match self.screen_users.compare_exchange_weak(
+                    current,
+                    next,
+                    Ordering::AcqRel,
+                    Ordering::Acquire,
+                ) {
+                    Ok(_) => break next,
+                    Err(seen) => current = seen,
+                }
+            }
         };
         self.screen.send_if_modified(|current| {
             let changed = *current != (now > 0);
