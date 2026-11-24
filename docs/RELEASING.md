@@ -34,6 +34,9 @@ GitHub Actions의 `Windows app` 작업이 실행 결과(Artifacts)에 다음을 
 설치 파일은 Tauri CLI(`packaging/package.json`에 정확한 버전으로 고정, npm)로 만든다. 로컬에서는 만들지 않는다
 (NSIS와 Windows가 필요하다). 설정은 `crates/kairos-app/tauri.conf.json`, 설치 폴더와 제거 동작을 보완하는 훅은
 `crates/kairos-app/installer/hooks.nsh`, 설치 파일에 `kairos-cli.exe`를 넣는 설정은 `tauri.bundle.conf.json`이다.
+`kairos-cli.exe`는 `dist\kairos-cli.exe`(zip에 넣는 복사본)에서 가져온다. `target\release\kairos.exe`(CLI)와 Tauri가 만드는
+`target\release\Kairos.exe`(앱)는 Windows에서 대소문자만 다른 같은 경로라서, 앞의 것을 쓰면 CLI 자리에 앱이 들어간다.
+`check-bundle.ps1`과 실행 점검이 두 파일이 서로 다른 프로그램인지, `kairos-cli.exe --version`이 끝나는지 확인한다.
 Tauri CLI를 올릴 때는 `packaging/`에서 버전을 바꾸고 `npm install --package-lock-only`를 실행한다.
 
 ## 설치되는 것

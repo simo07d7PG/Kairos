@@ -9,6 +9,8 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
+# Invoke-Tool: every program that must run to completion gets a timeout and is killed on expiry.
+. (Join-Path $PSScriptRoot 'ci-common.ps1')
 
 $data = Join-Path $Work 'data'
 $logs = Join-Path $data 'logs'
@@ -52,11 +54,11 @@ function ShowLogs {
 }
 
 function ApiGet([string]$path) {
-    Invoke-RestMethod "http://127.0.0.1:$script:port$path" -Headers @{ Authorization = "Bearer $script:token" }
+    Invoke-RestMethod "http://127.0.0.1:$script:port$path" -TimeoutSec 30 -Headers @{ Authorization = "Bearer $script:token" }
 }
 
 function ApiSend([string]$method, [string]$path, $body = $null) {
-    $request = @{ Uri = "http://127.0.0.1:$script:port$path"; Method = $method; SkipHttpErrorCheck = $true
+    $request = @{ Uri = "http://127.0.0.1:$script:port$path"; Method = $method; SkipHttpErrorCheck = $true; TimeoutSec = 30
                Headers = @{ Authorization = "Bearer $script:token" } }
     if ($null -ne $body) { $request.Body = ($body | ConvertTo-Json -Compress); $request.ContentType = 'application/json' }
     Invoke-WebRequest @request
@@ -164,19 +166,39 @@ function DescribeWindows($process) {
 }
 
 $app = $null
+$script:started = @()
+
+# Starts a program that keeps running (the app, a second launch). Every one is remembered so that
+# Fail can end it. Programs that must finish go through Invoke-Tool instead.
+function StartApp([string]$path, [string[]]$arguments = @()) {
+    $start = @{ FilePath = $path; PassThru = $true }
+    if ($arguments.Count -gt 0) { $start.ArgumentList = $arguments }
+    $process = Start-Process @start
+    $null = $process.Handle
+    $script:started += $process
+    return $process
+}
+
 function Fail([string]$message) {
     Note "FAILED: $message"
     Write-Host "::error::Windows smoke check failed: $message"
     Capture 'failure'
-    if ($app -and -not $app.HasExited) { Stop-Process -Id $app.Id -Force -ErrorAction SilentlyContinue }
-    ShowLogs
-    Write-Host '--- Kairos processes ---'
+    Write-Host '--- Kairos processes at the time of the failure ---'
     Get-Process -Name 'Kairos*' -ErrorAction SilentlyContinue |
-        Format-Table Id, ProcessName, HasExited, MainWindowHandle, MainWindowTitle -AutoSize | Out-String | Write-Host
-    if ($app) {
+        Format-Table Id, ProcessName, Path, MainWindowHandle, MainWindowTitle -AutoSize | Out-String -Width 300 | Write-Host
+    if ($app -and -not $app.HasExited) {
         Write-Host "--- top-level windows of pid $($app.Id) ---"
         Write-Host (DescribeWindows $app)
     }
+    foreach ($p in $script:started) {
+        if (-not $p.HasExited) { Write-Host "killing pid $($p.Id)"; Stop-ProcessTree $p.Id }
+    }
+    # Anything else that is called Kairos (for instance a copy the installer launched) as well.
+    Get-Process -Name 'Kairos*' -ErrorAction SilentlyContinue | ForEach-Object {
+        Write-Host "killing leftover $($_.ProcessName) pid $($_.Id) ($($_.Path))"
+        Stop-ProcessTree $_.Id
+    }
+    ShowLogs
     Write-Host '--- autostart registry values ---'
     foreach ($key in 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run', 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Run') {
         Write-Host "$key : $((Get-ItemProperty $key -ErrorAction SilentlyContinue | Out-String).Trim())"
@@ -232,21 +254,26 @@ $extra
 
     # The command-line tool shipped next to the app reports the same version.
     $cliPath = Join-Path (Split-Path $exePath) 'kairos-cli.exe'
+    $zipCliHash = $null
     if (Test-Path $cliPath) {
-        $cliVersion = (& $cliPath --version | Out-String).Trim()
-        Note "kairos-cli --version: $cliVersion"
-        if ($cliVersion -notmatch "^kairos $([regex]::Escape($version)) \(") { Fail "kairos-cli --version is '$cliVersion', expected 'kairos $version (commit, date)'" }
+        Note "zip kairos-cli: $(Describe-File $cliPath)"
+        Note "zip app: $(Describe-File $exePath)"
+        $zipCliHash = Get-FileSha256 $cliPath
+        if ($zipCliHash -eq (Get-FileSha256 $exePath)) { Fail "$cliPath is byte-identical to $exePath (one program under two names)" }
+        $problem = Test-KairosCli $cliPath $version
+        if ($problem) { Fail $problem }
+        Note 'zip kairos-cli --version printed the CLI version line and exited'
     }
 
     # ---- (a) visible launch: the existing checks, ended through the quit endpoint ----
     UseFreshData 'data'
-    $app = Start-Process -FilePath $exePath -PassThru
+    $app = StartApp $exePath
     Note "started pid $($app.Id)"
     $health = WaitHealthy $app 60
     Note "healthz: $($health | ConvertTo-Json -Compress)"
 
     ReadToken
-    $denied = Invoke-WebRequest "http://127.0.0.1:$port/api/info" -SkipHttpErrorCheck
+    $denied = Invoke-WebRequest "http://127.0.0.1:$port/api/info" -SkipHttpErrorCheck -TimeoutSec 30
     if ($denied.StatusCode -ne 401) { Fail "/api/info without a token returned $($denied.StatusCode), expected 401" }
     $info = ApiGet '/api/info'
     Note "info: version=$($info.version) model=$($info.model) api_key=$($info.api_key) desktop=$($info.desktop)"
@@ -341,7 +368,7 @@ $extra
 
     # ---- (b) hidden launch: tray, second launch, close to tray, quit ----
     UseFreshData 'data-hidden'
-    $app = Start-Process -FilePath $exePath -ArgumentList '--hidden' -PassThru
+    $app = StartApp $exePath @('--hidden')
     Note "started hidden, pid $($app.Id)"
     $health = WaitHealthy $app 60
     ReadToken
@@ -354,7 +381,7 @@ $extra
     Capture 'hidden-start'
 
     # A second launch brings the existing window forward and exits itself.
-    $second = Start-Process -FilePath $exePath -PassThru
+    $second = StartApp $exePath
     if (-not $second.WaitForExit(30000)) {
         Stop-Process -Id $second.Id -Force -ErrorAction SilentlyContinue
         Fail 'the second launch did not exit within 30 s'
@@ -390,7 +417,7 @@ $extra
     # ---- (c) the screen-control banner must not appear in screenshots ----
     UseFreshData 'data-banner'
     $env:KAIROS_SELFTEST_INDICATOR = '1'
-    $app = Start-Process -FilePath $exePath -ArgumentList '--hidden' -PassThru
+    $app = StartApp $exePath @('--hidden')
     Remove-Item Env:KAIROS_SELFTEST_INDICATOR -ErrorAction SilentlyContinue
     $health = WaitHealthy $app 60
     ReadToken
@@ -445,10 +472,20 @@ $extra
         # A stale autostart entry, as left by the zip copy: the installed app must repoint it.
         Set-ItemProperty -Path $runKey -Name 'Kairos' -Value '"C:\old-zip-copy\Kairos.exe" --hidden'
 
-        $install = Start-Process -FilePath $setup -ArgumentList '/S' -Wait -PassThru
+        $install = Invoke-Tool $setup @('/S') 300
+        if ($install.TimedOut) { DescribeInstall; Fail 'the installer did not finish within 300 s (killed)' }
         Note "installer exit code: $($install.ExitCode)"
+        if ($install.Output -or $install.Error) { Note "installer output: $($install.Output) $($install.Error)" }
         DescribeInstall
         if ($install.ExitCode -ne 0) { Fail "the installer exited with code $($install.ExitCode)" }
+        # A silent install must not leave a running app behind: the launch below has to be the
+        # first instance, or it would hand over to that one and exit.
+        $running = @(Get-Process -Name 'Kairos*' -ErrorAction SilentlyContinue)
+        foreach ($p in $running) {
+            Note "the installer left a process running: $($p.ProcessName) pid $($p.Id) ($($p.Path)); ending it"
+            Stop-ProcessTree $p.Id
+        }
+        if ($running.Count -gt 0) { Start-Sleep -Seconds 2 }
 
         $entry = Get-ItemProperty $uninstallKey -ErrorAction SilentlyContinue
         if (-not $entry) { Fail "no uninstall entry at $uninstallKey (the app would not appear in Windows settings)" }
@@ -464,9 +501,18 @@ $extra
         if (Test-Path (Join-Path $defaultData 'Kairos.exe')) { Fail "the program was installed into the data folder $defaultData" }
         $installedCli = Join-Path $installDir 'kairos-cli.exe'
         if (-not (Test-Path $installedCli)) { Fail "the command-line tool was not installed: $installedCli" }
-        $cliVersion = (& $installedCli --version | Out-String).Trim()
-        Note "installed kairos-cli --version: $cliVersion"
-        if ($cliVersion -notmatch "^kairos $([regex]::Escape($version)) \(") { Fail "installed kairos-cli --version is '$cliVersion'" }
+        Note "installed app: $(Describe-File $installedExe)"
+        Note "installed kairos-cli: $(Describe-File $installedCli)"
+        $installedCliHash = Get-FileSha256 $installedCli
+        if ($installedCliHash -eq (Get-FileSha256 $installedExe)) {
+            Fail "the installed kairos-cli.exe is byte-identical to Kairos.exe (the bundle took the app for the CLI)"
+        }
+        if ($zipCliHash -and $installedCliHash -ne $zipCliHash) {
+            Fail "the installed kairos-cli.exe differs from the CLI in the zip build ($installedCliHash vs $zipCliHash)"
+        }
+        $problem = Test-KairosCli $installedCli $version
+        if ($problem) { Fail "installed: $problem" }
+        Note 'installed kairos-cli --version printed the CLI version line and exited'
         $lnk = Shortcuts | Select-Object -First 1
         if (-not $lnk) { Fail "no Start menu shortcut for Kairos under $startMenu" }
         if ((ShortcutTarget $lnk) -ne $installedExe) { Fail "the Start menu shortcut targets '$(ShortcutTarget $lnk)', expected '$installedExe'" }
@@ -479,7 +525,7 @@ $extra
         UseFreshData 'data-installed' "[app]`nautostart = true"
         $installedData = $script:data
         Set-Content -Path (Join-Path $installedData 'keep-me.txt') -Value 'user data'
-        $app = Start-Process -FilePath $installedExe -PassThru
+        $app = StartApp $installedExe
         Note "started the installed app, pid $($app.Id)"
         $health = WaitHealthy $app 60
         Note "installed healthz: $($health | ConvertTo-Json -Compress)"
@@ -514,7 +560,7 @@ $extra
         Capture 'installed-window'
 
         # The zip copy against the same data folder is a second instance: it must hand over and exit.
-        $second = Start-Process -FilePath $exePath -PassThru
+        $second = StartApp $exePath
         if (-not $second.WaitForExit(30000)) {
             Stop-Process -Id $second.Id -Force -ErrorAction SilentlyContinue
             Fail 'the zip copy did not exit within 30 s while the installed app was running (not single-instance across copies)'
@@ -533,8 +579,10 @@ $extra
         if ($uninstaller.StartsWith('"')) { $uninstaller = $uninstaller.Substring(1, $uninstaller.IndexOf('"', 1) - 1) }
         Note "uninstaller: $uninstaller"
         if (-not (Test-Path $uninstaller)) { Fail "the uninstaller is missing: $uninstaller" }
-        $un = Start-Process -FilePath $uninstaller -ArgumentList '/S' -Wait -PassThru
+        $un = Invoke-Tool $uninstaller @('/S') 180
+        if ($un.TimedOut) { DescribeInstall; Fail 'the uninstaller did not finish within 180 s (killed)' }
         Note "uninstaller exit code: $($un.ExitCode)"
+        if ($un.Output -or $un.Error) { Note "uninstaller output: $($un.Output) $($un.Error)" }
         $deadline = (Get-Date).AddSeconds(90)
         while ((Get-Date) -lt $deadline -and ((Test-Path $uninstallKey) -or (Test-Path $installedExe))) { Start-Sleep -Seconds 1 }
         DescribeInstall

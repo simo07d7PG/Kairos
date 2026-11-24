@@ -104,6 +104,7 @@ jobs:
   windows-app:
     name: Windows app
     runs-on: windows-latest
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -122,7 +123,10 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Build app and CLI
         run: cargo build --release --locked -p kairos-app -p kairos-cli
-      # Windows file names are case-insensitive, so the CLI cannot also be kairos.exe.
+      # Windows file names are case-insensitive, so the CLI cannot also be kairos.exe. `tauri build`
+      # below writes the app to target\release\Kairos.exe, which is the same path as the CLI's
+      # target\release\kairos.exe and overwrites it. Nothing after this step may read
+      # target\release\kairos.exe: the installer takes the CLI from dist\kairos-cli.exe.
       - name: Collect files
         shell: bash
         run: |
@@ -142,9 +146,10 @@ jobs:
         run: npm ci --no-audit --no-fund
       # NSIS installer for the current user. The web UI is already built above, and the build
       # script of kairos-app refuses to continue without it (KAIROS_REQUIRE_WEB_UI). The CLI
-      # built above is added to the installation by tauri.bundle.conf.json.
+      # copied to dist\kairos-cli.exe above is added to the installation by tauri.bundle.conf.json.
       - name: Build installer
         shell: pwsh
+        timeout-minutes: 20
         working-directory: crates/kairos-app
         env:
           KAIROS_REQUIRE_WEB_UI: "1"
@@ -158,6 +163,11 @@ jobs:
           if (-not $setup) { throw "no *-setup.exe under $bundle\nsis" }
           "KAIROS_SETUP=$($setup.FullName)" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
           "installer: $($setup.FullName) ($($setup.Length) bytes)" | Write-Host
+      # The collision above happened once: the installed kairos-cli.exe was a copy of the GUI app.
+      - name: Check bundled CLI
+        shell: pwsh
+        timeout-minutes: 3
+        run: .github/scripts/check-bundle.ps1
       - uses: actions/upload-artifact@v4
         with:
           name: kairos-setup
@@ -168,6 +178,7 @@ jobs:
       # same checks, and uninstalls it again.
       - name: Launch check
         shell: pwsh
+        timeout-minutes: 15
         run: .github/scripts/windows-smoke.ps1 -Installer $env:KAIROS_SETUP
       - uses: actions/upload-artifact@v4
         if: always()
