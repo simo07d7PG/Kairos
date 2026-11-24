@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { ApprovalCard, AutoApprovedLine, QuestionCard, ResultLine } from "./Cards";
+import { ApprovalCard, AutoApprovedLine, QuestionCard, ResultLine, TamperCard } from "./Cards";
 import { OptionsDialog, summarizeOptions } from "./ConversationOptions";
 import { CopyButton } from "./CodeBlock";
 import { copyText } from "./clipboard";
@@ -789,6 +789,8 @@ function BlockView({
       return <QuestionCard item={block} active={active} onAnswer={onAnswer} />;
     case "notice":
       return <p className="notice">{block.text}</p>;
+    case "tamper":
+      return <TamperCard item={block} active={active} />;
     case "note":
       return (
         <aside className="claude-note" aria-label="Claude의 알림">

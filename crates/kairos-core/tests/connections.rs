@@ -77,6 +77,7 @@ fn settings(model: &str) -> Settings {
         small_model: "claude-haiku-5-5".to_owned(),
         auto_title: false,
         agents: Default::default(),
+        security: Default::default(),
     }
 }
 

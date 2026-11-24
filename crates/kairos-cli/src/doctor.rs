@@ -2,12 +2,14 @@
 
 use std::{fmt, fs, path::Path};
 
+use kairos_core::config::{ClassifierMode, IsolationMode};
 use kairos_core::{
     DataDirs,
     config::{self, ConfigSource},
     secrets::{self, KeySource},
 };
 use kairos_desktop::{Desktop, Support};
+use kairos_tools::isolation::IsolationStatus;
 use kairos_tools::mcp::{ConnState, ServerSource, ServerStatus, TransportKind};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -64,6 +66,8 @@ pub struct Inputs<'a> {
     pub desktop: &'a dyn Desktop,
     /// Connection state of every connected service.
     pub mcp: &'a [ServerStatus],
+    /// What the startup probe found about process isolation.
+    pub isolation: &'a IsolationStatus,
 }
 
 pub fn run(inputs: &Inputs<'_>) -> Report {
@@ -139,7 +143,64 @@ pub fn run(inputs: &Inputs<'_>) -> Report {
         checks.push(connection_check(server));
     }
 
+    if let Some(loaded) = &loaded {
+        checks.extend(security_checks(&loaded.config, inputs.isolation));
+    }
+
     Report { checks }
+}
+
+/// What protects Kairos itself: isolation, command review, protected state, tamper checks.
+fn security_checks(config: &kairos_core::Config, isolation: &IsolationStatus) -> Vec<Check> {
+    let policy = &config.policy;
+    let mut checks = Vec::new();
+    checks.push(match (policy.isolation, isolation) {
+        (IsolationMode::Off, _) => check(
+            "isolation",
+            Status::Warn,
+            "turned off (policy.isolation = \"off\"); shell commands run without a sandbox"
+                .to_owned(),
+        ),
+        (IsolationMode::Auto, IsolationStatus::Available { detail }) => check(
+            "isolation",
+            Status::Pass,
+            format!("{detail}: shell commands can only write the working folder"),
+        ),
+        (IsolationMode::Auto, IsolationStatus::Unavailable { reason }) => check(
+            "isolation",
+            Status::Warn,
+            format!("not available here ({reason}); commands run without a sandbox, approval and change detection still apply"),
+        ),
+        (IsolationMode::Auto, IsolationStatus::TimedOut) => check(
+            "isolation",
+            Status::Warn,
+            "the startup probe did not answer in time; commands run without a sandbox".to_owned(),
+        ),
+    });
+    let reading = match policy.classifier {
+        ClassifierMode::Extended => {
+            "extended (inline code, encoded commands, scripts, obfuscation)"
+        }
+        ClassifierMode::Basic => "basic (known programs and phrases only)",
+    };
+    let all_on = policy.classifier == ClassifierMode::Extended
+        && policy.protect_state
+        && policy.tamper_check;
+    checks.push(check(
+        "command review",
+        if all_on { Status::Pass } else { Status::Warn },
+        format!(
+            "classifier {reading}; protected state {}; tamper check {}",
+            if policy.protect_state { "on" } else { "OFF" },
+            if policy.tamper_check { "on" } else { "OFF" },
+        ),
+    ));
+    checks.push(check(
+        "access token",
+        Status::Pass,
+        "the app keeps it in memory only; `kairos serve` keeps a file and adds a per-process guard secret to its link".to_owned(),
+    ));
+    checks
 }
 
 /// One line for a connected service: its state, as the connections screen shows it.
@@ -239,6 +300,7 @@ mod tests {
             api_key: Some(KeySource::Environment),
             desktop: &FakeDesktop(Support::Ready),
             mcp: &[],
+            isolation: &IsolationStatus::Available { detail: "process container".to_owned() },
         });
 
         assert!(!report.has_failures(), "{report}");
@@ -250,7 +312,61 @@ mod tests {
             .filter(|entry| entry.file_name().to_string_lossy().starts_with(".write-test"))
             .collect();
         assert!(leftovers.is_empty(), "probe file was left behind");
-        assert!(report.to_string().ends_with("4 passed, 0 warnings, 0 failed\n"), "{report}");
+        assert!(report.to_string().ends_with("7 passed, 0 warnings, 0 failed\n"), "{report}");
+    }
+
+    #[test]
+    fn isolation_and_review_settings_are_reported() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let config = write_config(dir.path(), "");
+        let find = |report: &Report, name: &str| {
+            report.checks.iter().find(|check| check.name == name).cloned().expect("check")
+        };
+        for (status, wanted, text) in [
+            (
+                IsolationStatus::Available { detail: "process container".into() },
+                Status::Pass,
+                "process container",
+            ),
+            (
+                IsolationStatus::Unavailable { reason: "no backend".into() },
+                Status::Warn,
+                "no backend",
+            ),
+            (IsolationStatus::TimedOut, Status::Warn, "did not answer"),
+        ] {
+            let report = run(&Inputs {
+                config_path: Some(&config),
+                api_key: Some(KeySource::Environment),
+                desktop: &FakeDesktop(Support::Ready),
+                mcp: &[],
+                isolation: &status,
+            });
+            let check = find(&report, "isolation");
+            assert_eq!(check.status, wanted, "{report}");
+            assert!(check.detail.contains(text), "{}", check.detail);
+            assert_eq!(find(&report, "command review").status, Status::Pass);
+        }
+        // Turned off, and the protections off: warnings that say so.
+        let off = write_config(
+            dir.path(),
+            "[policy]\nisolation = \"off\"\nclassifier = \"basic\"\nprotect_state = false\ntamper_check = false\n",
+        );
+        let report = run(&Inputs {
+            config_path: Some(&off),
+            api_key: Some(KeySource::Environment),
+            desktop: &FakeDesktop(Support::Ready),
+            mcp: &[],
+            isolation: &IsolationStatus::Available { detail: "process container".into() },
+        });
+        assert!(find(&report, "isolation").detail.contains("turned off"));
+        let review = find(&report, "command review");
+        assert_eq!(review.status, Status::Warn);
+        assert!(
+            review.detail.contains("basic") && review.detail.contains("OFF"),
+            "{}",
+            review.detail
+        );
     }
 
     #[test]
@@ -262,6 +378,7 @@ mod tests {
             api_key: None,
             desktop: &FakeDesktop(Support::Unsupported),
             mcp: &[],
+            isolation: &IsolationStatus::TimedOut,
         });
 
         assert!(!report.has_failures(), "{report}");
@@ -278,6 +395,7 @@ mod tests {
             api_key: Some(KeySource::Environment),
             desktop: &FakeDesktop(Support::Ready),
             mcp: &[],
+            isolation: &IsolationStatus::TimedOut,
         });
 
         assert!(report.has_failures());
@@ -298,6 +416,7 @@ mod tests {
             api_key: Some(KeySource::Environment),
             desktop: &FakeDesktop(Support::Ready),
             mcp: &[],
+            isolation: &IsolationStatus::TimedOut,
         });
 
         assert_eq!(status_of(&report, "config"), Some(Status::Pass));
@@ -351,6 +470,7 @@ mod tests {
             api_key: Some(KeySource::Environment),
             desktop: &FakeDesktop(Support::Ready),
             mcp: &mcp,
+            isolation: &IsolationStatus::TimedOut,
         });
         let text = report.to_string();
         assert!(

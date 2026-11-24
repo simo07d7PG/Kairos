@@ -1,12 +1,19 @@
 //! HTTP API server and web UI.
 //!
-//! Everything under `/api` requires the access token printed by
-//! `kairos serve`, because the server can run commands on this computer:
-//! without the token, any web page open in the browser could send it
-//! requests. Request bodies must be JSON, which browsers will not send
-//! cross-site without permission. Uploads are the exception: they are raw
-//! bytes, but still need the token header, which browsers also refuse to send
-//! cross-site without a permission check.
+//! Everything under `/api` requires the access token, because the server can
+//! run commands on this computer: without the token, any web page open in the
+//! browser could send it requests. Request bodies must be JSON, which browsers
+//! will not send cross-site without permission. Uploads are the exception:
+//! they are raw bytes, but still need the token header, which browsers also
+//! refuse to send cross-site without a permission check.
+//!
+//! In the desktop app the token is made at launch and lives only in memory
+//! and in the window's address. `kairos serve` keeps a token file for the
+//! link it prints, so a command run on this computer can read the token; for
+//! that case every request that changes something (approvals above all)
+//! also needs a second secret, made per process, handed to the page in the
+//! printed link and never written down. That raises the bar for a command
+//! that tries to approve its own requests; it is not isolation.
 
 mod activity;
 mod app;
@@ -23,6 +30,7 @@ mod proactive_api;
 mod projects;
 mod rules_api;
 mod search;
+mod security_api;
 mod skill_exchange;
 mod start;
 mod tasks;
@@ -69,7 +77,7 @@ pub use rules_api::Remember;
 pub use search::{Field as SearchField, Hit as SearchHit};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-pub use start::{Listen, Server, start, start_with};
+pub use start::{APP_TOKEN_ENV, Access, Listen, Server, start, start_with};
 pub use tasks::{
     ClientFactory, ConfigState, NewTask, QueuedMessage, Status, TaskError, TaskEvent, TaskManager,
     TaskOptions, TaskOrigin, TaskPatch, TaskSnapshot, TaskSummary,
@@ -77,11 +85,38 @@ pub use tasks::{
 use tokio::net::TcpListener;
 use tokio_stream::wrappers::BroadcastStream;
 
+/// How the access token is kept.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TokenMode {
+    /// Made at launch, never written to disk. `env_override`: it came from `KAIROS_APP_TOKEN`.
+    Memory { env_override: bool },
+    /// Kept in a file in the data folder, for the link `kairos serve` prints.
+    File,
+}
+
+impl TokenMode {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Memory { .. } => "memory",
+            Self::File => "file",
+        }
+    }
+
+    pub(crate) fn env_override(self) -> bool {
+        matches!(self, Self::Memory { env_override: true })
+    }
+}
+
 /// Shared state for request handlers.
 #[derive(Clone)]
 pub struct AppState {
     tasks: Arc<TaskManager>,
     token: Arc<str>,
+    token_mode: TokenMode,
+    /// A second secret that requests which change something must carry, when set.
+    guard: Option<Arc<str>>,
+    /// The address the server listens on, once it does.
+    listen: Arc<std::sync::OnceLock<SocketAddr>>,
     keys: Arc<dyn KeyStore>,
     picker: Arc<dyn FolderPicker>,
     opener: Arc<dyn Opener>,
@@ -104,6 +139,9 @@ impl AppState {
         Self {
             tasks,
             token: token.into(),
+            token_mode: TokenMode::Memory { env_override: false },
+            guard: None,
+            listen: Arc::default(),
             keys: Arc::new(SystemKeyStore),
             picker: Arc::new(SystemFolderPicker),
             opener: Arc::new(SystemOpener),
@@ -113,6 +151,24 @@ impl AppState {
             app: None,
             imports: Arc::default(),
         }
+    }
+
+    /// Requires `secret` (header `X-Kairos-Guard`) on every request that changes something.
+    #[must_use]
+    pub fn with_guard(mut self, secret: String) -> Self {
+        self.guard = Some(secret.into());
+        self
+    }
+
+    /// Says how the token is kept, for the settings screen.
+    #[must_use]
+    pub fn with_token_mode(mut self, mode: TokenMode) -> Self {
+        self.token_mode = mode;
+        self
+    }
+
+    pub(crate) fn listen_addr(&self) -> Option<SocketAddr> {
+        self.listen.get().copied()
     }
 
     pub(crate) fn imports(&self) -> Arc<skill_exchange::ImportStaging> {
@@ -194,6 +250,9 @@ async fn healthz() -> Json<Health> {
 pub fn router(state: AppState) -> Router {
     let api = Router::new()
         .route("/info", get(info))
+        .route("/security", get(security_api::view))
+        .route("/security/changes/{id}", get(security_api::change_diff))
+        .route("/security/changes/{id}/resolve", post(security_api::resolve))
         .route("/skills", get(list_skills))
         .route(
             "/skills/{name}",
@@ -292,6 +351,7 @@ pub fn router(state: AppState) -> Router {
         .route("/dialogs/folder", post(pick_folder))
         .route("/tasks/{id}/approvals/{request}", post(approve))
         .route("/tasks/{id}/answers/{request}", post(answer))
+        .route_layer(middleware::from_fn_with_state(state.clone(), require_guard))
         .route_layer(middleware::from_fn_with_state(state.clone(), require_token))
         .with_state(state);
 
@@ -315,6 +375,8 @@ pub(crate) async fn serve_listener(
     shutdown: impl Future<Output = ()> + Send + 'static,
 ) -> io::Result<()> {
     let addr = listener.local_addr()?;
+    let _ = state.listen.set(addr);
+    kairos_core::policy::register_listen_addr(addr);
     if !addr.ip().is_loopback() {
         tracing::warn!(%addr, "listening on a non-loopback address; protect the access token");
     }
@@ -333,9 +395,7 @@ pub fn load_or_create_token(path: &Path) -> io::Result<String> {
             return Ok(token.to_owned());
         }
     }
-    let mut bytes = [0u8; 24];
-    getrandom::fill(&mut bytes).map_err(|error| io::Error::other(error.to_string()))?;
-    let token: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
+    let token = start::random_hex()?;
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
@@ -360,6 +420,47 @@ async fn require_token(State(state): State<AppState>, request: Request, next: Ne
         error(
             StatusCode::UNAUTHORIZED,
             "접근 토큰이 없거나 맞지 않습니다. `kairos serve`가 출력한 링크로 여세요.",
+        )
+    }
+}
+
+/// Requests that change nothing that matters, or only what the page must be able to do
+/// without the second secret.
+fn needs_guard(method: &axum::http::Method, path: &str) -> bool {
+    use axum::http::Method;
+    if matches!(*method, Method::GET | Method::HEAD | Method::OPTIONS) {
+        return false;
+    }
+    let path = path.strip_prefix("/api").unwrap_or(path);
+    let harmless_exact = [
+        "/presence",
+        "/uploads",
+        "/dialogs/folder",
+        "/app/quick/close",
+        "/app/quick/hold",
+        "/app/test-notification",
+    ];
+    if harmless_exact.contains(&path) {
+        return false;
+    }
+    // Stopping a task and opening its folder grant nothing.
+    let tail = path.strip_prefix("/tasks/").and_then(|rest| rest.split_once('/'));
+    !matches!(tail, Some((_, "stop" | "open")))
+}
+
+async fn require_guard(State(state): State<AppState>, request: Request, next: Next) -> Response {
+    let Some(secret) = state.guard.clone() else { return next.run(request).await };
+    if !needs_guard(request.method(), request.uri().path()) {
+        return next.run(request).await;
+    }
+    let supplied =
+        request.headers().get("x-kairos-guard").and_then(|value| value.to_str().ok()).unwrap_or("");
+    if constant_time_eq(supplied.as_bytes(), secret.as_bytes()) {
+        next.run(request).await
+    } else {
+        error(
+            StatusCode::FORBIDDEN,
+            "이 요청은 `kairos serve`가 출력한 링크로 연 화면에서만 보낼 수 있습니다. 터미널에 나온 링크(주소 끝의 guard 포함)로 다시 여세요.",
         )
     }
 }
@@ -421,6 +522,8 @@ struct Info {
     /// `off`, `suggest` or `act`.
     #[cfg_attr(test, ts(type = "\"off\" | \"suggest\" | \"act\""))]
     proactive_mode: &'static str,
+    /// What protects Kairos itself: isolation, token handling, command review, tamper checks.
+    security: security_api::SecurityInfo,
 }
 
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -485,6 +588,7 @@ async fn info(State(state): State<AppState>) -> Json<Info> {
         app: state.app.as_ref().map_or_else(AppInfo::browser, |app| app.info()),
         backlog_suggested: tasks.backlog().suggested_count(),
         proactive_mode: tasks.proactive_config().mode.as_str(),
+        security: security_api::info(&state),
     })
 }
 

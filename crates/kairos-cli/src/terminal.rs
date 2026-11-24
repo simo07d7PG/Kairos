@@ -148,6 +148,18 @@ impl Host for TerminalHost {
                     print!("  {DIM}{}{DIM:#}\n", first_line(body, 200));
                 }
             }
+            AgentEvent::Tamper { kind, files, can_restore, .. } => {
+                self.switch_to(Last::Tool);
+                let what = if files.is_empty() {
+                    String::new()
+                } else {
+                    format!(" ({})", files.join(", "))
+                };
+                print!(
+                    "{WARN}! a command changed Kairos's own {kind} files{what}; they are not trusted until you decide{}{WARN:#}\n",
+                    if can_restore { " (the earlier copy is kept)" } else { "" }
+                );
+            }
             AgentEvent::BacklogAdded { title, .. } => {
                 self.switch_to(Last::Tool);
                 print!("  {DIM}added to the backlog: {}{DIM:#}\n", first_line(title, 120));

@@ -8,7 +8,61 @@ use kairos_core::{Config, agent::Settings, secrets, toolbox::Toolbox};
 use kairos_llm::{Client, ClientOptions};
 use tokio::{net::TcpListener, sync::oneshot, task::JoinHandle};
 
-use crate::{AppBridge, AppState, TaskManager, load_or_create_token, serve_listener};
+use crate::{AppBridge, AppState, TaskManager, TokenMode, load_or_create_token, serve_listener};
+
+/// Environment variable that sets the app's access token. Only for tests and CI,
+/// which need to know the token of an app they start; a normal launch makes its own.
+pub const APP_TOKEN_ENV: &str = "KAIROS_APP_TOKEN";
+
+/// How the access token is kept.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Access {
+    /// The desktop app: a token made at launch that never touches the disk.
+    InMemory,
+    /// `kairos serve`: a token file for the printed link, plus a per-process
+    /// guard secret that requests which change something must also carry.
+    Persistent,
+}
+
+/// 48 random hex characters.
+pub(crate) fn random_hex() -> io::Result<String> {
+    let mut bytes = [0u8; 24];
+    getrandom::fill(&mut bytes).map_err(|error| io::Error::other(error.to_string()))?;
+    Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
+}
+
+/// A token from the environment, when it is long enough and hexadecimal (the page reads it from the link).
+fn token_override(value: Option<&str>) -> Option<String> {
+    let value = value?.trim().to_ascii_lowercase();
+    (value.len() >= 32 && value.bytes().all(|b| b.is_ascii_hexdigit())).then_some(value)
+}
+
+/// The access token, how it is kept, and the guard secret (for `kairos serve`).
+/// `from_env` is the value of [`APP_TOKEN_ENV`], which only the app honors.
+fn resolve_access(
+    access: Access,
+    from_env: Option<&str>,
+    root: &std::path::Path,
+) -> anyhow::Result<(String, TokenMode, Option<String>)> {
+    Ok(match access {
+        Access::InMemory => {
+            let overridden = token_override(from_env);
+            let token = match &overridden {
+                Some(token) => token.clone(),
+                None => random_hex().context("cannot create the access token")?,
+            };
+            // An older version kept the token in a file; it is not used any more.
+            let _ = std::fs::remove_file(root.join("server-token"));
+            (token, TokenMode::Memory { env_override: overridden.is_some() }, None)
+        }
+        Access::Persistent => {
+            let token = load_or_create_token(&root.join("server-token"))
+                .context("cannot create the server access token")?;
+            let guard = random_hex().context("cannot create the guard secret")?;
+            (token, TokenMode::File, Some(guard))
+        }
+    })
+}
 
 /// A running server. Dropping it without calling [`Server::shutdown`] leaves
 /// tasks running until the runtime ends.
@@ -61,23 +115,24 @@ impl Listen {
 pub async fn start(config: &Config, listen: Listen) -> anyhow::Result<Server> {
     let file =
         kairos_core::config::path_from_env().or_else(kairos_core::config::default_config_path);
-    start_with(config, file, listen, None).await
+    start_with(config, file, listen, Access::Persistent, None).await
 }
 
 /// Binds the address, builds the toolbox and task manager, and starts serving.
 /// `config_file` is where the settings screen saves changes (it is created
 /// on the first save); without it settings cannot be edited. `app` is the
 /// desktop app around the server, if any: it is told when settings change,
-/// and the page may ask it to quit.
+/// and the page may ask it to quit. `access` says how the access token is kept.
 pub async fn start_with(
     config: &Config,
     config_file: Option<std::path::PathBuf>,
     listen: Listen,
+    access: Access,
     app: Option<Arc<dyn AppBridge>>,
 ) -> anyhow::Result<Server> {
     let dirs = config.data_dirs();
-    let token = load_or_create_token(&dirs.root.join("server-token"))
-        .context("cannot create the server access token")?;
+    let (token, token_mode, guard) =
+        resolve_access(access, std::env::var(APP_TOKEN_ENV).ok().as_deref(), &dirs.root)?;
 
     // Read the key for every task, so a key saved later works without a restart.
     let base_url = config.llm.base_url.clone();
@@ -118,11 +173,17 @@ pub async fn start_with(
         tasks = tasks.with_config(config.clone(), file);
     }
     tasks.activity().set_settings(config.notifications.clone());
-    let mut state = AppState::new(tasks, token.clone());
+    let mut state = AppState::new(tasks, token.clone()).with_token_mode(token_mode);
+    if let Some(guard) = &guard {
+        state = state.with_guard(guard.clone());
+    }
     if let Some(app) = app {
         state = state.with_app(app);
     }
-    let url = format!("http://{}/#token={token}", display_host(addr));
+    let url = match &guard {
+        Some(guard) => format!("http://{}/#token={token}&guard={guard}", display_host(addr)),
+        None => format!("http://{}/#token={token}", display_host(addr)),
+    };
 
     let (stop, stopped) = oneshot::channel();
     let done = tokio::spawn(serve_listener(listener, state.clone(), async move {
@@ -147,7 +208,7 @@ impl Server {
         self.addr
     }
 
-    /// The link to open, including the access token.
+    /// The link to open, including the access token (and the guard secret for `kairos serve`).
     pub fn url(&self) -> &str {
         &self.url
     }
@@ -186,5 +247,77 @@ impl Server {
                 result.context("server task panicked")?.with_context(|| format!("server failed on {addr}"))
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const LONG: &str = "0123456789abcdef0123456789abcdef";
+
+    #[test]
+    fn the_app_token_is_made_in_memory_and_never_written() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let (token, mode, guard) =
+            resolve_access(Access::InMemory, None, dir.path()).expect("access");
+        assert_eq!(token.len(), 48);
+        assert!(token.bytes().all(|b| b.is_ascii_hexdigit()));
+        assert_eq!(mode, TokenMode::Memory { env_override: false });
+        assert_eq!(guard, None);
+        assert_eq!(std::fs::read_dir(dir.path()).expect("dir").count(), 0, "nothing was written");
+        // A new launch gets a new token.
+        let (again, _, _) = resolve_access(Access::InMemory, None, dir.path()).expect("access");
+        assert_ne!(token, again);
+    }
+
+    #[test]
+    fn the_app_removes_a_token_file_an_older_version_left() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        std::fs::write(dir.path().join("server-token"), LONG).expect("old file");
+        resolve_access(Access::InMemory, None, dir.path()).expect("access");
+        assert!(!dir.path().join("server-token").exists());
+    }
+
+    #[test]
+    fn an_environment_token_is_honored_when_it_is_long_hexadecimal_text() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let (token, mode, _) =
+            resolve_access(Access::InMemory, Some(LONG), dir.path()).expect("access");
+        assert_eq!(token, LONG);
+        assert_eq!(mode, TokenMode::Memory { env_override: true });
+        assert_eq!(std::fs::read_dir(dir.path()).expect("dir").count(), 0);
+        for bad in ["short", "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz", ""] {
+            let (token, mode, _) =
+                resolve_access(Access::InMemory, Some(bad), dir.path()).expect("access");
+            assert_ne!(token, bad);
+            assert_eq!(mode, TokenMode::Memory { env_override: false });
+        }
+        // `kairos serve` ignores it: its token lives in the file.
+        let (token, mode, _) =
+            resolve_access(Access::Persistent, Some(LONG), dir.path()).expect("access");
+        assert_ne!(token, LONG);
+        assert_eq!(mode, TokenMode::File);
+    }
+
+    #[test]
+    fn serve_keeps_a_token_file_and_makes_a_separate_guard_secret() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let (token, mode, guard) =
+            resolve_access(Access::Persistent, None, dir.path()).expect("access");
+        assert_eq!(mode, TokenMode::File);
+        let guard = guard.expect("a guard secret");
+        assert_ne!(token, guard);
+        assert_eq!(std::fs::read_to_string(dir.path().join("server-token")).expect("file"), token);
+        assert!(
+            !std::fs::read_to_string(dir.path().join("server-token"))
+                .expect("file")
+                .contains(&guard)
+        );
+        // The token is kept between launches, the guard is not.
+        let (again, _, other_guard) =
+            resolve_access(Access::Persistent, None, dir.path()).expect("access");
+        assert_eq!(again, token);
+        assert_ne!(other_guard.expect("guard"), guard);
     }
 }

@@ -28,6 +28,10 @@ use crate::{
     projects::{Project, ProjectBody},
     rules_api::{Remember, RuleItem, RuleOfferView, RuleScopeView, RuleView},
     search::{Field, Hit},
+    security_api::{
+        IsolationInfo, Location, OpenChange, ResolveBody, SecurityEvent, SecurityInfo,
+        SecurityView, TokenInfo,
+    },
     skill_exchange::{
         ImportBody, ImportDecision, ImportFile, ImportOutcome, ImportPreview, ImportResult,
         ImportSkill, Skipped,
@@ -133,6 +137,14 @@ fn render() -> String {
         ImportBody::decl(&cfg),
         ImportOutcome::decl(&cfg),
         ImportResult::decl(&cfg),
+        IsolationInfo::decl(&cfg),
+        TokenInfo::decl(&cfg),
+        SecurityInfo::decl(&cfg),
+        Location::decl(&cfg),
+        SecurityEvent::decl(&cfg),
+        OpenChange::decl(&cfg),
+        SecurityView::decl(&cfg),
+        ResolveBody::decl(&cfg),
     ];
     let mut out = String::from(HEADER);
     for decl in decls {

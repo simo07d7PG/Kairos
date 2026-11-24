@@ -66,6 +66,16 @@ export type Item =
   | { kind: "auto"; action: string; rule: RuleSpec; scope: RuleScopeView }
   | { kind: "question"; id: number; question: string; answered: boolean; answer: string | null }
   | { kind: "notice"; text: string }
+  | {
+      kind: "tamper";
+      id: number;
+      /** `rules`, `schedules`, `watchers`, `config`, `skills` or `memory`. */
+      fileKind: string;
+      files: string[];
+      canRestore: boolean;
+      /** What the user decided, once they have. */
+      outcome: "kept" | "restored" | null;
+    }
   | { kind: "note"; title: string; body: string }
   | { kind: "files"; files: ChangedFile[] }
   | { kind: "server"; name: string }
@@ -248,6 +258,25 @@ export function apply(timeline: Timeline, event: TaskEvent): Timeline {
     case "notice":
       items.push({ kind: "note", title: event.title, body: event.body });
       break;
+    case "tamper":
+      items.push({
+        kind: "tamper",
+        id: event.id,
+        fileKind: event.kind,
+        files: event.files,
+        canRestore: event.can_restore,
+        outcome: null,
+      });
+      break;
+    case "tamper_resolved":
+      for (let i = items.length - 1; i >= 0; i--) {
+        const item = items[i];
+        if (item?.kind === "tamper" && item.id === event.id) {
+          items[i] = { ...item, outcome: event.outcome === "restored" ? "restored" : "kept" };
+          break;
+        }
+      }
+      break;
     case "backlog_added":
       items.push({ kind: "notice", text: `할 일에 제안을 추가했습니다: ${event.title}` });
       break;
@@ -290,7 +319,7 @@ export type Block =
   | { kind: "steps"; steps: Step[]; running: boolean }
   /** A `delegate` call with its helpers. */
   | { kind: "delegate"; call: Extract<Item, { kind: "tool" }> }
-  | Extract<Item, { kind: "approval" | "auto" | "question" | "notice" | "note" | "files" | "plan" | "result" }>;
+  | Extract<Item, { kind: "approval" | "auto" | "question" | "notice" | "tamper" | "note" | "files" | "plan" | "result" }>;
 
 /** Tools that already have their own card, so they are not shown as steps. */
 const CARD_TOOLS: ReadonlySet<string> = new Set(["ask_user", "update_plan"]);

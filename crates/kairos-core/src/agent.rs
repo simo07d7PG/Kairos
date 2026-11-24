@@ -37,8 +37,8 @@ use serde_json::{Value, json};
 
 use crate::{
     config::{
-        ApprovalCategory, Config, DataDirs, DesktopApproval, Effort, McpApproval, MemoryApproval,
-        ShellApproval,
+        ApprovalCategory, ClassifierMode, Config, DataDirs, DesktopApproval, Effort, IsolationMode,
+        IsolationNetwork, McpApproval, MemoryApproval, ShellApproval,
     },
     prompt::{self, Environment},
     rules::{RuleOffer, RuleSpec},
@@ -114,6 +114,39 @@ pub struct Settings {
     /// Whether new conversations get a generated title.
     pub auto_title: bool,
     pub agents: AgentSettings,
+    /// How shell commands are reviewed, protected and contained.
+    pub security: SecuritySettings,
+}
+
+/// The safety settings a run starts with.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SecuritySettings {
+    pub classifier: ClassifierMode,
+    pub protect_state: bool,
+    pub tamper_check: bool,
+    pub isolation: IsolationMode,
+    pub isolation_network: IsolationNetwork,
+    pub isolation_hosts: Vec<String>,
+}
+
+impl SecuritySettings {
+    pub fn from_config(config: &Config) -> Self {
+        let policy = &config.policy;
+        Self {
+            classifier: policy.classifier,
+            protect_state: policy.protect_state,
+            tamper_check: policy.tamper_check,
+            isolation: policy.isolation,
+            isolation_network: policy.isolation_network,
+            isolation_hosts: policy.isolation_hosts.clone(),
+        }
+    }
+}
+
+impl Default for SecuritySettings {
+    fn default() -> Self {
+        Self::from_config(&Config::default())
+    }
 }
 
 /// Limits and choices for helper agents (`delegate`).
@@ -167,6 +200,7 @@ impl Settings {
                 model: Some(config.agents.model.trim().to_owned()).filter(|m| !m.is_empty()),
                 effort: config.agents.effort_override(),
             },
+            security: SecuritySettings::from_config(config),
         }
     }
 }
@@ -266,6 +300,18 @@ pub enum AgentEvent<'a> {
     BacklogAdded {
         id: &'a str,
         title: &'a str,
+    },
+    /// A file that grants power (rules, schedules, watchers, config, skills,
+    /// memory) changed during the run without Kairos or the user having written
+    /// it. Kairos stops trusting it until the user decides.
+    Tamper {
+        id: u64,
+        /// `rules`, `schedules`, `watchers`, `config`, `skills` or `memory`.
+        kind: &'a str,
+        /// The files that differ, relative to the folder (empty for a single file).
+        files: &'a [String],
+        /// The earlier copy is kept, so the change can be undone.
+        can_restore: bool,
     },
     /// Progress of a helper started with `delegate`. `id` counts from 1 within one call.
     Helper {
@@ -720,11 +766,15 @@ pub async fn run<H: Host>(
     };
     // Read when the prompt is built, so it stays the same for the whole task.
     let base_prompt = |desktop: bool, delegate: bool| {
-        let saved_skills = toolbox
-            .skills
-            .as_ref()
-            .filter(|_| offered.skills)
-            .map(|root| Skills::new(root.clone()).list());
+        // A skill that changed without Kairos or the user writing it is left out until confirmed.
+        let saved_skills = toolbox.skills.as_ref().filter(|_| offered.skills).map(|root| {
+            let changed = kairos_tools::trust::changed_files(root);
+            let mut skills = Skills::new(root.clone()).list();
+            skills.retain(|skill| {
+                !changed.iter().any(|file| file.split('/').next() == Some(skill.name.as_str()))
+            });
+            skills
+        });
         prompt::system_prompt(&Environment {
             os: os_name(),
             shell: shell::shell_name(),
@@ -761,6 +811,22 @@ pub async fn run<H: Host>(
     {
         protected.push(config_dir);
     }
+    // Protecting Kairos's own state: what is watched, and what commands must not reach.
+    let config_file = crate::security::config_file();
+    let watched = crate::security::register(dirs, config_file.as_deref());
+    // With nothing else running, a change since the last run is the user's own edit.
+    let (_task_guard, adopted) = kairos_tools::trust::task_started_adopting(&watched);
+    for change in adopted {
+        crate::security::record(
+            &dirs.root,
+            &crate::security::LogEntry::new("edited", change.kind, &change.files, None, None),
+        );
+    }
+    let safety = tools::Safety {
+        guard: crate::policy::Protected::new(&dirs.root, config_file.as_deref()),
+        run_start: std::time::SystemTime::now(),
+        watched,
+    };
     let editor = editor::Editor::new(task.workdir.to_path_buf(), Some(task_dir.join("backups")));
     // Declared before the task state, so the stop is reported after the screen lock is released.
     let screen_in_use = AtomicBool::new(false);
@@ -781,6 +847,7 @@ pub async fn run<H: Host>(
         mode: task.mode,
         data_root: dirs.root.clone(),
         is_helper: false,
+        safety,
     };
     let mut state =
         tools::TaskState::new(screens::next_number(&ctx.screens_dir), host.task_rules());

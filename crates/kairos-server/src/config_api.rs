@@ -51,6 +51,9 @@ const MEMORY: &[&str] = &["guarded", "ask", "auto"];
 const MCP: &[&str] = &["read_only", "ask", "auto"];
 const WSL: &[&str] = &["auto", "off"];
 const PROACTIVE: &[&str] = &["off", "suggest", "act"];
+const CLASSIFIER: &[&str] = &["extended", "basic"];
+const ISOLATION: &[&str] = &["auto", "off"];
+const ISOLATION_NETWORK: &[&str] = &["allow", "listed", "deny"];
 const CATEGORIES: &[&str] = &["delete", "send", "payment", "publish", "system_settings"];
 
 const fn field(key: &'static str, group: &'static str, kind: Kind, restart: bool) -> Field {
@@ -88,6 +91,12 @@ const FIELDS: &[Field] = &[
     field("policy.desktop", "policy", Kind::Choice(DESKTOP), false),
     field("policy.memory", "policy", Kind::Choice(MEMORY), false),
     field("policy.sensitive_windows", "policy", Kind::List, false),
+    field("policy.classifier", "security", Kind::Choice(CLASSIFIER), false),
+    field("policy.protect_state", "security", Kind::Bool, false),
+    field("policy.tamper_check", "security", Kind::Bool, false),
+    field("policy.isolation", "security", Kind::Choice(ISOLATION), true),
+    field("policy.isolation_network", "security", Kind::Choice(ISOLATION_NETWORK), false),
+    field("policy.isolation_hosts", "security", Kind::List, false),
     field("mcp.windows_registry", "advanced", Kind::Bool, false),
     field("mcp.windows_registry_approval", "advanced", Kind::Choice(MCP), false),
     field("server.bind", "advanced", Kind::Text, true),
@@ -119,7 +128,7 @@ const FIELDS: &[Field] = &[
 pub struct ConfigField {
     /// `section.name`, as in the config file.
     pub key: String,
-    /// `model`, `budget`, `tools`, `policy`, `advanced`, `app`, `notifications` or `proactive`.
+    /// `model`, `budget`, `tools`, `policy`, `security`, `advanced`, `app`, `notifications` or `proactive`.
     pub group: String,
     /// `text`, `model`, `choice`, `int`, `float`, `bool`, `multi`, `list`, `path`, `shortcut` or `hours`.
     pub kind: String,
@@ -186,6 +195,10 @@ pub fn live_merge(running: &Config, saved: &Config) -> Config {
     let mut merged = saved.clone();
     merged.server.bind = running.server.bind;
     merged.paths = running.paths.clone();
+    // Isolation is probed once at start; turning it on needs a restart (turning it off does not).
+    if running.policy.isolation == kairos_core::config::IsolationMode::Off {
+        merged.policy.isolation = kairos_core::config::IsolationMode::Off;
+    }
     merged
 }
 
@@ -383,6 +396,7 @@ fn issue_message(key: &str, english: &str) -> String {
         "mcp.servers" => "연결 설정이 올바르지 않습니다.".to_owned(),
         "app.quick_shortcut" => SHORTCUT_HELP.to_owned(),
         "notifications.quiet_hours" => HOURS_HELP.to_owned(),
+        "policy.isolation_hosts" => "사이트 이름에는 영문, 숫자, - . 만 쓸 수 있습니다.".to_owned(),
         "budget.per_task_usd" if english.contains("must not exceed") => {
             "업무당 한도는 하루 한도를 넘을 수 없습니다.".to_owned()
         }
@@ -471,5 +485,7 @@ fn write_atomic(path: &Path, text: &str) -> std::io::Result<()> {
     temporary.push(".tmp");
     let temporary = std::path::PathBuf::from(temporary);
     fs::write(&temporary, text)?;
-    fs::rename(&temporary, path)
+    fs::rename(&temporary, path)?;
+    kairos_tools::trust::note_write(path);
+    Ok(())
 }

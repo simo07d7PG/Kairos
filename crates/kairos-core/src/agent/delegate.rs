@@ -559,6 +559,7 @@ async fn work<H: Host>(shared: &Shared<'_, H>, index: usize, helper: &HelperRef)
         mode: ctx.mode,
         data_root: ctx.data_root.clone(),
         is_helper: true,
+        safety: ctx.safety.clone(),
     };
     let mut state = tools::TaskState::new(1, host.task_rules());
     let mut messages = vec![Message::user_text(&spec.brief)];

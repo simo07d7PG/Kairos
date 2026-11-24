@@ -190,6 +190,15 @@ impl Memory {
     /// Runs one command. Errors are returned as `Err(text)` for an error
     /// tool result.
     pub fn execute(&self, input: &Value) -> Result<Output, String> {
+        let result = self.execute_inner(input);
+        if result.is_ok() && is_write(input) {
+            // The write is Kairos's own, not a change to be reported.
+            crate::trust::note_write(&self.root);
+        }
+        result
+    }
+
+    fn execute_inner(&self, input: &Value) -> Result<Output, String> {
         fs::create_dir_all(&self.root)
             .map_err(|e| format!("Error: cannot open the memory directory: {e}"))?;
         let field = |name: &str| input.get(name).and_then(Value::as_str);

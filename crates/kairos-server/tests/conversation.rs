@@ -101,6 +101,7 @@ fn settings(auto_title: bool) -> Settings {
         small_model: "claude-haiku-5-5".to_owned(),
         auto_title,
         agents: Default::default(),
+        security: Default::default(),
     }
 }
 

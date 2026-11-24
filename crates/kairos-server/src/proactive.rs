@@ -25,11 +25,13 @@ use kairos_core::{
         },
         one_line,
         schedule::Due,
-        schedules::{RunOptions, Schedule, ScheduleStore},
-        watchers::{ScanLimits, WatchKind, Watcher, WatcherStore},
+        schedules::{self, RunOptions, Schedule, ScheduleStore},
+        watchers::{self, ScanLimits, WatchKind, Watcher, WatcherStore},
     },
+    security::{self, LogEntry},
     usage::Ledger,
 };
+use kairos_tools::trust;
 use tokio::task::JoinHandle;
 
 use crate::tasks::{NewTask, Status, TaskError, TaskManager, TaskOptions, TaskOrigin, TaskSummary};
@@ -73,6 +75,11 @@ impl Proactive {
         QuietHours::parse(&text).ok().flatten().is_some_and(|hours| hours.contains(local))
     }
 }
+
+const UNTRUSTED_SCHEDULES: &str =
+    "예약 파일이 Kairos를 거치지 않고 바뀌어 실행하지 않습니다. 설정의 보안에서 변경을 확인하세요.";
+const UNTRUSTED_WATCHERS: &str =
+    "감시 파일이 Kairos를 거치지 않고 바뀌어 실행하지 않습니다. 설정의 보안에서 변경을 확인하세요.";
 
 fn to_run_options(options: &RunOptions) -> TaskOptions {
     TaskOptions {
@@ -179,6 +186,40 @@ impl TaskManager {
         }
     }
 
+    // ----- protected files -----
+
+    /// Compares the protected files, announces changes nobody explained, and
+    /// says whether the schedules file and the watchers file can be acted on.
+    /// A file the user has not confirmed after an unexplained change is not.
+    pub(crate) fn check_protected_files(&self) -> (bool, bool) {
+        let file = self.config_state().map(|c| c.path).or_else(security::config_file);
+        let watched = security::register(self.dirs(), file.as_deref());
+        for report in trust::scan(&watched) {
+            match report {
+                trust::Report::Tampered(change) => {
+                    security::record(
+                        &self.dirs().root,
+                        &LogEntry::new("tamper", change.kind, &change.files, None, Some(change.id)),
+                    );
+                    let text = format!(
+                        "Kairos의 보호된 파일({})이 Kairos를 거치지 않고 바뀌었습니다. 설정의 보안에서 확인하세요.",
+                        crate::security_api::kind_label(change.kind.as_str())
+                    );
+                    self.activity().emit("~security", "Kairos", NoticeKind::Security, &text);
+                }
+                trust::Report::Adopted(change) => security::record(
+                    &self.dirs().root,
+                    &LogEntry::new("edited", change.kind, &change.files, None, None),
+                ),
+            }
+        }
+        let root = &self.dirs().root;
+        (
+            !trust::is_untrusted(&root.join(schedules::FILE)),
+            !trust::is_untrusted(&root.join(watchers::FILE)),
+        )
+    }
+
     // ----- scheduler -----
 
     /// One pass over the schedules and watcher checks: starts what is due.
@@ -189,8 +230,11 @@ impl TaskManager {
     {
         let _one_at_a_time =
             self.proactive.scheduler.lock().unwrap_or_else(PoisonError::into_inner);
+        let (schedules_trusted, watchers_trusted) = self.check_protected_files();
         let store = self.schedules();
-        for schedule in store.list() {
+        // A schedules file that changed without Kairos or the user writing it is not acted on.
+        let due_schedules = if schedules_trusted { store.list() } else { Vec::new() };
+        for schedule in due_schedules {
             let due = match schedule.due(now, tz) {
                 Ok(due) => due,
                 Err(error) => {
@@ -217,7 +261,9 @@ impl TaskManager {
                 Due::Retry => self.fire_schedule(&schedule, now, tz, true),
             }
         }
-        self.tick_checks(now, tz);
+        if watchers_trusted {
+            self.tick_checks(now, tz);
+        }
     }
 
     /// Starts a schedule's run. With `wait`, a full house keeps the firing pending.
@@ -279,6 +325,9 @@ impl TaskManager {
 
     /// "Run now": starts the schedule at once without touching its timing.
     pub fn run_schedule_now(&self, id: &str) -> Result<TaskSummary, TaskError> {
+        if !self.check_protected_files().0 {
+            return Err(TaskError::Conflict(UNTRUSTED_SCHEDULES.to_owned()));
+        }
         let schedule = self.schedules().get(id).ok_or(TaskError::NotFound)?;
         let now = Utc::now();
         let started = self.start_schedule(&schedule, now, &chrono::Local);
@@ -367,6 +416,9 @@ impl TaskManager {
 
     /// "Run now" for a check.
     pub fn run_check_now(&self, id: &str) -> Result<TaskSummary, TaskError> {
+        if !self.check_protected_files().1 {
+            return Err(TaskError::Conflict(UNTRUSTED_WATCHERS.to_owned()));
+        }
         let watcher = self.watchers().get(id).ok_or(TaskError::NotFound)?;
         let now = Utc::now();
         let started = self.start_check(&watcher, now, &chrono::Local);
@@ -554,6 +606,9 @@ impl TaskManager {
     // ----- folder watchers -----
 
     async fn scan_folders(&self, now: DateTime<Utc>) -> Vec<WatchEvent> {
+        if !self.check_protected_files().1 {
+            return Vec::new();
+        }
         let store = self.watchers();
         let ids: Vec<(String, String)> = store
             .list()

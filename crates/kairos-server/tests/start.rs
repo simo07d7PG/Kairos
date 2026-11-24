@@ -38,9 +38,12 @@ async fn starts_on_a_free_port_serves_and_shuts_down() {
     assert!(addr.ip().is_loopback());
     assert_ne!(addr.port(), 0);
 
-    let (base, token) = server.url().split_once("/#token=").expect("url with token");
+    let (base, rest) = server.url().split_once("/#token=").expect("url with token");
     assert_eq!(base, format!("http://127.0.0.1:{}", addr.port()));
-    assert!(token.len() >= 32);
+    // `start` keeps a token file for the printed link and adds the guard secret to it.
+    let (token, guard) = rest.split_once("&guard=").expect("url with the guard secret");
+    assert!(token.len() >= 32 && guard.len() >= 32);
+    assert_ne!(token, guard);
 
     let (status, _) = get(addr, "/healthz", None).await;
     assert!(status.contains("200"), "{status}");

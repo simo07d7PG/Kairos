@@ -4,12 +4,18 @@
 //! for Kairos: run shell commands in a process container that can only
 //! touch the working directory, and run screen work in an isolated session
 //! with its own desktop. [`run_lab`] performs those checks and returns a
-//! report; nothing here is wired into tasks yet.
+//! report. [`probe_bounded`] and [`run_contained`] are what shell commands use.
 
 use std::path::Path;
 
+mod isolation;
 #[cfg(windows)]
 mod windows;
+
+pub use isolation::{
+    ContainedCommand, ContainedOutput, IsolationStatus, Network, Prober, SystemProber,
+    probe_bounded, run_contained,
+};
 
 /// Result of one lab check.
 #[derive(Debug, Clone, PartialEq, Eq)]

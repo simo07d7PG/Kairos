@@ -4,10 +4,13 @@ use std::{fs, path::Path};
 
 use mxc_sdk::v1::{
     self, ContainerRequest, ExecutionRequest, FilesystemPolicy, NetworkAction, NetworkEgressPolicy,
-    NetworkPolicy, ProvisionRequest, WaitResult, container,
+    NetworkPeerPolicy, NetworkPolicy, NetworkRulePolicy, ProvisionRequest, WaitResult, container,
 };
 
-use crate::{Check, LabOptions, Outcome, encode_powershell, parse_facts};
+use crate::{
+    Check, ContainedCommand, ContainedOutput, LabOptions, Network, Outcome, encode_powershell,
+    parse_facts,
+};
 
 const TIMEOUT_MS: u32 = 60_000;
 const MARKER: &str = "kairos-mxc-ok";
@@ -306,4 +309,86 @@ fn session_checks(checks: &mut Vec<Check>) {
     ));
     drop(teardown);
     checks.push(Check::new("session cleanup", Outcome::Info, "stopped and removed"));
+}
+
+fn has_process_container() -> bool {
+    v1::available_backends()
+        .iter()
+        .any(|b| b.backend.replace('_', "").eq_ignore_ascii_case("processcontainer"))
+}
+
+/// Proves the process container works by running a trivial command in it.
+pub(crate) fn probe() -> Result<String, String> {
+    if !has_process_container() {
+        return Err("this PC has no process container (Settings > System > AI components > \
+                    Experimental agentic features may turn it on)"
+            .to_owned());
+    }
+    let scratch = std::env::temp_dir().join(format!("kairos-probe-{}", std::process::id()));
+    fs::create_dir_all(&scratch).map_err(|error| format!("cannot prepare the check: {error}"))?;
+    let echo = request(format!("cmd.exe /c echo {MARKER}"), &scratch, None);
+    let result = v1::run(echo, Default::default());
+    let _ = fs::remove_dir_all(&scratch);
+    match &result {
+        Ok(output) if String::from_utf8_lossy(&output.stdout).contains(MARKER) => {
+            Ok("process container".to_owned())
+        }
+        other => Err(describe(other)),
+    }
+}
+
+/// Addresses of `hosts`, as one rule per address; hosts that do not resolve are skipped.
+fn allowed_peers(hosts: &[String]) -> Vec<NetworkRulePolicy> {
+    use std::net::ToSocketAddrs;
+    hosts
+        .iter()
+        .flat_map(|host| (host.as_str(), 443).to_socket_addrs().into_iter().flatten())
+        .map(|addr| NetworkRulePolicy {
+            to: Some(vec![NetworkPeerPolicy::new(match addr.ip() {
+                std::net::IpAddr::V4(ip) => format!("{ip}/32"),
+                std::net::IpAddr::V6(ip) => format!("{ip}/128"),
+            })]),
+            ports: None,
+        })
+        .collect()
+}
+
+pub(crate) fn run_contained(command: &ContainedCommand) -> Result<ContainedOutput, String> {
+    let paths = |list: &[std::path::PathBuf]| -> Vec<String> {
+        list.iter().map(|p| p.display().to_string()).collect()
+    };
+    let egress = match &command.network {
+        Network::Allow => {
+            NetworkEgressPolicy { default: Some(NetworkAction::Allow), ..Default::default() }
+        }
+        Network::Deny => {
+            NetworkEgressPolicy { default: Some(NetworkAction::Deny), ..Default::default() }
+        }
+        Network::Only(hosts) => NetworkEgressPolicy {
+            default: Some(NetworkAction::Deny),
+            allow: Some(allowed_peers(hosts)),
+            ..Default::default()
+        },
+    };
+    let line = format!(
+        "powershell.exe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand {}",
+        encode_powershell(&command.script)
+    );
+    let request = ContainerRequest {
+        working_directory: Some(command.workdir.display().to_string()),
+        timeout_ms: Some(u32::try_from(command.timeout.as_millis()).unwrap_or(u32::MAX)),
+        filesystem: Some(FilesystemPolicy {
+            readwrite_paths: paths(&command.writable),
+            denied_paths: paths(&command.denied),
+            ..Default::default()
+        }),
+        network: Some(NetworkPolicy { egress: Some(egress), ..Default::default() }),
+        ..ContainerRequest::new(line)
+    };
+    let output = v1::run(request, Default::default()).map_err(|error| error.to_string())?;
+    let (exit_code, timed_out) = match output.outcome {
+        WaitResult::Exited(code) => (Some(code), false),
+        _ => (None, true),
+    };
+    Ok(ContainedOutput { exit_code, stdout: output.stdout, stderr: output.stderr, timed_out })
 }

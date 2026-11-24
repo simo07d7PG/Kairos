@@ -4,10 +4,14 @@
 use std::{path::PathBuf, sync::Arc, time::Duration};
 
 use kairos_desktop::{Desktop, Support};
-use kairos_tools::{mcp::vault::Vault, wsl::Wsl};
+use kairos_tools::{
+    isolation::{Isolation, SystemIsolation, Unavailable},
+    mcp::vault::Vault,
+    wsl::Wsl,
+};
 
 use crate::{
-    config::{Config, WslMode},
+    config::{Config, IsolationMode, WslMode},
     connections::Connections,
     secrets,
 };
@@ -31,6 +35,8 @@ pub struct Toolbox {
     pub proactive: bool,
     /// The WSL distro behind the `bash` tool, when it is offered.
     pub wsl: Option<Wsl>,
+    /// Process isolation for shell commands: probed once at start.
+    pub isolation: Arc<dyn Isolation>,
 }
 
 impl std::fmt::Debug for Toolbox {
@@ -43,6 +49,7 @@ impl std::fmt::Debug for Toolbox {
             .field("skills", &self.skills)
             .field("proactive", &self.proactive)
             .field("wsl", &self.wsl)
+            .field("isolation", &self.isolation.status())
             .finish()
     }
 }
@@ -59,6 +66,7 @@ impl Default for Toolbox {
             skills: None,
             proactive: false,
             wsl: None,
+            isolation: Arc::new(Unavailable::because("not checked")),
         }
     }
 }
@@ -97,6 +105,14 @@ impl Toolbox {
             WslMode::Off => None,
         };
         let dirs = config.data_dirs();
+        // Probed once per launch, off the async runtime, within a bounded time.
+        let isolation: Arc<dyn Isolation> = match config.policy.isolation {
+            IsolationMode::Off => Arc::new(Unavailable::because("turned off in the settings")),
+            IsolationMode::Auto => tokio::task::spawn_blocking(SystemIsolation::probe)
+                .await
+                .map(|found| Arc::new(found) as Arc<dyn Isolation>)
+                .unwrap_or_else(|_| Arc::new(Unavailable::because("the check failed"))),
+        };
         let memory = config.tools.memory.then_some(dirs.memories);
         let skills = config.tools.skills.then_some(dirs.skills);
         Self {
@@ -108,6 +124,7 @@ impl Toolbox {
             skills,
             proactive: true,
             wsl,
+            isolation,
         }
     }
 }

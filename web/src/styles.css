@@ -6137,3 +6137,88 @@ code.wrap {
     margin-bottom: 4px;
   }
 }
+
+/* 보안: tamper notices and the security settings */
+.card.tamper {
+  border-color: var(--attention-line);
+}
+
+.card.tamper.open {
+  border-width: 2px;
+  background: var(--attention-soft);
+}
+
+.card.tamper h2 {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  color: var(--attention);
+}
+
+.card.tamper p {
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.55;
+}
+
+.change-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.change-diff {
+  margin: 0;
+  max-height: 240px;
+  overflow: auto;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--surface-2, var(--bg));
+  font: 12.5px/1.5 var(--font-mono, ui-monospace, monospace);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.security-events {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.security-events li {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  padding: 10px 0;
+  border-top: 1px solid var(--line);
+  font-size: 14px;
+}
+
+.security-events li.open .event-what strong {
+  color: var(--attention);
+}
+
+.security-events .event-time {
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  min-width: 96px;
+}
+
+.security-events .event-what {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.security-events .event-review {
+  flex-basis: 100%;
+}
+
+.security-open {
+  margin-right: 24px;
+}

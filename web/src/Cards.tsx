@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import { STATUS_LABEL, actionLabel, describeRule, reasonLabel, statusTone } from "./format";
+import { ChangeActions } from "./ChangeActions";
+import { STATUS_LABEL, TAMPER_KIND_LABEL, actionLabel, describeRule, reasonLabel, statusTone } from "./format";
 import { Icon } from "./icons";
 import type { Item } from "./timeline";
 import type { Remember } from "./types";
@@ -108,6 +109,56 @@ export function ApprovalCard({
             : item.approved === false
               ? "거절함"
               : "응답 없이 종료됨"}
+        </p>
+      )}
+    </section>
+  );
+}
+
+const TAMPER_EFFECT: Record<string, string> = {
+  rules: "바뀐 규칙은 적용하지 않고, 해당 동작은 다시 승인을 받습니다.",
+  schedules: "바뀐 예약 파일은 확인할 때까지 실행하지 않습니다.",
+  watchers: "바뀐 감시 파일은 확인할 때까지 실행하지 않습니다.",
+  config: "설정 파일은 다시 시작할 때 적용됩니다. 그 전에 내용을 확인하세요.",
+  skills: "바뀐 스킬은 확인할 때까지 읽지 않습니다.",
+  memory: "바뀐 기억 파일은 확인할 때까지 읽지 않습니다.",
+};
+
+/** A protected file changed during a run without Kairos or the user writing it. */
+export function TamperCard({
+  item,
+  active,
+}: {
+  item: Extract<Item, { kind: "tamper" }>;
+  active: boolean;
+}) {
+  const [outcome, setOutcome] = useState<"kept" | "restored" | null>(item.outcome);
+  const resolved = outcome ?? item.outcome;
+  const label = TAMPER_KIND_LABEL[item.fileKind] ?? "보호된 파일";
+  const ref = useReveal(resolved === null && active);
+  return (
+    <section ref={ref} className={`card tamper ${resolved === null ? "open" : ""}`} aria-label="보호된 파일이 바뀜" role={resolved === null ? "alert" : undefined}>
+      <h2>
+        <Icon name="shield" size={16} /> 보호된 파일이 바뀌었습니다
+      </h2>
+      <p>
+        방금 실행한 명령이 <strong>{label}</strong>을(를) Kairos를 거치지 않고 바꿨습니다. {TAMPER_EFFECT[item.fileKind] ?? ""}
+      </p>
+      {item.files.length > 0 && (
+        <div className="reasons">
+          {item.files.slice(0, 8).map((file) => (
+            <span key={file} className="chip attention">
+              {file}
+            </span>
+          ))}
+          {item.files.length > 8 && <span className="chip">외 {item.files.length - 8}개</span>}
+        </div>
+      )}
+      {resolved === null ? (
+        <ChangeActions id={item.id} canRestore={item.canRestore} onResolved={setOutcome} />
+      ) : (
+        <p className="resolution">
+          {resolved === "restored" ? "이전 내용으로 되돌렸습니다" : "변경을 그대로 두기로 했습니다"}
         </p>
       )}
     </section>

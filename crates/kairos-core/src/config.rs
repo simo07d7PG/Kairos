@@ -364,6 +364,49 @@ pub struct PolicyConfig {
     pub sensitive_windows: Vec<String>,
     /// When writes to the memory directory need approval.
     pub memory: MemoryApproval,
+    /// How closely shell commands are read for risky actions.
+    pub classifier: ClassifierMode,
+    /// Commands that touch Kairos's own state (data folder, config file,
+    /// access token, local API) always need approval.
+    pub protect_state: bool,
+    /// Compare the files that grant power (rules, schedules, watchers,
+    /// config, skills, memory) after commands that run code.
+    pub tamper_check: bool,
+    /// Run shell commands in process isolation where this PC supports it.
+    pub isolation: IsolationMode,
+    /// What isolated commands may reach on the network.
+    pub isolation_network: IsolationNetwork,
+    /// Hosts allowed when `isolation_network` is `listed`.
+    pub isolation_hosts: Vec<String>,
+}
+
+/// How closely shell commands are read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ClassifierMode {
+    /// Also reads inline code, encoded commands and scripts the task wrote.
+    Extended,
+    /// Only well-known programs and phrases.
+    Basic,
+}
+
+/// Whether shell commands run in process isolation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum IsolationMode {
+    /// Use it when this PC supports it.
+    Auto,
+    Off,
+}
+
+/// Network access for isolated commands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum IsolationNetwork {
+    Allow,
+    /// Only the hosts in `isolation_hosts`.
+    Listed,
+    Deny,
 }
 
 impl Default for PolicyConfig {
@@ -393,6 +436,12 @@ impl Default for PolicyConfig {
             .map(str::to_owned)
             .to_vec(),
             memory: MemoryApproval::Guarded,
+            classifier: ClassifierMode::Extended,
+            protect_state: true,
+            tamper_check: true,
+            isolation: IsolationMode::Auto,
+            isolation_network: IsolationNetwork::Allow,
+            isolation_hosts: Vec::new(),
         }
     }
 }
@@ -773,6 +822,18 @@ impl Config {
                 ),
             );
         }
+        let host_ok = |host: &str| {
+            !host.is_empty()
+                && host.len() <= 253
+                && host.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '.'))
+        };
+        if !self.policy.isolation_hosts.iter().all(|host| host_ok(host)) {
+            add(
+                "policy.isolation_hosts",
+                "policy.isolation_hosts must be host names (letters, digits, '-' and '.')"
+                    .to_owned(),
+            );
+        }
         if let Err(message) = crate::notify::parse_shortcut(&self.app.quick_shortcut) {
             add("app.quick_shortcut", format!("app.quick_shortcut: {message}"));
         }
@@ -977,6 +1038,33 @@ mod tests {
         assert_eq!(config.policy.memory, MemoryApproval::Guarded);
         assert!(config.tools.skills && config.tools.memory);
         assert!(!parse("[tools]\nskills = false").expect("parses").tools.skills);
+    }
+
+    #[test]
+    fn safety_settings_default_on_and_old_files_still_load() {
+        let config = Config::default();
+        assert_eq!(config.policy.classifier, ClassifierMode::Extended);
+        assert!(config.policy.protect_state && config.policy.tamper_check);
+        assert_eq!(config.policy.isolation, IsolationMode::Auto);
+        assert_eq!(config.policy.isolation_network, IsolationNetwork::Allow);
+        assert!(config.policy.isolation_hosts.is_empty());
+        // A file from before these settings existed.
+        let old = parse("[policy]\nshell = \"ask\"\nrequire_approval = [\"delete\"]\n")
+            .expect("old file");
+        assert_eq!(old.policy.shell, ShellApproval::Ask);
+        assert_eq!(old.policy.classifier, ClassifierMode::Extended);
+        assert!(old.policy.protect_state);
+        let custom = parse(
+            "[policy]\nclassifier = \"basic\"\nprotect_state = false\ntamper_check = false\nisolation = \"off\"\nisolation_network = \"listed\"\nisolation_hosts = [\"github.com\"]\n",
+        )
+        .expect("new settings");
+        assert_eq!(custom.policy.classifier, ClassifierMode::Basic);
+        assert!(!custom.policy.protect_state && !custom.policy.tamper_check);
+        assert_eq!(custom.policy.isolation, IsolationMode::Off);
+        assert_eq!(custom.policy.isolation_network, IsolationNetwork::Listed);
+        assert_eq!(custom.policy.isolation_hosts, ["github.com"]);
+        assert!(parse("[policy]\nisolation_hosts = [\"bad host!\"]").is_err());
+        assert!(parse("[policy]\nisolation = \"maybe\"").is_err());
     }
 
     #[test]

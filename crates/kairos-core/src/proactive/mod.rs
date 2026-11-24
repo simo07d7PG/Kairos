@@ -83,7 +83,9 @@ pub(crate) fn write_json<T: Serialize>(path: &Path, value: &T) -> io::Result<()>
     let bytes = serde_json::to_vec_pretty(value).map_err(io::Error::other)?;
     let temporary = path.with_extension("json.tmp");
     fs::write(&temporary, bytes)?;
-    fs::rename(&temporary, path)
+    fs::rename(&temporary, path)?;
+    kairos_tools::trust::note_write(path);
+    Ok(())
 }
 
 /// One line of plain text from model or user text: control characters and runs

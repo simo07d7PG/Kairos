@@ -28,12 +28,15 @@ pub enum Kind {
     Notice,
     /// The heartbeat or a watcher has something for the user.
     Proactive,
+    /// A file that grants power changed without Kairos or the user writing it.
+    /// Always announced: no setting, quiet hours or open window holds it back.
+    Security,
 }
 
 impl Kind {
     /// The user has to act, so these are the only ones allowed in quiet hours.
     pub fn needs_user(self) -> bool {
-        matches!(self, Self::Approval | Self::Question)
+        matches!(self, Self::Approval | Self::Question | Self::Security)
     }
 
     pub fn as_str(self) -> &'static str {
@@ -44,6 +47,7 @@ impl Kind {
             Self::Failed => "failed",
             Self::Notice => "notice",
             Self::Proactive => "proactive",
+            Self::Security => "security",
         }
     }
 }
@@ -108,6 +112,9 @@ pub enum Verdict {
 
 /// The settings' answer for one event at local time `now`.
 pub fn verdict(config: &NotificationsConfig, kind: Kind, now: NaiveTime) -> Verdict {
+    if kind == Kind::Security {
+        return Verdict::Show;
+    }
     if !config.enabled {
         return Verdict::Off;
     }
@@ -117,6 +124,7 @@ pub fn verdict(config: &NotificationsConfig, kind: Kind, now: NaiveTime) -> Verd
         Kind::Failed => config.failed,
         Kind::Notice => config.notices,
         Kind::Proactive => config.proactive,
+        Kind::Security => true,
     };
     if !kind_on {
         return Verdict::Off;
@@ -337,6 +345,23 @@ mod tests {
             assert_eq!(verdict(&config, kind, at(23, 0)), Verdict::Quiet);
             assert_eq!(verdict(&config, kind, at(9, 0)), Verdict::Show);
         }
+    }
+
+    #[test]
+    fn security_alerts_are_never_held_back() {
+        let quiet = NotificationsConfig {
+            enabled: false,
+            approvals: false,
+            quiet_allow_asks: false,
+            ..config("22:00-08:00")
+        };
+        assert_eq!(verdict(&quiet, Kind::Security, at(23, 0)), Verdict::Show);
+        assert_eq!(
+            verdict(&NotificationsConfig::default(), Kind::Security, at(12, 0)),
+            Verdict::Show
+        );
+        assert!(Kind::Security.needs_user());
+        assert_eq!(Kind::Security.as_str(), "security");
     }
 
     #[test]

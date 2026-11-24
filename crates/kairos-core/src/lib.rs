@@ -14,6 +14,7 @@ pub mod prompt;
 pub mod recommended;
 pub mod rules;
 pub mod secrets;
+pub mod security;
 pub mod task_lock;
 pub mod toolbox;
 pub mod usage;

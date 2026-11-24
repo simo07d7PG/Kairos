@@ -199,6 +199,23 @@ pub enum TaskEvent {
         id: String,
         title: String,
     },
+    /// A file that grants power changed during the run without Kairos or the user writing it.
+    /// Kairos does not trust it until the user decides.
+    Tamper {
+        #[cfg_attr(test, ts(type = "number"))]
+        id: u64,
+        /// `rules`, `schedules`, `watchers`, `config`, `skills` or `memory`.
+        kind: String,
+        files: Vec<String>,
+        /// The earlier copy is kept, so the change can be undone.
+        can_restore: bool,
+    },
+    /// The user decided about a [`TaskEvent::Tamper`]: `kept` or `restored`.
+    TamperResolved {
+        #[cfg_attr(test, ts(type = "number"))]
+        id: u64,
+        outcome: String,
+    },
     /// Files the run created or changed in the working folder.
     FilesChanged {
         files: Vec<ChangedFile>,
@@ -627,7 +644,9 @@ impl TaskEntry {
             // A quiet check stays quiet, except that it must still ask for what it needs.
             let needs_user = matches!(
                 event,
-                TaskEvent::ApprovalRequested { .. } | TaskEvent::QuestionAsked { .. }
+                TaskEvent::ApprovalRequested { .. }
+                    | TaskEvent::QuestionAsked { .. }
+                    | TaskEvent::Tamper { .. }
             );
             if !quiet || needs_user {
                 announce_event(&self.activity, &id, &title, &event);
@@ -637,6 +656,14 @@ impl TaskEntry {
         if milestone {
             self.save();
         }
+    }
+
+    /// Adds an event to the log of a task that may already have ended (the
+    /// user's decision about a change can come long after the run).
+    fn push_late(&self, event: TaskEvent) {
+        self.lock().log.push(event.clone());
+        let _ = self.events.send(event);
+        self.save();
     }
 
     /// Sends an event that is not part of the saved log, and saves the task.
@@ -747,6 +774,9 @@ impl Host for WebHost {
             }
             AgentEvent::BacklogAdded { id, title } => {
                 TaskEvent::BacklogAdded { id: id.to_owned(), title: title.to_owned() }
+            }
+            AgentEvent::Tamper { id, kind, files, can_restore } => {
+                TaskEvent::Tamper { id, kind: kind.to_owned(), files: files.to_vec(), can_restore }
             }
             AgentEvent::Helper { id, event } => helper_event(id, event),
             AgentEvent::AutoApproved { action, rule, scope } => TaskEvent::AutoApproved {
@@ -860,6 +890,13 @@ fn announce_event(activity: &Activity, id: &str, title: &str, event: &TaskEvent)
         }
         TaskEvent::QuestionAsked { question, .. } => {
             activity.emit(id, title, NoticeKind::Question, question);
+        }
+        TaskEvent::Tamper { kind, .. } => {
+            let text = format!(
+                "명령이 Kairos의 보호된 파일({})을 바꿨습니다. 확인하기 전까지 그 파일은 신뢰하지 않습니다.",
+                crate::security_api::kind_label(kind)
+            );
+            activity.emit(id, title, NoticeKind::Security, &text);
         }
         TaskEvent::Notice { title: note, body } => {
             let text = if body.is_empty() { note.clone() } else { format!("{note}: {body}") };
@@ -1012,6 +1049,8 @@ impl TaskManager {
         max_running: usize,
     ) -> Self {
         let activity = Arc::new(Activity::new());
+        // Record what the protected files hold now, so a later change can be told from the user's own.
+        kairos_core::security::register(&dirs, None);
         let tasks = load_saved(&dirs.workspaces, &activity);
         let staging = Staging::new(dirs.root.join("uploads"));
         staging.sweep();
@@ -1059,6 +1098,7 @@ impl TaskManager {
     /// loaded as `config`.
     #[must_use]
     pub fn with_config(self, config: Config, path: PathBuf) -> Self {
+        kairos_core::security::register(&self.dirs, Some(&path));
         self.proactive.set(&config);
         *self.config.lock().unwrap_or_else(PoisonError::into_inner) =
             Some(ConfigState { path, saved: config.clone(), running: config });
@@ -1101,6 +1141,18 @@ impl TaskManager {
 
     pub fn rules(&self) -> &RuleStore {
         &self.rules
+    }
+
+    /// Adds an event to a conversation's log (and tells its viewers). Returns
+    /// whether there is such a conversation.
+    pub(crate) fn push_event(&self, id: &str, event: TaskEvent) -> bool {
+        match self.find(id) {
+            Ok(entry) => {
+                entry.push_late(event);
+                true
+            }
+            Err(_) => false,
+        }
     }
 
     pub fn dirs(&self) -> &DataDirs {

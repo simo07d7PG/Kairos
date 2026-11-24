@@ -113,11 +113,17 @@ fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                 Ok(loaded) => mcp_status(&loaded.config)?,
                 Err(_) => Vec::new(),
             };
+            let isolation = {
+                use kairos_tools::isolation::Isolation;
+                kairos_tools::isolation::SystemIsolation::probe().status()
+            };
+            let desktop = kairos_desktop::current();
             let report = doctor::run(&doctor::Inputs {
                 config_path: config_path.as_deref(),
                 api_key: secrets::api_key().map(|(_, source)| source),
-                desktop: kairos_desktop::current().as_ref(),
+                desktop: desktop.as_ref(),
                 mcp: &mcp,
+                isolation: &isolation,
             });
             print!("{report}");
             Ok(if report.has_failures() { ExitCode::FAILURE } else { ExitCode::SUCCESS })

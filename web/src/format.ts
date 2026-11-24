@@ -87,8 +87,21 @@ export function actionLabel(action: string): string {
   if (action === "Look at the screen and use the mouse and keyboard for this task") {
     return "이 업무에서 화면을 보고 마우스·키보드를 사용합니다";
   }
+  // `Run in PowerShell 7 (outside isolation): cmd` says where the command runs.
+  const outside = /^Run in (.+?) \(outside isolation\): ([\s\S]*)$/.exec(action);
+  if (outside) return `${outside[1]}에서 실행 (격리 밖에서 실행): ${outside[2]}`;
   return action;
 }
+
+/** What kind of file a tamper notice is about, in Korean. */
+export const TAMPER_KIND_LABEL: Record<string, string> = {
+  rules: "승인 규칙",
+  schedules: "예약",
+  watchers: "감시",
+  config: "설정 파일",
+  skills: "스킬",
+  memory: "기억",
+};
 
 const REASON_LABEL: Record<string, string> = {
   delete: "삭제",
@@ -108,6 +121,14 @@ const REASON_LABEL: Record<string, string> = {
   "every skill change needs approval": "스킬 변경 확인",
   "creates a schedule that runs on its own and spends money": "예약 만들기 (직접 돌아가며 비용이 듦)",
   "creates a watcher that runs on its own and may spend money": "감시 만들기 (직접 돌아가며 비용이 들 수 있음)",
+  "touches Kairos's own state": "Kairos 자체 상태 접근",
+  "obfuscated command": "난독화된 명령",
+  "inline code that cannot be checked": "확인할 수 없는 인라인 코드",
+  "script that cannot be checked": "확인할 수 없는 스크립트",
+  "downloads and runs code": "내려받아 실행",
+  "writes outside the working folder": "작업 폴더 밖에 쓰기",
+  "credential store or browser profile": "자격 증명·브라우저 프로필",
+  "runs outside isolation": "격리 밖에서 실행",
 };
 
 export function reasonLabel(reason: string): string {

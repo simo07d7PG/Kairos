@@ -38,7 +38,7 @@ pub struct Notable {
     pub task_id: String,
     /// The conversation's title.
     pub title: String,
-    /// `approval`, `question`, `finished`, `failed` or `notice`.
+    /// `approval`, `question`, `finished`, `failed`, `notice`, `proactive` or `security`.
     pub kind: String,
     /// What to say; already short, plain text.
     pub text: String,
@@ -178,7 +178,8 @@ impl Activity {
             let settings = self.settings.read().unwrap_or_else(PoisonError::into_inner);
             notify::verdict(&settings, kind, chrono::Local::now().time())
         };
-        let seen = self.window_shown.load(Ordering::Relaxed) && {
+        // A security alert is never held back because the conversation is open on screen.
+        let seen = kind != Kind::Security && self.window_shown.load(Ordering::Relaxed) && {
             let presence = lock(&self.presence);
             let current = presence.as_ref().map(|(presence, at)| (presence, at.elapsed()));
             notify::seen_by_user(current, task_id)
@@ -263,6 +264,28 @@ mod tests {
         activity.set_presence(Some(Presence { task: Some("t1".to_owned()), focused: false }));
         activity.emit("t1", "T", Kind::Finished, "done");
         assert!(next(&mut events).show);
+    }
+
+    #[test]
+    fn a_security_alert_is_shown_whatever_the_settings_the_hour_or_the_open_window_say() {
+        let activity = Activity::new();
+        let mut events = activity.subscribe();
+        activity.set_settings(NotificationsConfig {
+            enabled: false,
+            quiet_hours: "00:00-23:59".to_owned(),
+            quiet_allow_asks: false,
+            ..Default::default()
+        });
+        activity.set_presence(Some(Presence { task: Some("t1".to_owned()), focused: true }));
+        activity.emit("t1", "T", Kind::Security, "a protected file changed");
+        let event = next(&mut events);
+        assert_eq!(event.kind, "security");
+        assert!(event.show);
+        // And it is not cut by the flood limit either.
+        for _ in 0..TOASTS_PER_MINUTE + 3 {
+            activity.emit("t2", "T", Kind::Security, "again");
+            assert!(next(&mut events).show);
+        }
     }
 
     #[test]

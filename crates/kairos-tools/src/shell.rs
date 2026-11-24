@@ -83,14 +83,19 @@ fn find_in_path(program: &str) -> Option<PathBuf> {
     std::env::split_paths(&path).map(|dir| dir.join(program)).find(|candidate| candidate.is_file())
 }
 
+/// The PowerShell script that runs `command`: UTF-8 output first, so
+/// non-ASCII output (e.g. Korean file names) survives.
+pub fn powershell_script(command: &str) -> String {
+    format!(
+        "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; $OutputEncoding = [System.Text.Encoding]::UTF8; {command}"
+    )
+}
+
 fn build(command: &str) -> Command {
     let (program, _) = shell_program();
     let mut cmd = Command::new(program);
     if cfg!(windows) {
-        // Emit UTF-8 so non-ASCII output (e.g. Korean file names) survives.
-        let script = format!(
-            "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; $OutputEncoding = [System.Text.Encoding]::UTF8; {command}"
-        );
+        let script = powershell_script(command);
         cmd.args([
             "-NoLogo",
             "-NoProfile",

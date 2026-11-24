@@ -4,7 +4,7 @@ use std::{future::Future, process::ExitCode};
 
 use anyhow::Context;
 use kairos_core::Config;
-use kairos_server::Listen;
+use kairos_server::{Access, Listen};
 
 pub fn run(
     config: Config,
@@ -17,7 +17,14 @@ pub fn run(
         .build()
         .context("cannot start async runtime")?;
     runtime.block_on(async {
-        let server = kairos_server::start_with(&config, config_file, Listen::Address(config.server.bind), None).await?;
+        let server = kairos_server::start_with(
+            &config,
+            config_file,
+            Listen::Address(config.server.bind),
+            Access::Persistent,
+            None,
+        )
+        .await?;
         let toolbox = server.state().tasks().toolbox();
         if let Some(connections) = &toolbox.mcp {
             for server in connections.hub().status() {
@@ -32,7 +39,7 @@ pub fn run(
             println!("Screen control is on. Press Ctrl+Alt+Esc to stop it at any time.");
         }
         let url = server.url().to_owned();
-        println!("Kairos is running. Open this link in your browser (it includes your access token):\n\n  {url}\n");
+        println!("Kairos is running. Open this link in your browser (it includes your access token and a guard secret that is never written to disk):\n\n  {url}\n");
         println!("Press Ctrl+C to stop. Running tasks are stopped too.");
         if open {
             open_browser(&url);

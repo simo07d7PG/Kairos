@@ -104,6 +104,15 @@ impl Skills {
     /// Runs one command. Errors are returned as `Err(text)` for an error
     /// tool result.
     pub fn execute(&self, input: &Value) -> Result<String, String> {
+        let result = self.execute_inner(input);
+        if result.is_ok() && is_write(input) {
+            // The write is Kairos's own, not a change to be reported.
+            crate::trust::note_write(&self.root);
+        }
+        result
+    }
+
+    fn execute_inner(&self, input: &Value) -> Result<String, String> {
         let field = |name: &str| input.get(name).and_then(Value::as_str);
         let command = field("command").ok_or("Error: missing `command`")?;
         let name = field("name").ok_or("Error: missing `name`")?;
@@ -213,6 +222,7 @@ impl Skills {
             }
             fs::write(&destination, text).map_err(|e| format!("Error: cannot copy: {e}"))?;
         }
+        crate::trust::note_write(&self.root);
         Ok(())
     }
 
@@ -288,6 +298,7 @@ impl Skills {
         let _ = fs::remove_dir_all(&old);
         let kept = previous.and_then(|bytes| self.keep(name, Version::Bytes(&bytes)));
         self.log("import", name, kept.as_deref());
+        crate::trust::note_write(&self.root);
         Ok(())
     }
 

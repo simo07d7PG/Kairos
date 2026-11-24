@@ -76,7 +76,15 @@ remember: Remember | null, } | { "type": "auto_approved", action: string, rule: 
 /**
  * Sent while the task was running and delivered at a safe point.
  */
-steered: boolean, } | { "type": "queue", messages: Array<QueuedMessage>, } | { "type": "summary", task: TaskSummary, } | { "type": "rewound", events: Array<TaskEvent>, } | { "type": "backlog_added", id: string, title: string, } | { "type": "files_changed", files: Array<ChangedFile>, } | { "type": "screenshot", file: string, } | { "type": "screens_dropped", count: number, } | { "type": "plan", steps: Array<PlanStep>, } | { "type": "notice", title: string, body: string, } | { "type": "helper_started", helper: number, title: string, brief: string, } | { "type": "helper_running", helper: number, } | { "type": "helper_step", helper: number, name: string, summary: string, } | { "type": "helper_step_finished", helper: number, ok: boolean, output: string, } | { "type": "helper_cost", helper: number, cost_usd: number, turns: number, 
+steered: boolean, } | { "type": "queue", messages: Array<QueuedMessage>, } | { "type": "summary", task: TaskSummary, } | { "type": "rewound", events: Array<TaskEvent>, } | { "type": "backlog_added", id: string, title: string, } | { "type": "tamper", id: number, 
+/**
+ * `rules`, `schedules`, `watchers`, `config`, `skills` or `memory`.
+ */
+kind: string, files: Array<string>, 
+/**
+ * The earlier copy is kept, so the change can be undone.
+ */
+can_restore: boolean, } | { "type": "tamper_resolved", id: number, outcome: string, } | { "type": "files_changed", files: Array<ChangedFile>, } | { "type": "screenshot", file: string, } | { "type": "screens_dropped", count: number, } | { "type": "plan", steps: Array<PlanStep>, } | { "type": "notice", title: string, body: string, } | { "type": "helper_started", helper: number, title: string, brief: string, } | { "type": "helper_running", helper: number, } | { "type": "helper_step", helper: number, name: string, summary: string, } | { "type": "helper_step_finished", helper: number, ok: boolean, output: string, } | { "type": "helper_cost", helper: number, cost_usd: number, turns: number, 
 /**
  * What the whole conversation has cost, helpers included.
  */
@@ -260,7 +268,7 @@ export type Notable = { task_id: string,
  */
 title: string, 
 /**
- * `approval`, `question`, `finished`, `failed` or `notice`.
+ * `approval`, `question`, `finished`, `failed`, `notice`, `proactive` or `security`.
  */
 kind: string, 
 /**
@@ -316,7 +324,11 @@ backlog_suggested: number,
 /**
  * `off`, `suggest` or `act`.
  */
-proactive_mode: "off" | "suggest" | "act", };
+proactive_mode: "off" | "suggest" | "act", 
+/**
+ * What protects Kairos itself: isolation, token handling, command review, tamper checks.
+ */
+security: SecurityInfo, };
 
 export type Skill = { name: string, description: string, 
 /**
@@ -542,7 +554,7 @@ export type ConfigField = {
  */
 key: string, 
 /**
- * `model`, `budget`, `tools`, `policy`, `advanced`, `app`, `notifications` or `proactive`.
+ * `model`, `budget`, `tools`, `policy`, `security`, `advanced`, `app`, `notifications` or `proactive`.
  */
 group: string, 
 /**
@@ -735,3 +747,71 @@ result: string,
 detail: string, };
 
 export type ImportResult = { outcomes: Array<ImportOutcome>, };
+
+export type IsolationInfo = { 
+/**
+ * `auto` or `off` (the setting).
+ */
+mode: "auto" | "off", 
+/**
+ * Commands run isolated right now.
+ */
+active: boolean, 
+/**
+ * `available`, `unavailable`, `timed_out` or `off`.
+ */
+status: "available" | "unavailable" | "timed_out" | "off", 
+/**
+ * Why, in plain Korean.
+ */
+detail: string, 
+/**
+ * `allow`, `listed` or `deny`.
+ */
+network: "allow" | "listed" | "deny", hosts: Array<string>, };
+
+export type TokenInfo = { 
+/**
+ * `memory`: made at launch and never written down; `file`: kept in a file for the printed link.
+ */
+mode: "memory" | "file", 
+/**
+ * Approvals and other changes also need a secret that is never written to disk.
+ */
+guard: boolean, 
+/**
+ * The token came from `KAIROS_APP_TOKEN` (tests and CI).
+ */
+env_override: boolean, };
+
+export type SecurityInfo = { isolation: IsolationInfo, token: TokenInfo, 
+/**
+ * `extended` or `basic`.
+ */
+classifier: "extended" | "basic", protect_state: boolean, tamper_check: boolean, 
+/**
+ * Changes waiting for the user's decision.
+ */
+open_changes: number, };
+
+export type Location = { label: string, path: string, };
+
+export type SecurityEvent = { 
+/**
+ * RFC 3339.
+ */
+time: string, 
+/**
+ * `tamper`, `kept`, `restored` or `edited`.
+ */
+event: string, kind: string, kind_label: string, files: Array<string>, task: string | null, id: number | null, };
+
+export type OpenChange = { id: number, kind: string, kind_label: string, files: Array<string>, can_restore: boolean, task: string | null, };
+
+export type SecurityView = { info: SecurityInfo, locations: Array<Location>, events: Array<SecurityEvent>, open: Array<OpenChange>, };
+
+export type ResolveBody = { 
+/**
+ * `keep` or `restore`.
+ */
+action: string, };

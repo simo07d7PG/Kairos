@@ -48,12 +48,17 @@ import type {
   TaskPatch,
   TaskSnapshot,
   TaskSummary,
+  ResolveBody,
+  SecurityView,
   Upload,
   Usage,
   VersionText,
 } from "./types";
 
+// The token and the guard secret are kept for this window only (session storage), never in
+// local storage: that lives on disk, where a command run on this computer could read it.
 const TOKEN_KEY = "kairos.token";
+const GUARD_KEY = "kairos.guard";
 
 export class AuthError extends Error {}
 
@@ -69,7 +74,7 @@ export class ApiError extends Error {
 
 function readStorage(key: string): string | null {
   try {
-    return localStorage.getItem(key);
+    return sessionStorage.getItem(key);
   } catch {
     return null;
   }
@@ -77,35 +82,59 @@ function readStorage(key: string): string | null {
 
 function writeStorage(key: string, value: string | null): void {
   try {
-    if (value === null) localStorage.removeItem(key);
-    else localStorage.setItem(key, value);
+    if (value === null) sessionStorage.removeItem(key);
+    else sessionStorage.setItem(key, value);
   } catch {
     // Storage can be unavailable (private windows); the token then lasts for this page only.
   }
 }
 
-let token: string | null = null;
+/** Older versions kept the token in local storage; it is removed so no copy stays on disk. */
+function forgetOldToken(): void {
+  try {
+    localStorage.removeItem(TOKEN_KEY);
+  } catch {
+    // Nothing to remove.
+  }
+}
 
-/** Takes the token from the link, stores it, and removes it from the address bar. */
+let token: string | null = null;
+/** The second secret `kairos serve` puts in its link; changes need it. */
+let guard: string | null = null;
+
+/** Takes the token (and the guard secret) from the link, keeps them for this window, and removes them from the address bar. */
 export function initToken(): string | null {
+  forgetOldToken();
   const match = /(?:^#|&)token=([0-9a-f]+)/i.exec(window.location.hash);
   if (match?.[1]) {
     token = match[1];
+    guard = /(?:^#|&)guard=([0-9a-f]+)/i.exec(window.location.hash)?.[1] ?? null;
     writeStorage(TOKEN_KEY, token);
+    writeStorage(GUARD_KEY, guard);
     history.replaceState(null, "", window.location.pathname + window.location.search);
   } else {
     token = readStorage(TOKEN_KEY);
+    guard = readStorage(GUARD_KEY);
   }
   return token;
 }
 
 export function clearToken(): void {
   token = null;
+  guard = null;
   writeStorage(TOKEN_KEY, null);
+  writeStorage(GUARD_KEY, null);
+}
+
+/** The headers every request carries. */
+function authHeaders(extra: Record<string, string> = {}): Record<string, string> {
+  const headers: Record<string, string> = { Authorization: `Bearer ${token ?? ""}`, ...extra };
+  if (guard) headers["X-Kairos-Guard"] = guard;
+  return headers;
 }
 
 async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
-  const headers: Record<string, string> = { Authorization: `Bearer ${token ?? ""}` };
+  const headers = authHeaders();
   if (body !== undefined) headers["Content-Type"] = "application/json";
   const response = await fetch(path, {
     method,
@@ -133,7 +162,7 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
 async function rawRequest<T>(path: string, body: Blob): Promise<T> {
   const response = await fetch(path, {
     method: "POST",
-    headers: { Authorization: `Bearer ${token ?? ""}`, "Content-Type": "application/octet-stream" },
+    headers: authHeaders({ "Content-Type": "application/octet-stream" }),
     body,
   });
   if (response.status === 401) throw new AuthError("접근 토큰이 없거나 맞지 않습니다.");
@@ -152,7 +181,7 @@ async function rawRequest<T>(path: string, body: Blob): Promise<T> {
 
 /** Downloads a file the server builds. The name comes from the server's `Content-Disposition`. */
 async function fileRequest(path: string): Promise<{ blob: Blob; name: string }> {
-  const response = await fetch(path, { headers: { Authorization: `Bearer ${token ?? ""}` } });
+  const response = await fetch(path, { headers: authHeaders() });
   if (response.status === 401) throw new AuthError("접근 토큰이 없거나 맞지 않습니다.");
   if (!response.ok) {
     let message = `요청이 실패했습니다 (${response.status}).`;
@@ -170,6 +199,10 @@ async function fileRequest(path: string): Promise<{ blob: Blob; name: string }> 
 
 export const api = {
   info: () => request<Info>("GET", "/api/info"),
+  security: () => request<SecurityView>("GET", "/api/security"),
+  changeDiff: (id: number) => request<{ text: string }>("GET", `/api/security/changes/${id}`),
+  resolveChange: (id: number, action: "keep" | "restore") =>
+    request<void>("POST", `/api/security/changes/${id}/resolve`, { action } satisfies ResolveBody),
   saveKey: (key: string) => request<void>("PUT", "/api/key", { key } satisfies SaveKeyBody),
   deleteKey: () => request<void>("DELETE", "/api/key"),
   skills: () => request<Skill[]>("GET", "/api/skills"),
@@ -337,7 +370,7 @@ export function uploadFile(file: File, onProgress: (fraction: number) => void): 
   const xhr = new XMLHttpRequest();
   const result = new Promise<Upload>((resolve, reject) => {
     xhr.open("POST", `/api/uploads?name=${encodeURIComponent(file.name)}`);
-    xhr.setRequestHeader("Authorization", `Bearer ${token ?? ""}`);
+    for (const [name, value] of Object.entries(authHeaders())) xhr.setRequestHeader(name, value);
     xhr.setRequestHeader("Content-Type", "application/octet-stream");
     xhr.upload.onprogress = (event) => {
       if (event.lengthComputable) onProgress(event.loaded / event.total);
@@ -372,7 +405,7 @@ const pictures = new Map<string, Promise<string>>();
 export function pictureUrl(path: string): Promise<string> {
   let url = pictures.get(path);
   if (!url) {
-    url = fetch(path, { headers: { Authorization: `Bearer ${token ?? ""}` } }).then(async (response) => {
+    url = fetch(path, { headers: authHeaders() }).then(async (response) => {
       if (!response.ok) throw new Error(`picture failed (${response.status})`);
       return URL.createObjectURL(await response.blob());
     });
@@ -396,7 +429,7 @@ export async function fetchTaskFile(taskId: string, path: string, from: "work" |
   const query = new URLSearchParams({ path });
   if (from === "attachments") query.set("from", "attachments");
   const response = await fetch(`/api/tasks/${encodeURIComponent(taskId)}/file?${query.toString()}`, {
-    headers: { Authorization: `Bearer ${token ?? ""}` },
+    headers: authHeaders(),
   });
   if (response.status === 401) throw new AuthError("접근 토큰이 없거나 맞지 않습니다.");
   if (response.status === 413) {
@@ -437,7 +470,7 @@ async function readEvents(
   opened: () => void,
 ): Promise<void> {
   const response = await fetch(path, {
-    headers: { Authorization: `Bearer ${token ?? ""}`, Accept: "text/event-stream" },
+    headers: authHeaders({ Accept: "text/event-stream" }),
     signal,
   });
   if (response.status === 401) throw new AuthError("접근 토큰이 없거나 맞지 않습니다.");

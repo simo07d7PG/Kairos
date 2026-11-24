@@ -214,12 +214,16 @@ desktop = false
 windows_registry = false
 "@
         $env:KAIROS_CONFIG = $config
+        $script:appToken = (1..4 | ForEach-Object { [guid]::NewGuid().ToString('N') }) -join ''
+        $env:KAIROS_APP_TOKEN = $script:appToken
     }
 
+    # The app keeps its access token in memory only. The script chooses it (KAIROS_APP_TOKEN, honored
+    # for tests and CI) instead of reading a file, and checks that no token file was written.
     function ReadToken {
         $tokenFile = Join-Path $script:data 'server-token'
-        if (-not (Test-Path $tokenFile)) { Fail "no token file at $tokenFile" }
-        $script:token = (Get-Content $tokenFile -Raw).Trim()
+        if (Test-Path $tokenFile) { Fail "the app wrote an access token file at $tokenFile" }
+        $script:token = $script:appToken
     }
 
     # ---- (a) visible launch: the existing checks, ended through the quit endpoint ----
@@ -236,6 +240,11 @@ windows_registry = false
     Note "info: version=$($info.version) model=$($info.model) api_key=$($info.api_key) desktop=$($info.desktop)"
     if ($info.version -ne $version) { Fail "version is '$($info.version)', expected '$version'" }
     if ($info.api_key -ne $false) { Fail "api_key is '$($info.api_key)', expected false" }
+    if ($info.security.token.mode -ne 'memory' -or $info.security.token.env_override -ne $true) {
+        Fail "security.token is '$($info.security.token | ConvertTo-Json -Compress)', expected memory mode with the environment override"
+    }
+    if ($info.security.token.guard -ne $false) { Fail 'the app reports a guard secret; only kairos serve has one' }
+    Note "security: $($info.security | ConvertTo-Json -Compress -Depth 5)"
     Note "app: $($info.app | ConvertTo-Json -Compress)"
     if ($info.app.host -ne 'desktop') { Fail "app.host is '$($info.app.host)', expected 'desktop'" }
     foreach ($feature in 'quick_entry', 'quit', 'autostart', 'native_notifications', 'screen_indicator') {

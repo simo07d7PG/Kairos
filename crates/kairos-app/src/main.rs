@@ -2,7 +2,8 @@
 //! web UI in one window.
 //!
 //! The window loads the server over `http://127.0.0.1` with the access token
-//! in the link, as a browser would. The page is an external origin, and no
+//! in the link, as a browser would. The token is made at launch and kept only
+//! in memory (and in that link): no file holds it. The page is an external origin, and no
 //! capability grants it Tauri APIs, so it can only use the HTTP API. What the
 //! page needs from the app (quit, closing the quick-entry window) goes through
 //! token-protected endpoints that call into [`shell::Shell`].
@@ -152,7 +153,15 @@ fn run_app(runtime: Option<tokio::runtime::Runtime>, boot: Result<Boot, String>)
                 let bridge: Arc<dyn kairos_server::AppBridge> = Arc::new(Bridge(shell.clone()));
                 handle.spawn(async move {
                     let listen = Listen::PreferredLocalPort(APP_PORT);
-                    match kairos_server::start_with(&config, config_file, listen, Some(bridge)).await {
+                    match kairos_server::start_with(
+                        &config,
+                        config_file,
+                        listen,
+                        kairos_server::Access::InMemory,
+                        Some(bridge),
+                    )
+                    .await
+                    {
                         Ok(started) => {
                             let url = started.url().to_owned();
                             shell.attach(started.state().clone(), &url, started.activity().clone());

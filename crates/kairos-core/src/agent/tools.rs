@@ -13,7 +13,13 @@ use std::{
 use base64::Engine;
 use kairos_desktop::{Action, Desktop, DesktopError};
 use kairos_llm::{Block, Message, Role, ToolUse};
-use kairos_tools::{editor, mcp, mcp::McpSnapshot, memory, shell, skills};
+use kairos_tools::{
+    editor,
+    isolation::{IsolatedRun, Network},
+    mcp,
+    mcp::McpSnapshot,
+    memory, shell, skills, trust,
+};
 use serde_json::{Value, json};
 use tokio::sync::OwnedMutexGuard;
 
@@ -22,8 +28,11 @@ use super::{
     screens,
 };
 use crate::{
-    config::{DesktopApproval, McpApproval, MemoryApproval, ShellApproval},
-    policy,
+    config::{
+        ClassifierMode, DesktopApproval, IsolationMode, IsolationNetwork, McpApproval,
+        MemoryApproval, ShellApproval,
+    },
+    policy::{self, Concern, Protected, ReviewContext},
     proactive::{
         Origin,
         backlog::{BacklogStore, NewItem, Source},
@@ -33,6 +42,7 @@ use crate::{
         watchers::{WatchKind, WatcherSpec, WatcherStore},
     },
     rules::{self, Probe, RuleOffer, RuleSpec, RuleStore},
+    security::{self, LogEntry},
     toolbox::Toolbox,
 };
 
@@ -183,13 +193,20 @@ pub(super) fn definitions(
     let mut tools = Vec::new();
     // A read-only run cannot tell a harmless command from a harmful one, so it gets no shell.
     if mode != RunMode::ReadOnly {
-        tools.push(json!({
+        let isolated = isolation_active(settings, toolbox);
+        let mut definition = json!({
             "name": SHELL_TOOL,
             "description": format!(
                 "Run a command in {shell_name} and return its output (stdout, stderr and exit code). \
                  Each call starts a new process in the working directory with no standard input, so \
                  interactive prompts fail; pass flags that avoid them. Use it to run programs, builds \
-                 and tests, install tools, and inspect the system. Long output is shortened in the middle."
+                 and tests, install tools, and inspect the system. Long output is shortened in the middle.{}",
+                if isolated {
+                    " Commands run in process isolation: only the working folder can be written, and \
+                     the rest of the user's profile is read-only or hidden."
+                } else {
+                    ""
+                }
             ),
             "input_schema": {
                 "type": "object",
@@ -205,7 +222,16 @@ pub(super) fn definitions(
                 },
                 "required": ["command"],
             },
-        }));
+        });
+        if isolated {
+            definition["input_schema"]["properties"]["outside_sandbox"] = json!({
+                "type": "boolean",
+                "description": "Set true only when the command must change something outside the working \
+                    folder (install a program, edit a file elsewhere). The user is asked to approve it, \
+                    and it then runs outside isolation. Otherwise leave it out.",
+            });
+        }
+        tools.push(definition);
     }
     if let Some(wsl) = toolbox.wsl.as_ref().filter(|_| offered.wsl) {
         tools.push(json!({
@@ -578,6 +604,17 @@ pub(super) fn has_outside_content(messages: &[Message]) -> bool {
     })
 }
 
+/// What a run knows about protecting Kairos's own state.
+#[derive(Clone)]
+pub(super) struct Safety {
+    /// Places commands and editor calls must not reach unnoticed.
+    pub guard: Protected,
+    /// When the run started: scripts changed since then are read before they run.
+    pub run_start: std::time::SystemTime,
+    /// The files and folders compared after commands that run code.
+    pub watched: Vec<PathBuf>,
+}
+
 pub(super) struct Context<'a, H> {
     pub settings: &'a Settings,
     pub toolbox: &'a Toolbox,
@@ -604,6 +641,7 @@ pub(super) struct Context<'a, H> {
     /// The call comes from a helper: memory and skills are read-only, and
     /// rules chosen for the conversation are looked up in the host as well.
     pub is_helper: bool,
+    pub safety: Safety,
 }
 
 impl<H> Context<'_, H> {
@@ -760,7 +798,17 @@ async fn dispatch<H: Host>(
     if tool.toolset == Some(COMPUTER_TOOLSET) {
         run_computer(ctx, state, tool.name, tool.input).await
     } else if tool.name.starts_with(mcp::TOOL_PREFIX) {
-        run_mcp(ctx, state, tool.name, tool.input).await
+        let step = run_mcp(ctx, state, tool.name, tool.input).await;
+        // A connected tool that may change things can reach the protected files too.
+        let read_only =
+            ctx.mcp.and_then(|snapshot| snapshot.find(tool.name)).is_some_and(|t| t.read_only);
+        match (step, read_only) {
+            (Step::Done { content, is_error }, false) => match tamper_notice(ctx) {
+                Some(notice) => Step::Done { content: append_note(content, &notice), is_error },
+                None => Step::Done { content, is_error },
+            },
+            (step, _) => step,
+        }
     } else {
         match tool.name {
             SHELL_TOOL => run_shell(ctx, state, tool.input, false).await.into(),
@@ -848,6 +896,40 @@ fn declined() -> String {
     "The user declined this action. Do not try it again; take another approach, or explain in your report what is blocked.".to_owned()
 }
 
+/// Whether shell commands run in process isolation for this run.
+pub(super) fn isolation_active(settings: &Settings, toolbox: &Toolbox) -> bool {
+    settings.security.isolation == IsolationMode::Auto && toolbox.isolation.status().is_available()
+}
+
+/// Reads a command the way the settings ask: which kinds of action it takes,
+/// and which reasons always need approval.
+fn review<H>(ctx: &Context<'_, H>, command: &str) -> policy::Review {
+    let security = &ctx.settings.security;
+    policy::review_command(
+        command,
+        &ReviewContext {
+            workdir: ctx.workdir,
+            run_start: Some(ctx.safety.run_start),
+            extended: security.classifier == ClassifierMode::Extended,
+            protected: security.protect_state.then_some(&ctx.safety.guard),
+        },
+    )
+}
+
+/// The network an isolated command gets.
+fn isolation_network(settings: &Settings) -> Network {
+    match settings.security.isolation_network {
+        IsolationNetwork::Allow => Network::Allow,
+        IsolationNetwork::Deny => Network::Deny,
+        IsolationNetwork::Listed => Network::Only(settings.security.isolation_hosts.clone()),
+    }
+}
+
+/// Text appended to an isolated command's failure, so the model knows why and what to do.
+const ISOLATION_HINT: &str = "[This command ran in process isolation: only the working folder can be written and \
+the Kairos data folder is hidden. If it has to change something elsewhere, call `shell` again with \
+`outside_sandbox: true`; the user is asked first.]";
+
 async fn run_shell<H: Host>(
     ctx: &Context<'_, H>,
     state: &mut TaskState,
@@ -877,26 +959,44 @@ async fn run_shell<H: Host>(
         Some(distro) => format!("bash in WSL ({distro})"),
         None => shell::shell_name().to_owned(),
     };
-    let found = policy::classify_command(command);
+    let reviewed = review(ctx, command);
+    let found = reviewed.categories;
     let mut reasons: Vec<String> = found
         .iter()
         .filter(|category| ctx.settings.require_approval.contains(category))
         .map(|category| category.to_string())
         .collect();
+    // Reasons of their own: always asked, whatever the settings say, and no rule covers them.
+    reasons.extend(reviewed.concerns.iter().map(|concern| concern.reason().to_owned()));
+    let flagged = !reviewed.concerns.is_empty();
+    // Commands that need approval for a real reason cannot stay inside isolation, and a
+    // command may ask to leave it; both are said on the approval card.
+    let isolated = !wsl && isolation_active(ctx.settings, ctx.toolbox);
+    let asks_to_leave =
+        isolated && input.get("outside_sandbox").and_then(Value::as_bool) == Some(true);
+    if asks_to_leave {
+        reasons.push(LEAVES_ISOLATION.to_owned());
+    }
+    let leaves_isolation = isolated && !reasons.is_empty();
     let every_command = reasons.is_empty() && ctx.settings.shell_approval == ShellApproval::Ask;
     if every_command {
         reasons.push("every shell command needs approval".to_owned());
     }
     if !reasons.is_empty() {
-        // Rules never override a review of every command.
-        let rules_apply = ctx.settings.shell_approval == ShellApproval::Auto;
+        // Rules never override a review of every command, a flagged command, or a request to leave isolation.
+        let rules_apply =
+            ctx.settings.shell_approval == ShellApproval::Auto && !flagged && !asks_to_leave;
         let offer = match (rules_apply, wsl) {
             (false, _) => None,
             (true, false) => rules::offer_shell(command, &found),
             (true, true) => rules::offer_wsl_shell(command, &found),
         };
-        let request =
-            ApprovalRequest { action: format!("Run in {shell_label}: {command}"), reasons, offer };
+        let place = if leaves_isolation { " (outside isolation)" } else { "" };
+        let request = ApprovalRequest {
+            action: format!("Run in {shell_label}{place}: {command}"),
+            reasons,
+            offer,
+        };
         let probe = rules_apply.then_some(if wsl {
             Probe::WslShell { command, categories: &found }
         } else {
@@ -907,14 +1007,107 @@ async fn run_shell<H: Host>(
         }
     }
 
+    let contained = isolated && !leaves_isolation;
     let result = match distro {
         Some(distro) => shell::run_wsl(distro, command, ctx.workdir, timeout).await,
+        None if contained => {
+            ctx.toolbox
+                .isolation
+                .run(IsolatedRun {
+                    command,
+                    workdir: ctx.workdir,
+                    writable: vec![ctx.workdir.to_path_buf()],
+                    denied: ctx.protected.clone(),
+                    network: isolation_network(ctx.settings),
+                    timeout,
+                })
+                .await
+        }
         None => shell::run(command, ctx.workdir, timeout).await,
     };
-    match result {
+    let outcome = match result {
         Ok(output) if output.timed_out => Err(output.render(timeout)),
-        Ok(output) => Ok(output.render(timeout)),
+        Ok(output) => {
+            let mut text = output.render(timeout);
+            if contained && !output.success() {
+                text.push('\n');
+                text.push_str(ISOLATION_HINT);
+            }
+            Ok(text)
+        }
         Err(error) => Err(format!("Cannot start {shell_label}: {error}")),
+    };
+    with_tamper_notice(ctx, outcome)
+}
+
+/// The reason shown when a command is allowed to leave process isolation.
+const LEAVES_ISOLATION: &str = "runs outside isolation";
+
+/// Compares the protected files after a call that ran code, tells the user
+/// about any change nobody announced, and tells the model.
+fn tamper_notice<H: Host>(ctx: &Context<'_, H>) -> Option<String> {
+    if !ctx.settings.security.tamper_check || ctx.safety.watched.is_empty() {
+        return None;
+    }
+    let mut kinds: Vec<&str> = Vec::new();
+    for report in trust::scan(&ctx.safety.watched) {
+        match report {
+            trust::Report::Tampered(change) => {
+                security::record(
+                    &ctx.data_root,
+                    &LogEntry::new(
+                        "tamper",
+                        change.kind,
+                        &change.files,
+                        Some(ctx.task_id),
+                        Some(change.id),
+                    ),
+                );
+                ctx.host.event(AgentEvent::Tamper {
+                    id: change.id,
+                    kind: change.kind.as_str(),
+                    files: &change.files,
+                    can_restore: change.can_restore,
+                });
+                kinds.push(change.kind.as_str());
+            }
+            trust::Report::Adopted(change) => security::record(
+                &ctx.data_root,
+                &LogEntry::new("edited", change.kind, &change.files, None, None),
+            ),
+        }
+    }
+    (!kinds.is_empty()).then(|| {
+        format!(
+            "[Kairos notice: that call changed Kairos's own protected files ({}). The user has been \
+             alerted. Until they decide, Kairos will not trust the changed files: do not rely on them \
+             and do not edit them again.]",
+            kinds.join(", ")
+        )
+    })
+}
+
+/// Adds a line of text to a tool result's content.
+fn append_note(content: Value, note: &str) -> Value {
+    match content {
+        Value::String(text) => Value::String(format!("{text}\n{note}")),
+        Value::Array(mut blocks) => {
+            blocks.push(json!({"type": "text", "text": note}));
+            Value::Array(blocks)
+        }
+        other => other,
+    }
+}
+
+/// Adds the tamper notice, if there is one, to a tool result.
+fn with_tamper_notice<H: Host>(
+    ctx: &Context<'_, H>,
+    result: Result<String, String>,
+) -> Result<String, String> {
+    let Some(notice) = tamper_notice(ctx) else { return result };
+    match result {
+        Ok(text) => Ok(format!("{text}\n{notice}")),
+        Err(text) => Err(format!("{text}\n{notice}")),
     }
 }
 
@@ -924,24 +1117,36 @@ async fn run_editor<H: Host>(
     input: &Value,
 ) -> Result<String, String> {
     let command = editor::Command::parse(input)?;
-    if command.writes() {
-        let target = ctx.editor.resolve(command.path());
-        if !ctx.editor.is_inside_root(&target) {
-            if ctx.mode == RunMode::ReadOnly {
-                return Err(READ_ONLY_REFUSAL.to_owned());
-            }
-            let request = ApprovalRequest {
-                action: format!("File editor: {}", command.summary()),
-                reasons: vec!["writes outside the working directory".to_owned()],
-                offer: rules::offer_folder(&target, &ctx.protected),
-            };
-            let probe = Probe::Folder { target: &target, protected: &ctx.protected };
-            if !confirm(ctx, state, request, Some(probe)).await {
-                return Err(declined());
-            }
+    let target = ctx.editor.resolve(command.path());
+    // Kairos's own state (reads too: the access token lives there) always asks, and no rule covers it.
+    if ctx.settings.security.protect_state && ctx.safety.guard.contains_path(&target) {
+        if ctx.mode == RunMode::ReadOnly {
+            return Err(READ_ONLY_REFUSAL.to_owned());
+        }
+        let request = ApprovalRequest {
+            action: format!("File editor: {}", command.summary()),
+            reasons: vec![Concern::Protected.reason().to_owned()],
+            offer: None,
+        };
+        if !confirm(ctx, state, request, None).await {
+            return Err(declined());
+        }
+    } else if command.writes() && !ctx.editor.is_inside_root(&target) {
+        if ctx.mode == RunMode::ReadOnly {
+            return Err(READ_ONLY_REFUSAL.to_owned());
+        }
+        let request = ApprovalRequest {
+            action: format!("File editor: {}", command.summary()),
+            reasons: vec!["writes outside the working directory".to_owned()],
+            offer: rules::offer_folder(&target, &ctx.protected),
+        };
+        let probe = Probe::Folder { target: &target, protected: &ctx.protected };
+        if !confirm(ctx, state, request, Some(probe)).await {
+            return Err(declined());
         }
     }
-    ctx.editor.execute(&command)
+    let result = ctx.editor.execute(&command);
+    if command.writes() { with_tamper_notice(ctx, result) } else { result }
 }
 
 async fn ask_user<H: Host>(ctx: &Context<'_, H>, input: &Value) -> Result<String, String> {
@@ -966,6 +1171,8 @@ fn notify_user<H: Host>(
     ctx.host.event(AgentEvent::Notice { title: &note.title, body: &note.body });
     Ok("The user was notified.".to_owned())
 }
+
+const UNTRUSTED_FILE: &str = "Not available: this file was changed by a command, not by Kairos or the user, and it is not trusted until the user confirms the change.";
 
 const HELPER_READ_ONLY: &str = "Not allowed: memory and skills are read-only for helpers. Put what is worth keeping in your final report; the lead decides what to save.";
 
@@ -1141,6 +1348,15 @@ async fn run_memory<H: Host>(ctx: &Context<'_, H>, state: &mut TaskState, input:
     if ctx.is_helper && memory::is_write(input) {
         return text(HELPER_READ_ONLY, true);
     }
+    // A note that changed without Kairos or the user writing it is not read until confirmed.
+    if let Some(path) = input.get("path").and_then(Value::as_str)
+        && !memory::is_write(input)
+        && trust::changed_files(root)
+            .iter()
+            .any(|file| file == memory::relative_path(path).trim_matches('/'))
+    {
+        return text(UNTRUSTED_FILE, true);
+    }
     if let Some(preview) = memory::write_preview(input, MEMORY_PREVIEW_CHARS) {
         let reason = match ctx.settings.memory_approval {
             MemoryApproval::Auto => None,
@@ -1196,6 +1412,12 @@ async fn run_skill<H: Host>(
     }
     if ctx.is_helper && skills::is_write(input) {
         return Err(HELPER_READ_ONLY.to_owned());
+    }
+    if let Some(name) = input.get("name").and_then(Value::as_str)
+        && !skills::is_write(input)
+        && trust::changed_files(root).iter().any(|file| file.split('/').next() == Some(name))
+    {
+        return Err(UNTRUSTED_FILE.to_owned());
     }
     if let Some(preview) = skills::write_preview(input, MEMORY_PREVIEW_CHARS) {
         let reason = match ctx.settings.memory_approval {

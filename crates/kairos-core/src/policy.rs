@@ -1,12 +1,80 @@
 //! Decides which tool calls need the user's approval.
 //!
-//! Shell commands are free text, so [`classify_command`] can only look for
-//! well-known programs and phrases. It catches common cases (deleting
-//! files, pushing code, sending HTTP data, changing the system) but it is
-//! not a security boundary: a determined or obfuscated command can slip
-//! past it. Setting `policy.shell = "ask"` reviews every command.
+//! Shell commands are free text, so [`review_command`] can only read them
+//! for what they show. The base pass looks for well-known programs and
+//! phrases (deleting files, pushing code, sending HTTP data, changing the
+//! system). The extended pass in [`indirect`] also reads code passed on the
+//! command line, encoded commands, scripts the task wrote in this run,
+//! download-and-run, obfuscation, git, archives and credential places. Unknown
+//! is not safe: ambiguous inline code asks, and a command that looks built to
+//! hide what it does asks under a reason of its own that no rule can cover.
+//! None of this is a security boundary: a determined command can slip past.
+//! Setting `policy.shell = "ask"` reviews every command.
+
+mod indirect;
+pub mod protect;
+#[cfg(test)]
+mod review_tests;
+
+use std::{path::Path, time::SystemTime};
+
+pub use indirect::Concern;
+pub use protect::{Protected, register_listen_addr};
 
 use crate::config::ApprovalCategory;
+
+/// Where a command runs and what is known about the run, for reading it.
+#[derive(Debug, Clone, Copy)]
+pub struct ReviewContext<'a> {
+    /// The working folder; empty when unknown (no checks that need it).
+    pub workdir: &'a Path,
+    /// When this run started: script files changed since then are read.
+    pub run_start: Option<SystemTime>,
+    /// Read inline code, encoded commands and scripts too (`policy.classifier`).
+    pub extended: bool,
+    /// Kairos's own state; commands that name it need approval.
+    pub protected: Option<&'a Protected>,
+}
+
+impl ReviewContext<'_> {
+    /// Text only: no files are read and nothing is protected.
+    pub fn text_only() -> ReviewContext<'static> {
+        ReviewContext { workdir: Path::new(""), run_start: None, extended: true, protected: None }
+    }
+}
+
+/// What reading a command found.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Review {
+    /// The kinds of action the settings may ask about.
+    pub categories: Vec<ApprovalCategory>,
+    /// Reasons that always ask and that no rule covers.
+    pub concerns: Vec<Concern>,
+}
+
+/// Reads `command` for the kinds of action it appears to take and for the
+/// reasons that always need approval.
+pub fn review_command(command: &str, ctx: &ReviewContext<'_>) -> Review {
+    let mut found = indirect::Found::default();
+    for category in classify_base(command) {
+        found.category(category);
+    }
+    if ctx.extended {
+        indirect::scan(command, ctx, 0, &mut found);
+    }
+    if let Some(protected) = ctx.protected
+        && protected.matches_command(command)
+    {
+        found.concern(Concern::Protected);
+    }
+    Review { categories: found.categories, concerns: found.concerns }
+}
+
+/// The concerns that need no knowledge of this machine: what a rule must
+/// never cover. Rules compare against this on top of their own checks.
+pub fn static_concerns(command: &str) -> Vec<Concern> {
+    review_command(command, &ReviewContext::text_only()).concerns
+}
 
 const DELETE_PROGRAMS: &[&str] = &[
     "rm",
@@ -158,8 +226,14 @@ const SYSTEM_PHRASES: &[&str] = &[
     "dd if=",
 ];
 
-/// Approval categories a shell command appears to fall into.
+/// Approval categories a shell command appears to fall into, with everything
+/// the extended pass can read from the text alone.
 pub fn classify_command(command: &str) -> Vec<ApprovalCategory> {
+    review_command(command, &ReviewContext::text_only()).categories
+}
+
+/// The base pass: well-known programs and phrases only.
+fn classify_base(command: &str) -> Vec<ApprovalCategory> {
     let tokens = tokenize(command);
     let joined = format!(" {} ", tokens.join(" "));
     let has_program = |list: &[&str]| tokens.iter().any(|token| list.contains(&token.as_str()));
