@@ -229,7 +229,7 @@ export function SettingsSecurity({ info, onChanged, onAuthError }: { info: Info;
       </section>
 
       <section className="setting-group" aria-label="최근 변경 감지">
-        <h3>최근 변경 감지</h3>
+        <h3>최근 변경 감지와 원격 접속 기록</h3>
         {events.length === 0 ? (
           <p className="hint">아직 감지된 변경이 없습니다.</p>
         ) : (
@@ -240,8 +240,16 @@ export function SettingsSecurity({ info, onChanged, onAuthError }: { info: Info;
                 <li key={`${event.time}-${index}`} className={isOpen ? "open" : ""}>
                   <span className="event-time">{when(event.time)}</span>
                   <span className="event-what">
-                    <strong>{TAMPER_KIND_LABEL[event.kind] ?? event.kind_label}</strong> · {eventLabel(event)}
-                    {event.files.length > 0 && <span className="hint"> · {event.files.slice(0, 3).join(", ")}</span>}
+                    {event.event === "remote" ? (
+                      <>
+                        <strong>원격 접속</strong> · {event.files[0] ?? ""}
+                      </>
+                    ) : (
+                      <>
+                        <strong>{TAMPER_KIND_LABEL[event.kind] ?? event.kind_label}</strong> · {eventLabel(event)}
+                        {event.files.length > 0 && <span className="hint"> · {event.files.slice(0, 3).join(", ")}</span>}
+                      </>
+                    )}
                   </span>
                   {isOpen && event.id !== null && (
                     <button type="button" className="secondary" onClick={() => setReviewing(reviewing === event.id ? null : event.id)}>

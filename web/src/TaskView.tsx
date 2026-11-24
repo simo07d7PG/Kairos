@@ -15,7 +15,7 @@ import { ResultFiles } from "./ResultFiles";
 import { ScreenViewer } from "./Screens";
 import { DelegateGroup } from "./Helpers";
 import { StepGroup } from "./Steps";
-import { AuthError, api, followTask } from "./api";
+import { AuthError, api, followTask, isRemote } from "./api";
 import { STATUS_LABEL, displayTitle, formatCost, statusTone } from "./format";
 import { Icon } from "./icons";
 import { originTag } from "./proactiveFormat";
@@ -302,6 +302,8 @@ export function TaskView({ taskId, dataDir, projects, info, find, onAuthError, o
 
   const waiting = summary.status === "waiting_approval" || summary.status === "waiting_answer";
   const resumable = RESUMABLE.has(summary.status);
+  // A paired phone reads, answers, steers and stops; renaming, rules, folders and deleting stay at the PC.
+  const remote = isRemote();
   const approve = (id: number, approved: boolean, remember?: Remember) =>
     void run(() => api.approve(taskId, id, approved, remember ?? null));
   const answer = (id: number, text: string) => void run(() => api.answer(taskId, id, text));
@@ -321,22 +323,24 @@ export function TaskView({ taskId, dataDir, projects, info, find, onAuthError, o
         ) : (
           <h1
             className="conv-name"
-            title={`${summary.prompt}\n(두 번 눌러 이름 바꾸기)`}
-            onDoubleClick={() => setRenaming(true)}
+            title={remote ? summary.prompt : `${summary.prompt}\n(두 번 눌러 이름 바꾸기)`}
+            onDoubleClick={remote ? undefined : () => setRenaming(true)}
           >
             {displayTitle(summary)}
           </h1>
         )}
-        <button
-          type="button"
-          className={`icon-button star-button ${summary.starred ? "on" : ""}`}
-          aria-pressed={summary.starred}
-          aria-label={summary.starred ? "즐겨찾기 해제" : "즐겨찾기"}
-          title={summary.starred ? "즐겨찾기 해제" : "즐겨찾기"}
-          onClick={() => void patch({ starred: !summary.starred })}
-        >
-          <Icon name="star" size={17} filled={summary.starred} />
-        </button>
+        {!remote && (
+          <button
+            type="button"
+            className={`icon-button star-button ${summary.starred ? "on" : ""}`}
+            aria-pressed={summary.starred}
+            aria-label={summary.starred ? "즐겨찾기 해제" : "즐겨찾기"}
+            title={summary.starred ? "즐겨찾기 해제" : "즐겨찾기"}
+            onClick={() => void patch({ starred: !summary.starred })}
+          >
+            <Icon name="star" size={17} filled={summary.starred} />
+          </button>
+        )}
         {originTag(summary.origin) && (
           <span className={`chip origin-chip ${summary.origin}`} title={originTag(summary.origin)?.title}>
             {originTag(summary.origin)?.label}
@@ -352,6 +356,7 @@ export function TaskView({ taskId, dataDir, projects, info, find, onAuthError, o
           </span>
         )}
         <TaskMenu
+          remote={remote}
           projects={projects}
           projectId={summary.project_id}
           starred={summary.starred}
@@ -363,7 +368,7 @@ export function TaskView({ taskId, dataDir, projects, info, find, onAuthError, o
           workdir={summary.workdir}
           askEveryCommand={summary.ask_every_command}
           optionsSummary={info ? summarizeOptions(summary.options ?? {}, info) : ""}
-          onOptions={info ? () => setOptionsOpen(true) : null}
+          onOptions={info && !remote ? () => setOptionsOpen(true) : null}
           canResume={resumable}
           canDelete={!active}
           onMakeSchedule={() =>
@@ -391,7 +396,7 @@ export function TaskView({ taskId, dataDir, projects, info, find, onAuthError, o
             attachments={summary.attachments ?? []}
             onPreview={previewAttachment}
             redo={
-              lastUser === -1 && !active
+              lastUser === -1 && !active && !remote
                 ? {
                     editing: redo === "edit",
                     busy: sending,
@@ -408,7 +413,7 @@ export function TaskView({ taskId, dataDir, projects, info, find, onAuthError, o
               taskId={taskId}
               block={block}
               redoUser={
-                block.kind === "user" && index === lastUser && !active
+                block.kind === "user" && index === lastUser && !active && !remote
                   ? {
                       editing: redo === "edit",
                       busy: sending,
@@ -419,7 +424,7 @@ export function TaskView({ taskId, dataDir, projects, info, find, onAuthError, o
                   : null
               }
               redoAnswer={
-                block.kind === "text" && index === lastAnswer && index > lastUser && !active
+                block.kind === "text" && index === lastAnswer && index > lastUser && !active && !remote
                   ? {
                       confirming: redo === "regenerate",
                       busy: sending,
@@ -810,6 +815,7 @@ function BlockView({
 }
 
 function TaskMenu({
+  remote,
   projects,
   projectId,
   starred,
@@ -829,6 +835,8 @@ function TaskMenu({
   onOpenFolder,
   onDelete,
 }: {
+  /** A paired phone: only the actions it may use are offered. */
+  remote: boolean;
   projects: Project[];
   projectId: string | null;
   starred: boolean;
@@ -893,34 +901,40 @@ function TaskMenu({
       </button>
       {open && (
         <div className="menu" role="menu">
-          <div className="menu-info">
-            <span className="menu-info-label">작업 폴더</span>
-            <code>{workdir}</code>
-            {askEveryCommand && <span className="menu-info-label">모든 명령을 실행 전에 확인합니다</span>}
-            <span className="menu-info-label">옵션</span>
-            <span className="menu-info-value">{optionsSummary || "기본 설정을 따릅니다"}</span>
-          </div>
+          {!remote && (
+            <div className="menu-info">
+              <span className="menu-info-label">작업 폴더</span>
+              <code>{workdir}</code>
+              {askEveryCommand && <span className="menu-info-label">모든 명령을 실행 전에 확인합니다</span>}
+              <span className="menu-info-label">옵션</span>
+              <span className="menu-info-value">{optionsSummary || "기본 설정을 따릅니다"}</span>
+            </div>
+          )}
           {onOptions && (
             <button type="button" role="menuitem" onClick={item(onOptions)}>
               <Icon name="sliders" size={16} /> 이 대화의 옵션…
             </button>
           )}
-          <button type="button" role="menuitem" onClick={item(onRename)}>
-            <Icon name="pencil" size={16} /> 이름 바꾸기
-          </button>
-          <button type="button" role="menuitem" onClick={item(onStar)}>
-            <Icon name="star" size={16} filled={starred} /> {starred ? "즐겨찾기 해제" : "즐겨찾기에 추가"}
-          </button>
-          <button type="button" role="menuitem" onClick={item(onMakeSchedule)}>
-            <Icon name="clock" size={16} /> 예약으로 만들기
-          </button>
+          {!remote && (
+            <>
+              <button type="button" role="menuitem" onClick={item(onRename)}>
+                <Icon name="pencil" size={16} /> 이름 바꾸기
+              </button>
+              <button type="button" role="menuitem" onClick={item(onStar)}>
+                <Icon name="star" size={16} filled={starred} /> {starred ? "즐겨찾기 해제" : "즐겨찾기에 추가"}
+              </button>
+              <button type="button" role="menuitem" onClick={item(onMakeSchedule)}>
+                <Icon name="clock" size={16} /> 예약으로 만들기
+              </button>
+            </>
+          )}
           <button type="button" role="menuitem" onClick={item(onCopy)}>
             <Icon name="copy" size={16} /> 대화 복사
           </button>
           <button type="button" role="menuitem" onClick={item(onExport)}>
             <Icon name="download" size={16} /> 내보내기 (.md)
           </button>
-          {(projects.length > 0 || projectId) && (
+          {!remote && (projects.length > 0 || projectId) && (
             <>
               <p className="menu-heading">프로젝트로 이동</p>
               {projects.map((project) => (
@@ -942,16 +956,20 @@ function TaskMenu({
               )}
             </>
           )}
-          <div className="menu-sep" />
-          <button type="button" role="menuitem" onClick={item(onOpenFolder)}>
-            <Icon name="external" size={16} /> 작업 폴더 열기
-          </button>
+          {!remote && (
+            <>
+              <div className="menu-sep" />
+              <button type="button" role="menuitem" onClick={item(onOpenFolder)}>
+                <Icon name="external" size={16} /> 작업 폴더 열기
+              </button>
+            </>
+          )}
           {canResume && (
             <button type="button" role="menuitem" onClick={item(onResume)}>
               <Icon name="refresh" size={16} /> 이어서 진행
             </button>
           )}
-          {canDelete && (
+          {canDelete && !remote && (
             <button type="button" role="menuitem" className="danger-item" onClick={item(onDelete)}>
               <Icon name="trash" size={16} /> 삭제
             </button>

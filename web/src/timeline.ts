@@ -60,11 +60,13 @@ export type Item =
       offer: RuleOffer | null;
       approved: boolean | null;
       remember: Remember | null;
+      /** The paired device that decided, when it was not the PC. */
+      via: string | null;
       /** The helper that asks, if it is not the conversation's own run. */
       helper: HelperLabel | null;
     }
   | { kind: "auto"; action: string; rule: RuleSpec; scope: RuleScopeView }
-  | { kind: "question"; id: number; question: string; answered: boolean; answer: string | null }
+  | { kind: "question"; id: number; question: string; answered: boolean; answer: string | null; via: string | null }
   | { kind: "notice"; text: string }
   | {
       kind: "tamper";
@@ -171,6 +173,7 @@ export function apply(timeline: Timeline, event: TaskEvent): Timeline {
         offer: event.offer ?? null,
         approved: null,
         remember: null,
+        via: null,
         helper,
       });
       if (helper) changeHelper(items, helper.id, (view) => ({ ...view, waiting: view.waiting + 1 }));
@@ -180,7 +183,7 @@ export function apply(timeline: Timeline, event: TaskEvent): Timeline {
       for (let i = items.length - 1; i >= 0; i--) {
         const item = items[i];
         if (item?.kind === "approval" && item.id === event.id) {
-          items[i] = { ...item, approved: event.approved, remember: event.remember ?? null };
+          items[i] = { ...item, approved: event.approved, remember: event.remember ?? null, via: event.via ?? null };
           if (item.helper) changeHelper(items, item.helper.id, (view) => ({ ...view, waiting: Math.max(0, view.waiting - 1) }));
           break;
         }
@@ -235,13 +238,13 @@ export function apply(timeline: Timeline, event: TaskEvent): Timeline {
       items.push({ kind: "auto", action: event.action, rule: event.rule, scope: event.scope });
       break;
     case "question_asked":
-      items.push({ kind: "question", id: event.id, question: event.question, answered: false, answer: null });
+      items.push({ kind: "question", id: event.id, question: event.question, answered: false, answer: null, via: null });
       break;
     case "question_answered":
       for (let i = items.length - 1; i >= 0; i--) {
         const item = items[i];
         if (item?.kind === "question" && item.id === event.id) {
-          items[i] = { ...item, answered: true, answer: event.answer };
+          items[i] = { ...item, answered: true, answer: event.answer, via: event.via ?? null };
           break;
         }
       }

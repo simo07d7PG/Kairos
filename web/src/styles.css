@@ -185,7 +185,7 @@ kbd {
   position: absolute;
   top: 8px;
   left: 10px;
-  z-index: 5;
+  z-index: 14;
 }
 
 .backdrop {
@@ -6342,5 +6342,643 @@ code.wrap {
   .voice-button.listening,
   .voice-dot.on {
     animation: none;
+  }
+}
+
+/* ------------------------------------------------------------------------------------------
+   원격 접속: the settings screen, the pairing page and the "이 기기" sheet.
+   ------------------------------------------------------------------------------------------ */
+.pairing-card {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 20px;
+  align-items: start;
+}
+
+.pairing-qr {
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: #fff;
+  line-height: 0;
+}
+
+.pairing-qr img {
+  display: block;
+  width: 224px;
+  height: 224px;
+  max-width: 100%;
+}
+
+.pairing-step {
+  margin: 0 0 6px;
+  font-size: 14px;
+}
+
+.pairing-url {
+  margin: 0 0 10px;
+  word-break: break-all;
+}
+
+.pairing-code {
+  margin: 4px 0 8px;
+  font: 600 34px/1.1 var(--font-mono);
+  letter-spacing: 0.08em;
+  color: var(--accent);
+  user-select: all;
+}
+
+.fingerprint {
+  margin: 0 0 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--code-bg);
+  overflow-wrap: anywhere;
+}
+
+.fingerprint code {
+  font: 500 13px/1.6 var(--font-mono);
+  letter-spacing: 0.02em;
+}
+
+.danger-text {
+  color: var(--bad);
+}
+
+.device-list {
+  margin: 0 0 8px;
+  padding: 0;
+  list-style: none;
+}
+
+.device-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.device-row:last-child {
+  border-bottom: 0;
+}
+
+.device-main {
+  flex: 1;
+  min-width: 0;
+}
+
+.device-title {
+  margin: 0 0 2px;
+  font-weight: 600;
+}
+
+.device-main .hint {
+  margin: 0;
+}
+
+.device-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.device-rename {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.device-rename input {
+  flex: 1;
+  min-width: 140px;
+}
+
+.audit-list .event-what {
+  overflow-wrap: anywhere;
+}
+
+/* The pairing page a phone shows before it is paired. */
+.pair-page {
+  margin-top: 8vh;
+}
+
+.pair-page h1 {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.pair-page .mark {
+  width: 28px;
+  height: 28px;
+}
+
+.pair-form {
+  display: grid;
+  gap: 8px;
+  margin: 20px 0;
+}
+
+.pair-form label {
+  font-size: 14px;
+  color: var(--muted);
+}
+
+.pair-form input {
+  width: 100%;
+  min-height: 48px;
+  padding: 0 14px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface);
+  color: var(--fg);
+  font: inherit;
+  font-size: 16px;
+}
+
+.pair-form .pair-code {
+  font: 600 28px/1 var(--font-mono);
+  letter-spacing: 0.12em;
+  text-align: center;
+}
+
+.pair-submit {
+  min-height: 48px;
+  margin-top: 8px;
+  font-size: 16px;
+}
+
+/* "이 기기" opens from the bottom on a phone. */
+.sheet-overlay {
+  align-items: flex-end;
+  padding: 0;
+}
+
+.sheet {
+  width: min(560px, 100%);
+  max-height: 92dvh;
+  padding: 16px 20px calc(20px + env(safe-area-inset-bottom));
+  overflow-y: auto;
+  border: 1px solid var(--line);
+  border-radius: 16px 16px 0 0;
+  background: var(--surface);
+  box-shadow: var(--shadow-card);
+}
+
+.sheet:focus {
+  outline: none;
+}
+
+.sheet-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.sheet h2 {
+  margin: 0;
+  font-size: 18px;
+}
+
+.sheet h3 {
+  margin: 18px 0 6px;
+  font-size: 14px;
+}
+
+.device-name {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 12px 0 4px;
+  font-size: 16px;
+}
+
+.can-list {
+  margin: 0;
+  padding-left: 20px;
+  font-size: 14px;
+  line-height: 1.7;
+}
+
+.can-list.off {
+  color: var(--muted);
+}
+
+.sheet-signout {
+  width: 100%;
+  min-height: 48px;
+  margin-top: 20px;
+}
+
+/* A task is waiting for the user's answer, whatever the page shows. */
+.attention-banner {
+  position: sticky;
+  top: 0;
+  z-index: 12;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: calc(8px + env(safe-area-inset-top)) 16px 8px;
+  border-bottom: 1px solid var(--attention-line);
+  background: var(--attention-soft);
+  color: var(--attention);
+}
+
+.attention-text {
+  flex: 1;
+  min-width: 0;
+  font-size: 14px;
+}
+
+.attention-dot {
+  flex: none;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--attention-line);
+  animation: attention-pulse 1.6s ease-in-out infinite;
+}
+
+@keyframes attention-pulse {
+  50% {
+    opacity: 0.35;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .attention-dot {
+    animation: none;
+  }
+}
+
+@media (max-width: 760px) {
+  .pairing-card {
+    grid-template-columns: minmax(0, 1fr);
+    justify-items: center;
+  }
+
+  .pairing-info {
+    width: 100%;
+  }
+
+  .device-row {
+    flex-wrap: wrap;
+  }
+
+  .device-actions {
+    width: 100%;
+  }
+}
+
+/* The main area stacks the attention banner (paired phones) over the view. */
+.main {
+  flex-direction: column;
+}
+
+.main-body {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+}
+
+.main-body {
+  position: relative;
+}
+
+/* ------------------------------------------------------------------------------------------
+   Phones: 360-430px wide, portrait and landscape, touch only.
+   ------------------------------------------------------------------------------------------ */
+html {
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
+
+@media (pointer: coarse) {
+  /* The page itself never pulls, bounces or scrolls sideways; only its panes scroll. */
+  html,
+  body {
+    overscroll-behavior: none;
+    overflow-x: hidden;
+  }
+
+  .conv-scroll,
+  .home,
+  .panel-page,
+  .conversations,
+  .panel-body,
+  .preview-body,
+  .sheet,
+  .menu {
+    overscroll-behavior: contain;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  button,
+  a,
+  summary,
+  label,
+  select {
+    touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  /* 16px keeps iOS from zooming the page when a field is focused. */
+  input,
+  textarea,
+  select,
+  .chat-composer textarea,
+  .prompt-card textarea {
+    font-size: 16px;
+  }
+
+  /* Touch targets of at least 44 x 44. */
+  .icon-button,
+  .attach-button,
+  .send-button,
+  .voice-button,
+  .mic-button {
+    width: 44px;
+    height: 44px;
+  }
+
+  .chip-button,
+  .secondary,
+  .primary,
+  .danger,
+  .compact,
+  .compact-button,
+  .new-chat,
+  .settings-button,
+  .side-nav-button,
+  .conv-row,
+  .project-button,
+  .menu button,
+  .panel-nav button,
+  .hit-row,
+  .suggestion {
+    min-height: 44px;
+  }
+
+  .search input {
+    min-height: 40px;
+  }
+
+  /* Small text buttons keep their look and get a larger area to hit. */
+  .copy-button,
+  .link,
+  .step-toggle,
+  .rf-name,
+  button.file-chip,
+  button.sent-picture,
+  .path-chip,
+  .jump {
+    position: relative;
+  }
+
+  .copy-button::after,
+  .link::after {
+    content: "";
+    position: absolute;
+    inset: -12px -8px;
+  }
+
+  .answer-actions,
+  .turn-actions {
+    gap: 4px;
+  }
+
+  .rf-name {
+    min-height: 44px;
+  }
+
+  .switch-row input[type="checkbox"] {
+    min-width: 44px;
+    min-height: 28px;
+  }
+}
+
+@media (max-width: 760px) {
+  /* The app is as tall as what is visible, so the composer sits above the keyboard. */
+  .app,
+  html,
+  body,
+  #root {
+    height: 100%;
+  }
+
+  @supports (height: 100dvh) {
+    html,
+    body,
+    #root,
+    .app {
+      height: 100dvh;
+    }
+  }
+
+  .app {
+    height: var(--vvh, 100dvh);
+  }
+
+  .main-body {
+    min-height: 0;
+  }
+
+  .conv-header {
+    padding-right: max(14px, env(safe-area-inset-right));
+    gap: 8px;
+  }
+
+  .conv-name {
+    font-size: 15px;
+  }
+
+  .conv-dock {
+    padding: 0 max(12px, env(safe-area-inset-right)) calc(10px + env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left));
+  }
+
+  .conv-column {
+    padding-left: max(16px, env(safe-area-inset-left));
+    padding-right: max(16px, env(safe-area-inset-right));
+  }
+
+  .home {
+    padding-bottom: calc(24px + env(safe-area-inset-bottom));
+  }
+
+  /* The message box takes the whole width; the buttons sit under it. */
+  .composer-row {
+    flex-wrap: wrap;
+    align-items: center;
+    row-gap: 4px;
+  }
+
+  .composer-row textarea {
+    order: -1;
+    flex: 1 1 100%;
+    width: 100%;
+    padding: 6px 4px 2px;
+  }
+
+  .composer-row .send-button {
+    margin-left: auto;
+  }
+
+  .composer-row .send-button.stop + .send-button {
+    margin-left: 0;
+  }
+
+  .chat-composer {
+    padding: 8px 10px;
+    border-radius: 22px;
+  }
+
+  .prompt-card {
+    padding-left: 14px;
+    padding-right: 14px;
+  }
+
+  .prompt-bar {
+    gap: 8px;
+  }
+
+  .prompt-bar .grow {
+    flex: 1;
+  }
+
+  /* An approval or question must be answerable with a thumb. */
+  .card {
+    padding: 14px;
+  }
+
+  .card-actions,
+  .card-actions.wrap {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 10px;
+  }
+
+  .card-actions > * {
+    min-height: 48px;
+    width: 100%;
+  }
+
+  .answer {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .answer input {
+    flex: none;
+    width: 100%;
+    min-height: 48px;
+  }
+
+  .answer button {
+    min-height: 48px;
+  }
+
+  .answer button[type="submit"] {
+    order: -1;
+  }
+
+  .menu {
+    width: min(280px, calc(100vw - 24px));
+  }
+
+  .result-files li {
+    flex-wrap: wrap;
+  }
+
+  .preview-head {
+    padding-top: max(8px, env(safe-area-inset-top));
+  }
+
+  .overlay {
+    padding: 0;
+  }
+
+  .panel {
+    width: 100%;
+    height: 100%;
+    border-radius: 0;
+    border: 0;
+  }
+
+  .panel-close {
+    top: max(8px, env(safe-area-inset-top));
+  }
+
+  .attention-banner {
+    padding-left: max(16px, env(safe-area-inset-left));
+  }
+
+  .side-open {
+    top: 4px;
+    left: 4px;
+  }
+
+  .conv-header,
+  .side-collapsed .conv-header {
+    padding-left: 52px;
+  }
+}
+
+/* Landscape phones are short: header and composer give back height. */
+@media (max-height: 500px) and (orientation: landscape) {
+  .conv-header {
+    min-height: 44px;
+    padding-top: 2px;
+    padding-bottom: 2px;
+  }
+
+  .conv-column {
+    padding-top: 12px;
+  }
+
+  .home {
+    padding-top: 52px;
+  }
+
+  .home h1 {
+    font-size: 20px;
+  }
+
+  .home-inner {
+    gap: 8px;
+  }
+
+  .suggestions {
+    display: none;
+  }
+
+  .sheet {
+    max-height: 100dvh;
+  }
+
+  .attention-banner {
+    padding-top: 4px;
+    padding-bottom: 4px;
+  }
+
+  .pair-page {
+    margin-top: 12px;
+  }
+
+  .composer-row textarea {
+    max-height: 96px;
+  }
+}
+
+@media (max-height: 500px) and (min-width: 761px) and (pointer: coarse) {
+  .sidebar {
+    overflow-y: auto;
+  }
+
+  .conversations {
+    flex: none;
+    min-height: 180px;
   }
 }

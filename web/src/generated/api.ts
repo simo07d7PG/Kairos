@@ -72,7 +72,15 @@ helper?: HelperLabel | null, } | { "type": "approval_resolved", id: number, appr
 /**
  * What the user chose to remember with an approval.
  */
-remember: Remember | null, } | { "type": "auto_approved", action: string, rule: RuleSpec, scope: RuleScopeView, } | { "type": "question_asked", id: number, question: string, } | { "type": "question_answered", id: number, answer: string | null, } | { "type": "resumed" } | { "type": "user_message", text: string, attachments: Array<AttachmentInfo>, 
+remember: Remember | null, 
+/**
+ * The paired device that decided, when it was not the PC.
+ */
+via?: string | null, } | { "type": "auto_approved", action: string, rule: RuleSpec, scope: RuleScopeView, } | { "type": "question_asked", id: number, question: string, } | { "type": "question_answered", id: number, answer: string | null, 
+/**
+ * The paired device that answered, when it was not the PC.
+ */
+via?: string | null, } | { "type": "resumed" } | { "type": "user_message", text: string, attachments: Array<AttachmentInfo>, 
 /**
  * Sent while the task was running and delivered at a safe point.
  */
@@ -874,3 +882,93 @@ export type ResolveBody = {
  * `keep` or `restore`.
  */
 action: string, };
+
+export type DeviceView = { id: string, name: string, 
+/**
+ * RFC 3339.
+ */
+created: string, 
+/**
+ * RFC 3339.
+ */
+last_seen?: string | null, last_addr?: string | null, };
+
+export type PairingView = { 
+/**
+ * Eight digits.
+ */
+code: string, expires_in_secs: number, 
+/**
+ * The address the QR code points at.
+ */
+url: string, 
+/**
+ * The QR code, as an SVG document.
+ */
+qr_svg: string, };
+
+export type AuditEntry = { 
+/**
+ * RFC 3339.
+ */
+time: string, device_id: string, device: string, 
+/**
+ * What it did, as a short code such as `approve`, `deny` or `task_start`.
+ */
+action: string, 
+/**
+ * Which conversation or item, when there is one.
+ */
+detail: string, addr: string, };
+
+export type AddressChoice = { host: string, 
+/**
+ * `ip`, `name` or `custom`.
+ */
+kind: string, 
+/**
+ * The address without a path, e.g. `https://192.168.0.5:7879`.
+ */
+base: string, };
+
+export type RemoteView = { enabled: boolean, bind: string, 
+/**
+ * `self_signed`, `files` or `off`.
+ */
+tls: "self_signed" | "files" | "off", cert_file: string, key_file: string, hosts: Array<string>, 
+/**
+ * The address in use, while the listener runs.
+ */
+listening?: string | null, 
+/**
+ * Why the listener could not start, in Korean.
+ */
+error?: string | null, 
+/**
+ * SHA-256 of the certificate, `AB:CD:...`, while the listener uses TLS.
+ */
+fingerprint?: string | null, addresses: Array<AddressChoice>, computer?: string | null, devices: Array<DeviceView>, audit: Array<AuditEntry>, pairing?: PairingView | null, 
+/**
+ * The config file can be written (settings can change).
+ */
+can_edit: boolean, };
+
+export type RemoteSettingsBody = { enabled?: boolean | null, bind?: string | null, 
+/**
+ * `self_signed`, `files` or `off`.
+ */
+tls?: string | null, cert_file?: string | null, key_file?: string | null, hosts?: Array<string> | null, };
+
+export type PairingBody = { 
+/**
+ * The host the phone should open (an address or a name); the first found address when absent.
+ */
+host?: string | null, };
+
+export type DevicePatch = { name: string, };
+
+export type SessionView = { paired: boolean, name?: string | null, 
+/**
+ * Sent back in `X-Kairos-CSRF` with every request that changes something.
+ */
+csrf?: string | null, };

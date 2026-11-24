@@ -79,3 +79,29 @@ export function useWebNotifications(enabled: boolean, onOpen: (taskId: string) =
     return () => stop.abort();
   }, [enabled]);
 }
+
+/**
+ * On a phone the on-screen keyboard covers part of the page. The layout follows the visible
+ * area (`--vvh`), so the composer stays above the keyboard and the page does not scroll
+ * behind it. Only touch screens opt in; desktop windows keep plain `100%`.
+ */
+export function useViewportFit(): void {
+  useEffect(() => {
+    const viewport = window.visualViewport;
+    if (!viewport || !window.matchMedia("(pointer: coarse)").matches) return;
+    const root = document.documentElement;
+    const fit = () => {
+      root.style.setProperty("--vvh", `${Math.round(viewport.height)}px`);
+      // Safari scrolls the page to the focused field; the layout already fits, so undo it.
+      if (viewport.offsetTop > 0) window.scrollTo(0, 0);
+    };
+    fit();
+    viewport.addEventListener("resize", fit);
+    viewport.addEventListener("scroll", fit);
+    return () => {
+      viewport.removeEventListener("resize", fit);
+      viewport.removeEventListener("scroll", fit);
+      root.style.removeProperty("--vvh");
+    };
+  }, []);
+}

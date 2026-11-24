@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { isRemote } from "./api";
 import { ChangeActions } from "./ChangeActions";
 import { STATUS_LABEL, TAMPER_KIND_LABEL, actionLabel, describeRule, reasonLabel, statusTone } from "./format";
 import { Icon } from "./icons";
@@ -27,7 +28,8 @@ export function ApprovalCard({
   const ref = useReveal(waiting);
   /** Showing exactly what a stored rule would allow, before the user confirms it. */
   const [confirming, setConfirming] = useState(false);
-  const offer = item.offer;
+  // A paired phone can allow or refuse once; rules and allowances for a whole conversation are made at the PC.
+  const offer = isRemote() ? null : item.offer;
   const described = offer ? describeRule(offer.rule) : null;
   return (
     <section ref={ref} className={`card approval ${waiting ? "waiting" : ""}`} aria-label="승인 요청" role={waiting ? "alert" : undefined}>
@@ -104,11 +106,17 @@ export function ApprovalCard({
         </>
       ) : (
         <p className="resolution">
-          {item.approved === true
-            ? `허용함${item.remember === "task" ? " · 이 대화에서 계속 허용" : item.remember === "always" ? " · 규칙으로 저장함" : ""}`
-            : item.approved === false
-              ? "거절함"
-              : "응답 없이 종료됨"}
+          {item.via
+            ? item.approved === true
+              ? `휴대폰에서 허용 · ${item.via}`
+              : item.approved === false
+                ? `휴대폰에서 거절 · ${item.via}`
+                : "응답 없이 종료됨"
+            : item.approved === true
+              ? `허용함${item.remember === "task" ? " · 이 대화에서 계속 허용" : item.remember === "always" ? " · 규칙으로 저장함" : ""}`
+              : item.approved === false
+                ? "거절함"
+                : "응답 없이 종료됨"}
         </p>
       )}
     </section>
@@ -212,7 +220,7 @@ export function QuestionCard({
             onChange={(event) => setAnswer(event.target.value)}
             placeholder="답변을 입력하세요"
             aria-label="답변"
-            autoFocus
+            autoFocus={!window.matchMedia("(pointer: coarse)").matches}
           />
           <button type="button" className="secondary" onClick={() => onAnswer(item.id, "")}>
             건너뛰기
@@ -222,7 +230,10 @@ export function QuestionCard({
           </button>
         </form>
       ) : (
-        <p className="resolution">{item.answer ? `답변: ${item.answer}` : "답변 없이 진행함"}</p>
+        <p className="resolution">
+          {item.via ? `휴대폰에서 답함 · ${item.via}: ` : ""}
+          {item.answer ? (item.via ? item.answer : `답변: ${item.answer}`) : "답변 없이 진행함"}
+        </p>
       )}
     </section>
   );
@@ -250,7 +261,7 @@ export function ResultLine({ item }: { item: Extract<Item, { kind: "result" }> }
         {prominent ? " · " : ""}
         {item.message}
       </span>
-      {item.transcript && (
+      {item.transcript && !isRemote() && (
         <button type="button" className="link" onClick={() => void copy()} title={item.transcript}>
           {copied ? "복사됨" : "기록 경로 복사"}
         </button>

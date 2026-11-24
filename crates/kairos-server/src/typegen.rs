@@ -26,6 +26,10 @@ use crate::{
         ProactiveStatus, RuleBody, ScheduleBody, ScheduleView, TickView, WatcherBody, WatcherView,
     },
     projects::{Project, ProjectBody},
+    remote::{
+        AddressChoice, AuditEntry, DevicePatch, DeviceView, PairingBody, PairingView,
+        RemoteSettingsBody, RemoteView, SessionView,
+    },
     rules_api::{Remember, RuleItem, RuleOfferView, RuleScopeView, RuleView},
     search::{Field, Hit},
     security_api::{
@@ -150,6 +154,15 @@ fn render() -> String {
         OpenChange::decl(&cfg),
         SecurityView::decl(&cfg),
         ResolveBody::decl(&cfg),
+        DeviceView::decl(&cfg),
+        PairingView::decl(&cfg),
+        AuditEntry::decl(&cfg),
+        AddressChoice::decl(&cfg),
+        RemoteView::decl(&cfg),
+        RemoteSettingsBody::decl(&cfg),
+        PairingBody::decl(&cfg),
+        DevicePatch::decl(&cfg),
+        SessionView::decl(&cfg),
     ];
     let mut out = String::from(HEADER);
     for decl in decls {

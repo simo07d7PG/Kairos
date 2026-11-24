@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
-import { api } from "./api";
+import { api, isRemote } from "./api";
 import {
   AttachButton,
   StagedChips,
@@ -85,11 +85,11 @@ export function Home({ info, project, focusSignal, onStarted }: Props) {
     try {
       const task = await api.start(
         prompt,
-        workdir,
+        remote ? "" : workdir,
         askEveryCommand,
         attachments.ids,
         projectId,
-        isCustomized(options) ? options : null,
+        !remote && isCustomized(options) ? options : null,
       );
       if (task.workdir) rememberFolder(task.workdir);
       setRecentSignal((value) => value + 1);
@@ -113,6 +113,8 @@ export function Home({ info, project, focusSignal, onStarted }: Props) {
   }
 
   const blocked = blockedReason(attachments);
+  // A paired phone works in the PC's default folder or a project's; it cannot name folders or tools.
+  const remote = isRemote();
 
   return (
     <div className="home">
@@ -135,7 +137,7 @@ export function Home({ info, project, focusSignal, onStarted }: Props) {
               연결 도구 <code>{server.name}</code>를 쓸 수 없습니다: {server.error}
             </p>
           ))}
-        {info?.desktop && <p className="hint">화면 조작이 켜져 있습니다. 언제든 Ctrl+Alt+Esc로 멈출 수 있습니다.</p>}
+        {info?.desktop && !remote && <p className="hint">화면 조작이 켜져 있습니다. 언제든 Ctrl+Alt+Esc로 멈출 수 있습니다.</p>}
 
         <form className={`prompt-card ${drop.dragging ? "dragging" : ""}`} onSubmit={submit} {...drop.handlers}>
           {drop.dragging && (
@@ -162,13 +164,15 @@ export function Home({ info, project, focusSignal, onStarted }: Props) {
           <div className="prompt-bar">
             <AttachButton onFiles={attachments.add} disabled={busy} />
             <VoiceButton voice={voice} disabled={busy} />
-            <FolderChip
-              info={info}
-              workdir={workdir}
-              onChange={changeWorkdir}
-              onDone={() => input.current?.focus()}
-              recentSignal={recentSignal}
-            />
+            {!remote && (
+              <FolderChip
+                info={info}
+                workdir={workdir}
+                onChange={changeWorkdir}
+                onDone={() => input.current?.focus()}
+                recentSignal={recentSignal}
+              />
+            )}
             <button
               type="button"
               className={`chip-button toggle ${askEveryCommand ? "on" : ""}`}
@@ -179,7 +183,7 @@ export function Home({ info, project, focusSignal, onStarted }: Props) {
               <Icon name="check" size={14} />
               <span className="chip-text">모든 명령 확인</span>
             </button>
-            {info && <OptionsControl info={info} value={options} onChange={setOptions} disabled={busy} />}
+            {info && !remote && <OptionsControl info={info} value={options} onChange={setOptions} disabled={busy} />}
             <span className="grow" />
             <button
               type="submit"
@@ -193,7 +197,9 @@ export function Home({ info, project, focusSignal, onStarted }: Props) {
           </div>
         </form>
         <p className="hint home-hint">
-          Enter로 보내고 Shift+Enter로 줄을 바꿉니다. 작업 폴더 밖에 파일을 쓸 때는 먼저 묻습니다.
+          {remote
+            ? "보내기 버튼으로 업무를 맡깁니다. 작업 폴더 밖에 파일을 쓸 때는 먼저 묻습니다."
+            : "Enter로 보내고 Shift+Enter로 줄을 바꿉니다. 작업 폴더 밖에 파일을 쓸 때는 먼저 묻습니다."}
         </p>
         {error && (
           <p className="banner bad" role="alert">

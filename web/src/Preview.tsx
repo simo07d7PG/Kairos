@@ -5,7 +5,7 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { CopyButton, useHighlighted } from "./CodeBlock";
 import { Markdown } from "./Markdown";
-import { api, fetchTaskFile } from "./api";
+import { api, fetchTaskFile, isRemote } from "./api";
 import { formatSize, runsCode } from "./format";
 import { Icon } from "./icons";
 import {
@@ -269,7 +269,9 @@ export function PreviewPanel({ taskId, target, onClose }: { taskId: string; targ
     }
   }
 
-  const canOpen = target.openPath !== null && !runsCode(target.name);
+  // Opening a file or its folder happens on the PC; a paired phone only looks.
+  const remote = isRemote();
+  const canOpen = !remote && target.openPath !== null && !runsCode(target.name);
   const size = loaded.state === "text" || loaded.state === "binary" ? loaded.size : target.size;
   const copyable = loaded.state === "text" ? loaded.text : null;
 
@@ -277,7 +279,7 @@ export function PreviewPanel({ taskId, target, onClose }: { taskId: string; targ
     <aside className="preview-panel" aria-label={`${target.name} 미리보기`}>
       <header className="preview-head">
         <Icon name="file" size={16} />
-        <span className="preview-title" title={target.openPath ?? target.name}>
+        <span className="preview-title" title={remote ? target.name : (target.openPath ?? target.name)}>
           {target.name}
         </span>
         {size !== null && <span className="preview-size">{formatSize(size)}</span>}
@@ -288,7 +290,7 @@ export function PreviewPanel({ taskId, target, onClose }: { taskId: string; targ
               열기
             </button>
           )}
-          {target.openPath && (
+          {!remote && target.openPath && (
             <button type="button" className="link" onClick={() => void open(true)}>
               폴더에서 보기
             </button>
@@ -321,7 +323,7 @@ export function PreviewPanel({ taskId, target, onClose }: { taskId: string; targ
         )}
         {loaded.state === "none" && (
           <Details target={target}>
-            <p className="hint">이 형식은 여기서 미리 볼 수 없습니다.{target.openPath ? " 위의 버튼으로 여세요." : ""}</p>
+            <p className="hint">이 형식은 여기서 미리 볼 수 없습니다.{!remote && target.openPath ? " 위의 버튼으로 여세요." : ""}</p>
           </Details>
         )}
         {loaded.state === "text" && <TextBody key={`${target.path}|${target.from}`} target={target} kind={loaded.kind} text={loaded.text} />}

@@ -13,5 +13,8 @@ export function useAutoGrow(ref: RefObject<HTMLTextAreaElement | null>, value: s
 /** Enter sends, Shift+Enter breaks the line; Ctrl/Cmd+Enter also sends. Ignores IME composition. */
 export function isSendKey(event: React.KeyboardEvent): boolean {
   if (event.key !== "Enter" || event.nativeEvent.isComposing) return false;
-  return !event.shiftKey || event.ctrlKey || event.metaKey;
+  if (event.ctrlKey || event.metaKey) return true;
+  // On a phone the Enter key of the on-screen keyboard starts a new line; the send button sends.
+  if (window.matchMedia("(pointer: coarse)").matches) return false;
+  return !event.shiftKey;
 }

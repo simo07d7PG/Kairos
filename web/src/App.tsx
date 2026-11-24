@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useState } from "react";
-import { AuthError, api, clearToken, initToken } from "./api";
+import { AuthError, api, clearToken, detectSession, forgetDevice, initToken } from "./api";
 import { useBlockStrayDrops } from "./Attachments";
 import { Home } from "./Home";
+import { AttentionBanner, DeviceSheet, PairingPage } from "./RemoteScreens";
 import { Icon } from "./icons";
 import { BacklogPanel, SchedulesPanel, type ScheduleDraft } from "./Proactive";
 import { KeyGate } from "./KeyForm";
@@ -10,7 +11,7 @@ import { Settings } from "./Settings";
 import { Sidebar } from "./Sidebar";
 import { KEYS, readStored, writeStored } from "./storage";
 import { TaskView } from "./TaskView";
-import { usePresence, useHashCommands, useWebNotifications } from "./useAppBridge";
+import { usePresence, useHashCommands, useViewportFit, useWebNotifications } from "./useAppBridge";
 import type { Info, Project, TaskSummary } from "./types";
 
 const NARROW = "(max-width: 760px)";
@@ -28,6 +29,10 @@ function useNarrow(): boolean {
 
 export function App() {
   const [token, setToken] = useState<string | null>(() => initToken());
+  // Without a token the page may be a phone on the remote listener: it asks whether it is paired.
+  const [boot, setBoot] = useState<"loading" | "pc" | "remote" | "pair" | "gate">(() => (token ? "pc" : "loading"));
+  const remoteMode = boot === "remote";
+  const signedIn = !!token || remoteMode;
   const [info, setInfo] = useState<Info | null>(null);
   const [tasks, setTasks] = useState<TaskSummary[]>([]);
   const [projects, setProjects] = useState<Project[]>([]);
@@ -47,11 +52,23 @@ export function App() {
   const [scheduleDraft, setScheduleDraft] = useState<ScheduleDraft | null>(null);
   const narrow = useNarrow();
   useBlockStrayDrops();
+  useViewportFit();
+
+  useEffect(() => {
+    if (boot !== "loading") return;
+    void detectSession().then((session) => setBoot(session?.paired ? "remote" : session ? "pair" : "gate"));
+  }, [boot]);
 
   const onAuthError = useCallback(() => {
+    if (remoteMode) {
+      // The PC revoked this device, or its cookie is gone: pair again.
+      forgetDevice();
+      setBoot("pair");
+      return;
+    }
     clearToken();
     setToken(null);
-  }, []);
+  }, [remoteMode]);
 
   const refresh = useCallback(async () => {
     try {
@@ -67,11 +84,17 @@ export function App() {
   }, [onAuthError]);
 
   useEffect(() => {
-    if (!token) return;
+    if (!signedIn) return;
     void refresh();
     const timer = setInterval(() => void refresh(), 3000);
-    return () => clearInterval(timer);
-  }, [token, refresh]);
+    // A phone that was asleep catches up as soon as it is looked at again.
+    const onVisible = () => document.visibilityState === "visible" && void refresh();
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
+  }, [signedIn, refresh]);
 
   // Forget a remembered conversation the server no longer has (deleted, or another data folder).
   useEffect(() => {
@@ -97,8 +120,8 @@ export function App() {
 
   // What the user is looking at, so a notification is not sent for it; and, in a plain
   // browser tab, notifications from the server's stream (the app shows its own toasts).
-  usePresence(!!token && !!info, selected);
-  useWebNotifications(!!token && info?.app.host === "browser", (id) => {
+  usePresence(!!token && !!info && !remoteMode, selected);
+  useWebNotifications(!!token && !remoteMode && info?.app.host === "browser", (id) => {
     // Notes from the heartbeat point at the 할 일 list rather than a conversation.
     if (id.startsWith("~")) {
       setView(id === "~schedules" ? "schedules" : "backlog");
@@ -188,7 +211,18 @@ export function App() {
     void refresh();
   }, [selected, select, refresh]);
 
-  if (!token) {
+  if (boot === "loading") {
+    return (
+      <main className="gate" aria-busy="true">
+        <h1>Kairos</h1>
+        <p className="hint">연결하는 중…</p>
+      </main>
+    );
+  }
+  if (boot === "pair") {
+    return <PairingPage onPaired={() => setBoot("remote")} />;
+  }
+  if (!signedIn) {
     return (
       <main className="gate">
         <h1>Kairos</h1>
@@ -201,6 +235,7 @@ export function App() {
   }
 
   const sidebarHidden = narrow ? !drawerOpen : collapsed;
+  const keyMissing = !!info && !info.api_key;
   return (
     <div className={`app ${collapsed ? "side-collapsed" : ""} ${drawerOpen ? "drawer-open" : ""}`}>
       <aside className="sidebar-wrap" aria-hidden={sidebarHidden} inert={sidebarHidden}>
@@ -238,68 +273,78 @@ export function App() {
       </aside>
       {narrow && drawerOpen && <div className="backdrop" onClick={() => setDrawerOpen(false)} aria-hidden="true" />}
       <main className="main">
-        {sidebarHidden && (
-          <button
-            type="button"
-            className="icon-button side-open"
-            onClick={toggleSidebar}
-            aria-label="사이드바 열기"
-            title="사이드바 열기"
-            aria-expanded={false}
-          >
-            <Icon name="sidebar" />
-          </button>
-        )}
-        {view === "backlog" ? (
-          <BacklogPanel
-            onOpenTask={(id) => void refresh().then(() => select(id))}
-            onAuthError={onAuthError}
-            onChanged={() => void refresh()}
-          />
-        ) : view === "schedules" ? (
-          <SchedulesPanel
-            info={info}
-            projects={projects}
-            draft={scheduleDraft}
-            onDraftUsed={() => setScheduleDraft(null)}
-            onOpenTask={(id) => void refresh().then(() => select(id))}
-            onAuthError={onAuthError}
-          />
-        ) : selected && !info ? (
-          <p className="hint pad">불러오는 중…</p>
-        ) : selected ? (
-          <TaskView
-            key={selected}
-            taskId={selected}
-            dataDir={info?.data_dir ?? null}
-            projects={projects}
-            info={info}
-            find={find}
-            onAuthError={onAuthError}
-            onSummary={onSummary}
-            onDeleted={onDeleted}
-            onMakeSchedule={(draft) => {
-              setScheduleDraft(draft);
-              setView("schedules");
-            }}
-          />
-        ) : info && !info.api_key ? (
-          <div className="home">
-            <div className="home-inner">
-              <KeyGate info={info} onChanged={() => void refresh()} />
+        {remoteMode && <AttentionBanner tasks={tasks} selected={view === "chat" ? selected : null} onOpen={(id) => select(id)} />}
+        <div className="main-body">
+          {sidebarHidden && (
+            <button
+              type="button"
+              className="icon-button side-open"
+              onClick={toggleSidebar}
+              aria-label="사이드바 열기"
+              title="사이드바 열기"
+              aria-expanded={false}
+            >
+              <Icon name="sidebar" />
+            </button>
+          )}
+          {view === "backlog" ? (
+            <BacklogPanel
+              onOpenTask={(id) => void refresh().then(() => select(id))}
+              onAuthError={onAuthError}
+              onChanged={() => void refresh()}
+            />
+          ) : view === "schedules" ? (
+            <SchedulesPanel
+              info={info}
+              projects={projects}
+              draft={scheduleDraft}
+              onDraftUsed={() => setScheduleDraft(null)}
+              onOpenTask={(id) => void refresh().then(() => select(id))}
+              onAuthError={onAuthError}
+            />
+          ) : selected && !info ? (
+            <p className="hint pad">불러오는 중…</p>
+          ) : selected ? (
+            <TaskView
+              key={selected}
+              taskId={selected}
+              dataDir={info?.data_dir ?? null}
+              projects={projects}
+              info={info}
+              find={find}
+              onAuthError={onAuthError}
+              onSummary={onSummary}
+              onDeleted={onDeleted}
+              onMakeSchedule={(draft) => {
+                setScheduleDraft(draft);
+                setView("schedules");
+              }}
+            />
+          ) : keyMissing && remoteMode ? (
+            <div className="home">
+              <div className="home-inner">
+                <h1>API 키가 필요합니다</h1>
+                <p className="hint">PC에서 Kairos를 열어 설정 &gt; API 키에 키를 저장한 뒤 다시 열어 주세요. 휴대폰에서는 키를 다루지 않습니다.</p>
+              </div>
             </div>
-          </div>
-        ) : (
-          <Home
-            info={info}
-            project={projects.find((item) => item.id === project) ?? null}
-            focusSignal={focusSignal}
-            onStarted={(task) => {
-              setTasks((current) => [task, ...current.filter((t) => t.id !== task.id)]);
-              select(task.id);
-            }}
-          />
-        )}
+          ) : keyMissing && info ? (
+            <div className="home">
+              <div className="home-inner">
+                <KeyGate info={info} onChanged={() => void refresh()} />
+              </div>
+            </div>
+          ) : (
+            <Home
+              info={info}
+              project={projects.find((item) => item.id === project) ?? null}
+              focusSignal={focusSignal}
+              onStarted={(task) => {
+                setTasks((current) => [task, ...current.filter((t) => t.id !== task.id)]);
+                select(task.id);
+              }}
+            />
+          )}
+        </div>
       </main>
       {editing !== false && (
         <ProjectDialog
@@ -324,7 +369,16 @@ export function App() {
           }}
         />
       )}
-      {settingsOpen && info && (
+      {settingsOpen && remoteMode && (
+        <DeviceSheet
+          onClose={() => setSettingsOpen(false)}
+          onSignedOut={() => {
+            setSettingsOpen(false);
+            setBoot("pair");
+          }}
+        />
+      )}
+      {settingsOpen && info && !remoteMode && (
         <Settings
           info={info}
           initial={settingsSection}

@@ -34,6 +34,7 @@ pub struct Config {
     pub proactive: ProactiveConfig,
     pub agents: AgentsConfig,
     pub voice: VoiceConfig,
+    pub remote: RemoteConfig,
 }
 
 /// Helper agents: how many may work at once and what they may spend effort on.
@@ -145,6 +146,69 @@ impl Default for VoiceConfig {
     fn default() -> Self {
         Self { enabled: true, language: "auto".to_owned() }
     }
+}
+
+/// How the remote listener protects the connection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RemoteTls {
+    /// A certificate Kairos makes for itself; the phone shows a warning once.
+    #[default]
+    SelfSigned,
+    /// A certificate and key the user supplies (`cert_file`, `key_file`).
+    Files,
+    /// Plain HTTP. Only for use behind a VPN or tunnel that already encrypts the traffic.
+    Off,
+}
+
+impl RemoteTls {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::SelfSigned => "self_signed",
+            Self::Files => "files",
+            Self::Off => "off",
+        }
+    }
+}
+
+/// Access from a phone or another computer. Off by default: nothing then listens beyond loopback.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct RemoteConfig {
+    /// Listen for paired devices.
+    pub enabled: bool,
+    /// Address and port of the remote listener, separate from `server.bind`. All interfaces by
+    /// default; use one interface's address (a VPN's, for example) to limit it.
+    pub bind: SocketAddr,
+    pub tls: RemoteTls,
+    /// PEM certificate (chain) for `tls = "files"`.
+    pub cert_file: String,
+    /// PEM private key for `tls = "files"`.
+    pub key_file: String,
+    /// Host names besides IP addresses, `localhost` and this computer's name that the listener
+    /// answers to (a VPN or tunnel name).
+    pub hosts: Vec<String>,
+}
+
+impl Default for RemoteConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            bind: SocketAddr::from((Ipv4Addr::UNSPECIFIED, 7879)),
+            tls: RemoteTls::SelfSigned,
+            cert_file: String::new(),
+            key_file: String::new(),
+            hosts: Vec::new(),
+        }
+    }
+}
+
+/// Whether `host` is a plausible DNS name for `remote.hosts`.
+pub fn valid_host_name(host: &str) -> bool {
+    !host.is_empty()
+        && host.len() <= 253
+        && !host.starts_with(['.', '-'])
+        && host.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '.'))
 }
 
 /// How the desktop app behaves around its window.
@@ -892,6 +956,28 @@ impl Config {
         if !VOICE_LANGUAGES.contains(&self.voice.language.as_str()) {
             add("voice.language", "voice.language must be auto, ko-KR or en-US".to_owned());
         }
+        if self.remote.enabled
+            && self.remote.bind.port() == self.server.bind.port()
+            && (self.remote.bind.ip().is_unspecified()
+                || self.server.bind.ip().is_unspecified()
+                || self.remote.bind.ip() == self.server.bind.ip())
+        {
+            add("remote.bind", "remote.bind must use a different port than server.bind".to_owned());
+        }
+        if self.remote.tls == RemoteTls::Files
+            && (self.remote.cert_file.trim().is_empty() || self.remote.key_file.trim().is_empty())
+        {
+            add(
+                "remote.cert_file",
+                "remote.cert_file and remote.key_file are needed for tls = \"files\"".to_owned(),
+            );
+        }
+        if !self.remote.hosts.iter().all(|host| valid_host_name(host)) {
+            add(
+                "remote.hosts",
+                "remote.hosts must be host names (letters, digits, '-' and '.')".to_owned(),
+            );
+        }
         if let Err(message) = crate::notify::parse_shortcut(&self.app.quick_shortcut) {
             add("app.quick_shortcut", format!("app.quick_shortcut: {message}"));
         }
@@ -1077,6 +1163,40 @@ mod tests {
 
     fn parse(text: &str) -> Result<Config, ConfigTextError> {
         Config::from_toml_str(text)
+    }
+
+    #[test]
+    fn remote_access_is_off_by_default_and_old_configs_still_load() {
+        let config = Config::default();
+        assert!(!config.remote.enabled);
+        assert_eq!(config.remote.tls, RemoteTls::SelfSigned);
+        assert_ne!(config.remote.bind.port(), config.server.bind.port());
+        assert_eq!(config.validate(), Ok(()));
+        // A file from before the section existed.
+        let old = parse("[server]\nbind = \"127.0.0.1:9000\"").expect("parses");
+        assert!(!old.remote.enabled);
+        let on = parse(
+            "[remote]\nenabled = true\nbind = \"192.168.0.5:8443\"\ntls = \"off\"\nhosts = [\"pc.tailnet.example\"]",
+        )
+        .expect("parses");
+        assert!(on.remote.enabled);
+        assert_eq!(on.remote.tls, RemoteTls::Off);
+        assert_eq!(on.remote.hosts, ["pc.tailnet.example"]);
+    }
+
+    #[test]
+    fn remote_settings_are_checked() {
+        let same = Config::issues_in_toml_str("[remote]\nenabled = true\nbind = \"0.0.0.0:7878\"");
+        assert_eq!(same.len(), 1);
+        assert_eq!(same[0].key, "remote.bind");
+        let files = Config::issues_in_toml_str("[remote]\ntls = \"files\"");
+        assert_eq!(files[0].key, "remote.cert_file");
+        assert!(
+            parse("[remote]\ntls = \"files\"\ncert_file = \"a.pem\"\nkey_file = \"b.pem\"").is_ok()
+        );
+        let host = Config::issues_in_toml_str("[remote]\nhosts = [\"bad host\"]");
+        assert_eq!(host[0].key, "remote.hosts");
+        assert!(parse("[remote]\ntls = \"plain\"").is_err());
     }
 
     #[test]

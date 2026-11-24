@@ -28,6 +28,7 @@ mod preview;
 mod proactive;
 mod proactive_api;
 mod projects;
+mod remote;
 mod rules_api;
 mod search;
 mod security_api;
@@ -77,6 +78,9 @@ pub use native::{
 };
 pub use proactive::spawn_loops;
 pub use projects::{Project, ProjectBody};
+pub use remote::{
+    AuditEntry, DeviceView, PairingView, Remote, RemoteView, RouteAccess, SessionView, route_table,
+};
 pub use rules_api::Remember;
 pub use search::{Field as SearchField, Hit as SearchHit};
 use serde::{Deserialize, Serialize};
@@ -139,6 +143,8 @@ pub struct AppState {
     imports: Arc<skill_exchange::ImportStaging>,
     /// The optional check for a newer version (off until `app.update_url` is set).
     update: Arc<UpdateService>,
+    /// Access from paired phones: the listener, the devices and their audit log.
+    remote: Arc<Remote>,
 }
 
 impl AppState {
@@ -146,6 +152,7 @@ impl AppState {
         let tasks = Arc::new(tasks);
         tasks.bind();
         let update = Arc::new(UpdateService::standard(tasks.data_dir()));
+        let remote = Arc::new(Remote::new(&tasks.dirs().root));
         Self {
             tasks,
             token: token.into(),
@@ -162,7 +169,19 @@ impl AppState {
             app: None,
             imports: Arc::default(),
             update,
+            remote,
         }
+    }
+
+    /// Remote access: the listener for paired devices, the devices and their audit log.
+    pub fn remote(&self) -> &Remote {
+        &self.remote
+    }
+
+    /// Starts, restarts or stops the listener for paired devices to match `config`. A problem
+    /// (a busy port, a bad certificate) is kept in the remote status, not returned.
+    pub async fn apply_remote(&self, config: &kairos_core::config::RemoteConfig) {
+        remote::apply(self, config).await;
     }
 
     pub fn update(&self) -> Arc<UpdateService> {
@@ -385,8 +404,19 @@ pub fn router(state: AppState) -> Router {
         .route("/dialogs/folder", post(pick_folder))
         .route("/tasks/{id}/approvals/{request}", post(approve))
         .route("/tasks/{id}/answers/{request}", post(answer))
+        .route("/remote", get(remote::view_get))
+        .route("/remote/settings", put(remote::settings_put))
+        .route("/remote/pairing", post(remote::start_pairing).delete(remote::clear_pairing))
+        .route("/remote/devices", axum::routing::delete(remote::devices_delete_all))
+        .route(
+            "/remote/devices/{id}",
+            axum::routing::patch(remote::device_patch).delete(remote::device_delete),
+        )
+        .route("/remote/certificate/rotate", post(remote::rotate))
+        .route("/remote/sign-out", post(remote::sign_out))
         .route_layer(middleware::from_fn_with_state(state.clone(), require_guard))
         .route_layer(middleware::from_fn_with_state(state.clone(), require_token))
+        .route_layer(middleware::from_fn_with_state(state.clone(), remote::require_capability))
         .with_state(state);
 
     Router::new().route("/healthz", get(healthz)).nest("/api", api).fallback(web::static_file)
@@ -442,6 +472,11 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
 }
 
 async fn require_token(State(state): State<AppState>, request: Request, next: Next) -> Response {
+    // A paired device was authenticated by the remote listener's gate (which inserts this
+    // marker; a request cannot carry one), and may not use the PC's token at all.
+    if request.extensions().get::<remote::RemoteCaller>().is_some() {
+        return next.run(request).await;
+    }
     let supplied = request
         .headers()
         .get(header::AUTHORIZATION)
@@ -483,6 +518,9 @@ fn needs_guard(method: &axum::http::Method, path: &str) -> bool {
 }
 
 async fn require_guard(State(state): State<AppState>, request: Request, next: Next) -> Response {
+    if request.extensions().get::<remote::RemoteCaller>().is_some() {
+        return next.run(request).await;
+    }
     let Some(secret) = state.guard.clone() else { return next.run(request).await };
     if !needs_guard(request.method(), request.uri().path()) {
         return next.run(request).await;
@@ -602,11 +640,29 @@ fn voice_info(state: &AppState) -> VoiceInfo {
     }
 }
 
-async fn info(State(state): State<AppState>) -> Json<Info> {
+async fn info(
+    State(state): State<AppState>,
+    caller: Option<axum::Extension<remote::RemoteCaller>>,
+) -> Json<Info> {
+    let mut info = full_info(&state);
+    if caller.is_some() {
+        // A paired device does not need the PC's folders, and nothing it cannot use.
+        info.data_dir = String::new();
+        info.default_workdir = String::new();
+        info.folder_dialog = false;
+        info.can_save_key = false;
+        // The app's tray, shortcuts and Windows voice typing are the PC's.
+        info.app = AppInfo::browser();
+        info.voice.windows = false;
+    }
+    Json(info)
+}
+
+fn full_info(state: &AppState) -> Info {
     let tasks = state.tasks();
     let settings = tasks.settings();
     let toolbox = tasks.toolbox();
-    Json(Info {
+    Info {
         version: kairos_core::VERSION,
         commit: kairos_core::GIT_COMMIT,
         build_date: kairos_core::BUILD_DATE,
@@ -654,11 +710,11 @@ async fn info(State(state): State<AppState>) -> Json<Info> {
             })
             .unwrap_or_default(),
         app: state.app.as_ref().map_or_else(AppInfo::browser, |app| app.info()),
-        voice: voice_info(&state),
+        voice: voice_info(state),
         backlog_suggested: tasks.backlog().suggested_count(),
         proactive_mode: tasks.proactive_config().mode.as_str(),
-        security: security_api::info(&state),
-    })
+        security: security_api::info(state),
+    }
 }
 
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -761,7 +817,16 @@ struct CreateTask {
     options: Option<TaskOptions>,
 }
 
-async fn create_task(State(state): State<AppState>, Json(body): Json<CreateTask>) -> Response {
+async fn create_task(
+    State(state): State<AppState>,
+    caller: Option<axum::Extension<remote::RemoteCaller>>,
+    Json(body): Json<CreateTask>,
+) -> Response {
+    // A paired device picks a project, not an arbitrary folder, and cannot widen the tools.
+    let has_folder = body.workdir.as_deref().is_some_and(|dir| !dir.trim().is_empty());
+    if caller.is_some() && (has_folder || body.options.is_some()) {
+        return remote::pc_only_response();
+    }
     let request = NewTask {
         prompt: body.prompt,
         workdir: body.workdir.map(|dir| dir.trim().into()),
@@ -946,10 +1011,26 @@ struct ApprovalBody {
 async fn approve(
     State(state): State<AppState>,
     UrlPath((id, request)): UrlPath<(String, u64)>,
+    caller: Option<axum::Extension<remote::RemoteCaller>>,
     Json(body): Json<ApprovalBody>,
 ) -> Response {
-    match state.tasks().approve(&id, request, body.approved, body.remember) {
-        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+    let caller = caller.map(|caller| caller.0);
+    // Rules and allowances that outlive one decision are made at the PC.
+    if caller.is_some() && body.remember.is_some() {
+        return error(
+            StatusCode::FORBIDDEN,
+            "휴대폰에서는 이번 한 번만 허용하거나 거부할 수 있습니다. 규칙은 PC에서 만드세요.",
+        );
+    }
+    let via = caller.as_ref().map(|caller| caller.name.as_str());
+    match state.tasks().approve_via(&id, request, body.approved, body.remember, via) {
+        Ok(()) => {
+            if let Some(caller) = &caller {
+                let action = if body.approved { "approve" } else { "deny" };
+                state.remote().record(caller, action, &format!("tasks/{id}/approvals/{request}"));
+            }
+            StatusCode::NO_CONTENT.into_response()
+        }
         Err(error) => task_error(error),
     }
 }
@@ -963,9 +1044,11 @@ struct AnswerBody {
 async fn answer(
     State(state): State<AppState>,
     UrlPath((id, request)): UrlPath<(String, u64)>,
+    caller: Option<axum::Extension<remote::RemoteCaller>>,
     Json(body): Json<AnswerBody>,
 ) -> Response {
-    match state.tasks().answer(&id, request, body.answer) {
+    let via = caller.as_ref().map(|caller| caller.0.name.as_str());
+    match state.tasks().answer_via(&id, request, body.answer, via) {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(error) => task_error(error),
     }

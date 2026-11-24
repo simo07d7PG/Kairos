@@ -24,7 +24,7 @@ import {
   type Recognition,
   type VoiceRoute,
   type VoiceState,
-} from "./voice";
+} from "./voiceLogic";
 
 const WINDOWS_NOTE_MS = 8000;
 

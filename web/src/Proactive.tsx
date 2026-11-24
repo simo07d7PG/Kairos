@@ -1,7 +1,7 @@
 // 할 일 (backlog) and 예약 (schedules): the two places where Kairos's own work is listed.
 
 import { useCallback, useEffect, useId, useRef, useState, type FormEvent } from "react";
-import { ApiError, AuthError, api } from "./api";
+import { ApiError, AuthError, api, isRemote } from "./api";
 import { OptionsForm } from "./ConversationOptions";
 import { Icon } from "./icons";
 import { ITEM_STATUS_LABEL, SOURCE_LABEL, describeSchedule, whenText } from "./proactiveFormat";
@@ -71,6 +71,7 @@ interface BacklogProps {
 }
 
 export function BacklogPanel({ onOpenTask, onAuthError, onChanged }: BacklogProps) {
+  const remote = isRemote();
   const [items, setItems] = useState<BacklogItem[] | null>(null);
   const [status, setStatus] = useState<ProactiveStatus | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -80,14 +81,15 @@ export function BacklogPanel({ onOpenTask, onAuthError, onChanged }: BacklogProp
 
   const load = useCallback(async () => {
     try {
-      const [list, state] = await Promise.all([api.backlog(), api.proactive()]);
+      // A paired phone reads the list; the heartbeat's own status is the PC's.
+      const [list, state] = await Promise.all([api.backlog(), remote ? Promise.resolve(null) : api.proactive()]);
       setItems(list);
       setStatus(state);
     } catch (err) {
       if (err instanceof AuthError) onAuthError();
       else setError(messageOf(err));
     }
-  }, [onAuthError]);
+  }, [onAuthError, remote]);
   usePolling(load, 4);
 
   async function act(work: () => Promise<unknown>) {
@@ -160,18 +162,20 @@ export function BacklogPanel({ onOpenTask, onAuthError, onChanged }: BacklogProp
       )}
       <BriefingOffer status={status} onChanged={() => void load()} onAuthError={onAuthError} />
 
-      <form className="add-row" onSubmit={(event) => void add(event)}>
-        <input
-          value={title}
-          maxLength={120}
-          onChange={(event) => setTitle(event.target.value)}
-          placeholder="할 일을 적고 Enter"
-          aria-label="새 할 일"
-        />
-        <button type="submit" className="secondary compact" disabled={!title.trim() || adding}>
-          <Icon name="plus" size={15} /> 추가
-        </button>
-      </form>
+      {!remote && (
+        <form className="add-row" onSubmit={(event) => void add(event)}>
+          <input
+            value={title}
+            maxLength={120}
+            onChange={(event) => setTitle(event.target.value)}
+            placeholder="할 일을 적고 Enter"
+            aria-label="새 할 일"
+          />
+          <button type="submit" className="secondary compact" disabled={!title.trim() || adding}>
+            <Icon name="plus" size={15} /> 추가
+          </button>
+        </form>
+      )}
 
       {cards.length > 0 && (
         <section aria-label="Kairos의 질문과 알림" className="item-section">
@@ -207,12 +211,16 @@ export function BacklogPanel({ onOpenTask, onAuthError, onChanged }: BacklogProp
                   </p>
                 </div>
                 <div className="item-actions">
-                  <button type="button" className="primary compact-button" onClick={() => void start(item)}>
-                    시작
-                  </button>
-                  <button type="button" className="secondary compact" onClick={() => void act(() => api.updateBacklog(item.id, { status: "todo" }))}>
-                    할 일로
-                  </button>
+                  {!remote && (
+                    <>
+                      <button type="button" className="primary compact-button" onClick={() => void start(item)}>
+                        시작
+                      </button>
+                      <button type="button" className="secondary compact" onClick={() => void act(() => api.updateBacklog(item.id, { status: "todo" }))}>
+                        할 일로
+                      </button>
+                    </>
+                  )}
                   <button type="button" className="secondary compact" onClick={() => void act(() => api.updateBacklog(item.id, { status: "dismissed" }))}>
                     무시
                   </button>
@@ -242,14 +250,14 @@ export function BacklogPanel({ onOpenTask, onAuthError, onChanged }: BacklogProp
                   />
                 ) : (
                   <>
-                    <div className="reorder">
+                    {!remote && <div className="reorder">
                       <button type="button" className="icon-button" aria-label={`${item.title} 위로`} title="위로" disabled={index === 0} onClick={() => move(item, -1)}>
                         <Icon name="arrowDown" size={14} />
                       </button>
                       <button type="button" className="icon-button" aria-label={`${item.title} 아래로`} title="아래로" disabled={index === visibleOpen.length - 1} onClick={() => move(item, 1)}>
                         <Icon name="arrowDown" size={14} />
                       </button>
-                    </div>
+                    </div>}
                     <div className="item-main">
                       <p className="item-title">{item.title}</p>
                       {item.detail && <p className="item-detail">{item.detail}</p>}
@@ -264,7 +272,7 @@ export function BacklogPanel({ onOpenTask, onAuthError, onChanged }: BacklogProp
                       </p>
                     </div>
                     <div className="item-actions">
-                      {item.status === "todo" && (
+                      {item.status === "todo" && !remote && (
                         <button type="button" className="primary compact-button" onClick={() => void start(item)}>
                           시작
                         </button>
@@ -272,9 +280,11 @@ export function BacklogPanel({ onOpenTask, onAuthError, onChanged }: BacklogProp
                       <button type="button" className="secondary compact" onClick={() => void act(() => api.updateBacklog(item.id, { status: "done" }))}>
                         완료
                       </button>
-                      <button type="button" className="icon-button" aria-label={`${item.title} 편집`} title="편집" onClick={() => setEditing(item.id)}>
-                        <Icon name="pencil" size={15} />
-                      </button>
+                      {!remote && (
+                        <button type="button" className="icon-button" aria-label={`${item.title} 편집`} title="편집" onClick={() => setEditing(item.id)}>
+                          <Icon name="pencil" size={15} />
+                        </button>
+                      )}
                       <button type="button" className="icon-button" aria-label={`${item.title} 무시`} title="무시" onClick={() => void act(() => api.updateBacklog(item.id, { status: "dismissed" }))}>
                         <Icon name="x" size={15} />
                       </button>
@@ -301,19 +311,21 @@ export function BacklogPanel({ onOpenTask, onAuthError, onChanged }: BacklogProp
                   </p>
                 </div>
                 <div className="item-actions">
-                  {item.kind === "task" && (
+                  {item.kind === "task" && !remote && (
                     <button type="button" className="secondary compact" onClick={() => void act(() => api.updateBacklog(item.id, { status: "todo" }))}>
                       되돌리기
                     </button>
                   )}
-                  <button type="button" className="icon-button" aria-label={`${item.title} 삭제`} title="삭제" onClick={() => void act(() => api.deleteBacklog(item.id))}>
-                    <Icon name="trash" size={15} />
-                  </button>
+                  {!remote && (
+                    <button type="button" className="icon-button" aria-label={`${item.title} 삭제`} title="삭제" onClick={() => void act(() => api.deleteBacklog(item.id))}>
+                      <Icon name="trash" size={15} />
+                    </button>
+                  )}
                 </div>
               </li>
             ))}
           </ul>
-          <p className="hint">무시한 제안은 기억해 두었다가 같은 제안을 다시 올리지 않습니다.</p>
+          {!remote && <p className="hint">무시한 제안은 기억해 두었다가 같은 제안을 다시 올리지 않습니다.</p>}
         </details>
       )}
     </div>

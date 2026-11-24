@@ -407,8 +407,16 @@ pub async fn create_backlog(
 pub async fn update_backlog(
     State(state): State<AppState>,
     UrlPath(id): UrlPath<String>,
+    caller: Option<axum::Extension<crate::remote::RemoteCaller>>,
     Json(body): Json<BacklogBody>,
 ) -> Response {
+    // A paired device may only clear a card away: dismiss it or mark it done.
+    let only_clearing = body.title.is_none()
+        && body.detail.is_none()
+        && matches!(body.status.as_deref(), Some("dismissed" | "done"));
+    if caller.is_some() && !only_clearing {
+        return crate::remote::pc_only_response();
+    }
     let status = match body.status.as_deref() {
         Some(text) => match parse_status(text) {
             Some(status) => Some(status),

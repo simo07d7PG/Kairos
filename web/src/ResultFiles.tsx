@@ -1,7 +1,7 @@
 // The files a run created or changed, offered at the end of the run.
 
 import { useState } from "react";
-import { api } from "./api";
+import { api, isRemote } from "./api";
 import { formatSize, runsCode, splitPath } from "./format";
 import { Icon } from "./icons";
 import { workFileTarget, type PreviewTarget } from "./previewKind";
@@ -54,16 +54,18 @@ export function ResultFiles({
                 {base}
               </button>
               <span className="rf-size">{formatSize(file.size)}</span>
-              <span className="rf-actions">
-                {!runsCode(base) && (
-                  <button type="button" className="link" onClick={() => void open(file, false)}>
-                    열기
+              {!isRemote() && (
+                <span className="rf-actions">
+                  {!runsCode(base) && (
+                    <button type="button" className="link" onClick={() => void open(file, false)}>
+                      열기
+                    </button>
+                  )}
+                  <button type="button" className="link" onClick={() => void open(file, true)}>
+                    폴더에서 보기
                   </button>
-                )}
-                <button type="button" className="link" onClick={() => void open(file, true)}>
-                  폴더에서 보기
-                </button>
-              </span>
+                </span>
+              )}
             </li>
           );
         })}

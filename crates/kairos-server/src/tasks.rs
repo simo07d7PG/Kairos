@@ -154,6 +154,10 @@ pub enum TaskEvent {
         /// What the user chose to remember with an approval.
         #[serde(default)]
         remember: Option<Remember>,
+        /// The paired device that decided, when it was not the PC.
+        #[serde(default)]
+        #[cfg_attr(test, ts(optional = nullable))]
+        via: Option<String>,
     },
     /// An action that needs approval went ahead because a rule covers it.
     AutoApproved {
@@ -170,6 +174,10 @@ pub enum TaskEvent {
         #[cfg_attr(test, ts(type = "number"))]
         id: u64,
         answer: Option<String>,
+        /// The paired device that answered, when it was not the PC.
+        #[serde(default)]
+        #[cfg_attr(test, ts(optional = nullable))]
+        via: Option<String>,
     },
     /// The task was continued after it had ended.
     Resumed,
@@ -498,6 +506,8 @@ struct TaskState {
     /// Kinds of action the user allowed for the rest of the conversation.
     /// Kept in memory only: a restart asks again.
     session_rules: Vec<RuleSpec>,
+    /// Which paired device answered a pending request, by request id, until the run reports it.
+    answered_via: std::collections::HashMap<u64, String>,
 }
 
 struct TaskEntry {
@@ -528,6 +538,7 @@ impl TaskEntry {
                 run_lock: None,
                 run: 0,
                 session_rules: Vec::new(),
+                answered_via: std::collections::HashMap::new(),
             }),
             events,
             next_request: AtomicU64::new(0),
@@ -725,10 +736,12 @@ impl WebHost {
             Decision::AllowAlways => Some(Remember::Always),
             Decision::Deny | Decision::Allow => None,
         };
+        let via = self.entry.lock().answered_via.remove(&id);
         self.entry.push(TaskEvent::ApprovalResolved {
             id,
             approved: decision != Decision::Deny,
             remember,
+            via,
         });
         decision
     }
@@ -846,7 +859,8 @@ impl Host for WebHost {
         self.entry.lock().pending.push(Pending { id, kind: PendingKind::Question(sender) });
         self.entry.push(TaskEvent::QuestionAsked { id, question: question.to_owned() });
         let answer = receiver.await.unwrap_or(None);
-        self.entry.push(TaskEvent::QuestionAnswered { id, answer: answer.clone() });
+        let via = self.entry.lock().answered_via.remove(&id);
+        self.entry.push(TaskEvent::QuestionAnswered { id, answer: answer.clone(), via });
         answer
     }
 }
@@ -2103,6 +2117,19 @@ impl TaskManager {
         approved: bool,
         remember: Option<Remember>,
     ) -> Result<(), TaskError> {
+        self.approve_via(id, request_id, approved, remember, None)
+    }
+
+    /// Like [`TaskManager::approve`]; `via` names the paired device that decided, which the
+    /// conversation then shows.
+    pub fn approve_via(
+        &self,
+        id: &str,
+        request_id: u64,
+        approved: bool,
+        remember: Option<Remember>,
+        via: Option<&str>,
+    ) -> Result<(), TaskError> {
         let entry = self.find(id)?;
         let mut state = entry.lock();
         let at = state
@@ -2140,6 +2167,9 @@ impl TaskManager {
                 }
             }
         };
+        if let Some(via) = via {
+            state.answered_via.insert(request_id, via.to_owned());
+        }
         if let PendingKind::Approval { sender, .. } = state.pending.remove(at).kind {
             let _ = sender.send(decision);
         }
@@ -2147,6 +2177,17 @@ impl TaskManager {
     }
 
     pub fn answer(&self, id: &str, request_id: u64, answer: String) -> Result<(), TaskError> {
+        self.answer_via(id, request_id, answer, None)
+    }
+
+    /// Like [`TaskManager::answer`]; `via` names the paired device that answered.
+    pub fn answer_via(
+        &self,
+        id: &str,
+        request_id: u64,
+        answer: String,
+        via: Option<&str>,
+    ) -> Result<(), TaskError> {
         let entry = self.find(id)?;
         let mut state = entry.lock();
         let at = state
@@ -2158,6 +2199,9 @@ impl TaskManager {
                 "이미 처리되었거나 더 이상 기다리지 않는 질문입니다.".to_owned(),
             ));
         };
+        if let Some(via) = via {
+            state.answered_via.insert(request_id, via.to_owned());
+        }
         if let PendingKind::Question(sender) = state.pending.remove(at).kind {
             let answer = Some(answer.trim().to_owned()).filter(|a| !a.is_empty());
             let _ = sender.send(answer);

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { api } from "./api";
+import { api, isRemote } from "./api";
 import { DATE_GROUPS, dateGroup, displayTitle, sidebarMark, type DateGroup } from "./format";
 import { Icon } from "./icons";
 import { originTag } from "./proactiveFormat";
@@ -98,6 +98,8 @@ export function Sidebar({
   const [renaming, setRenaming] = useState<string | null>(null);
   const search = useRef<HTMLInputElement>(null);
   const found = useSearch(query);
+  // A paired phone sees conversations and the 할 일 list; schedules, projects and settings are the PC's.
+  const remote = isRemote();
 
   const inProject = useMemo(
     () => (project ? tasks.filter((task) => task.project_id === project) : tasks),
@@ -145,8 +147,8 @@ export function Sidebar({
         className={`conv-row ${selected === task.id && view === "chat" ? "current" : ""}`}
         aria-current={selected === task.id && view === "chat" ? "page" : undefined}
         onClick={() => onSelect(task.id)}
-        onDoubleClick={() => setRenaming(task.id)}
-        title={`${title}\n(두 번 눌러 이름 바꾸기)`}
+        onDoubleClick={remote ? undefined : () => setRenaming(task.id)}
+        title={remote ? title : `${title}\n(두 번 눌러 이름 바꾸기)`}
       >
         {task.starred && <Icon name="star" size={13} filled />}
         {originTag(task.origin) && (
@@ -183,13 +185,13 @@ export function Sidebar({
         tasks={tasks}
         project={project}
         onProject={onProject}
-        onNewProject={onNewProject}
+        onNewProject={remote ? null : onNewProject}
       />
 
       <button type="button" className="new-chat" onClick={onNew}>
         <Icon name="plus" />
         <span>새 대화</span>
-        <kbd aria-hidden="true">Ctrl+Shift+O</kbd>
+        {!remote && <kbd aria-hidden="true">Ctrl+Shift+O</kbd>}
       </button>
 
       <div className="side-nav" role="group" aria-label="Kairos가 스스로 하는 일">
@@ -202,10 +204,12 @@ export function Sidebar({
             </span>
           )}
         </button>
-        <button type="button" className={`side-nav-button ${view === "schedules" ? "current" : ""}`} aria-current={view === "schedules" ? "page" : undefined} onClick={() => onView("schedules")}>
-          <Icon name="clock" size={16} />
-          <span className="grow-text">예약</span>
-        </button>
+        {!remote && (
+          <button type="button" className={`side-nav-button ${view === "schedules" ? "current" : ""}`} aria-current={view === "schedules" ? "page" : undefined} onClick={() => onView("schedules")}>
+            <Icon name="clock" size={16} />
+            <span className="grow-text">예약</span>
+          </button>
+        )}
       </div>
 
       <div className="search">
@@ -276,21 +280,21 @@ export function Sidebar({
       </div>
 
       <div className="side-foot">
-        {currentProject && (
+        {currentProject && !remote && (
           <button type="button" className="settings-button" onClick={() => onEditProject(currentProject)}>
             <Icon name="pencil" />
             <span className="grow-text">프로젝트 설정</span>
           </button>
         )}
-        {info?.update_available && (
+        {info?.update_available && !remote && (
           <button type="button" className="settings-button update-note" onClick={() => onSettings("about")}>
             <Icon name="info" />
             <span className="grow-text">새 버전 {info.update_available}</span>
           </button>
         )}
         <button type="button" className="settings-button" onClick={() => onSettings()} disabled={!info}>
-          <Icon name="gear" />
-          <span>설정</span>
+          <Icon name={remote ? "phone" : "gear"} />
+          <span>{remote ? "이 기기" : "설정"}</span>
         </button>
         <p className="side-status" aria-live="polite">
           {offline ? (
@@ -356,7 +360,8 @@ function ProjectSwitcher({
   tasks: TaskSummary[];
   project: string | null;
   onProject: (id: string | null) => void;
-  onNewProject: () => void;
+  /** Absent for a paired phone, which cannot make projects. */
+  onNewProject: (() => void) | null;
 }) {
   const [open, setOpen] = useState(false);
   const root = useRef<HTMLDivElement>(null);
@@ -414,16 +419,20 @@ function ProjectSwitcher({
               <span className="count">{count(item.id)}</span>
             </button>
           ))}
-          <div className="menu-sep" />
-          <button
-            type="button"
-            onClick={() => {
-              setOpen(false);
-              onNewProject();
-            }}
-          >
-            <Icon name="plus" size={15} /> 새 프로젝트…
-          </button>
+          {onNewProject && (
+            <>
+              <div className="menu-sep" />
+              <button
+                type="button"
+                onClick={() => {
+                  setOpen(false);
+                  onNewProject();
+                }}
+              >
+                <Icon name="plus" size={15} /> 새 프로젝트…
+              </button>
+            </>
+          )}
         </div>
       )}
     </div>

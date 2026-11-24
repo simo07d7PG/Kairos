@@ -40,6 +40,11 @@ pub fn run(
         }
         let url = server.url().to_owned();
         println!("Kairos is running. Open this link in your browser (it includes your access token and a guard secret that is never written to disk):\n\n  {url}\n");
+        if let Some(addr) = server.state().remote().listening() {
+            println!(
+                "Remote access is on at {addr}. Pair a phone in Settings > 원격 접속 (the PC's own window)."
+            );
+        }
         println!("Press Ctrl+C to stop. Running tasks are stopped too.");
         if open {
             open_browser(&url);

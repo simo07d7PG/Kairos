@@ -48,6 +48,10 @@ import type {
   TaskPatch,
   TaskSnapshot,
   TaskSummary,
+  RemoteSettingsBody,
+  RemoteView,
+  SessionView,
+  DeviceView,
   ResolveBody,
   SecurityView,
   Upload,
@@ -102,6 +106,63 @@ function forgetOldToken(): void {
 let token: string | null = null;
 /** The second secret `kairos serve` puts in its link; changes need it. */
 let guard: string | null = null;
+/**
+ * Set when this page was opened on the remote listener by a paired device. That device is
+ * identified by an HttpOnly cookie the browser sends by itself; only the CSRF value is kept here.
+ */
+let remote: { name: string; csrf: string } | null = null;
+
+/** This page is a paired phone (or other device), not the PC's own window. */
+export function isRemote(): boolean {
+  return remote !== null;
+}
+
+/** The name the PC gave this paired device. */
+export function remoteName(): string {
+  return remote?.name ?? "";
+}
+
+/**
+ * On the remote listener: whether this browser is paired. `null` when the server has no such
+ * route (the PC's own listener), so the page falls back to the access-token flow.
+ */
+export async function detectSession(): Promise<SessionView | null> {
+  try {
+    const response = await fetch("/api/session", { headers: { Accept: "application/json" } });
+    if (!response.ok) return null;
+    const data = (await response.json()) as SessionView;
+    if (typeof data.paired !== "boolean") return null;
+    if (data.paired && data.csrf) remote = { name: data.name ?? "", csrf: data.csrf };
+    return data;
+  } catch {
+    return null;
+  }
+}
+
+/** Enters the code shown on the PC. On success the browser holds the device cookie. */
+export async function pairDevice(code: string, name: string): Promise<SessionView> {
+  const response = await fetch("/api/pair", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ code, name }),
+  });
+  let data: { error?: string } & Partial<SessionView> = {};
+  try {
+    data = (await response.json()) as typeof data;
+  } catch {
+    // Keep the generic message.
+  }
+  if (!response.ok || !data.csrf) {
+    throw new ApiError(data.error ?? `등록하지 못했습니다 (${response.status}).`);
+  }
+  remote = { name: data.name ?? name, csrf: data.csrf };
+  return data as SessionView;
+}
+
+/** Forgets the CSRF value after the server stopped accepting this device. */
+export function forgetDevice(): void {
+  remote = null;
+}
 
 /** Takes the token (and the guard secret) from the link, keeps them for this window, and removes them from the address bar. */
 export function initToken(): string | null {
@@ -129,6 +190,7 @@ export function clearToken(): void {
 
 /** The headers every request carries. */
 function authHeaders(extra: Record<string, string> = {}): Record<string, string> {
+  if (remote) return { "X-Kairos-CSRF": remote.csrf, ...extra };
   const headers: Record<string, string> = { Authorization: `Bearer ${token ?? ""}`, ...extra };
   if (guard) headers["X-Kairos-Guard"] = guard;
   return headers;
@@ -200,6 +262,17 @@ async function fileRequest(path: string): Promise<{ blob: Blob; name: string }> 
 
 export const api = {
   info: () => request<Info>("GET", "/api/info"),
+  remoteView: () => request<RemoteView>("GET", "/api/remote"),
+  saveRemote: (body: RemoteSettingsBody) => request<RemoteView>("PUT", "/api/remote/settings", body),
+  startPairing: (host: string | null) =>
+    request<NonNullable<RemoteView["pairing"]>>("POST", "/api/remote/pairing", { host }),
+  cancelPairing: () => request<void>("DELETE", "/api/remote/pairing"),
+  renameDevice: (id: string, name: string) =>
+    request<DeviceView>("PATCH", `/api/remote/devices/${encodeURIComponent(id)}`, { name }),
+  revokeDevice: (id: string) => request<void>("DELETE", `/api/remote/devices/${encodeURIComponent(id)}`),
+  revokeAllDevices: () => request<void>("DELETE", "/api/remote/devices"),
+  rotateCertificate: () => request<RemoteView>("POST", "/api/remote/certificate/rotate"),
+  signOut: () => request<void>("POST", "/api/remote/sign-out"),
   security: () => request<SecurityView>("GET", "/api/security"),
   changeDiff: (id: number) => request<{ text: string }>("GET", `/api/security/changes/${id}`),
   resolveChange: (id: number, action: "keep" | "restore") =>
