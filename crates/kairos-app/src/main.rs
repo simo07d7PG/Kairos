@@ -39,6 +39,9 @@ const HIDDEN_ARG: &str = "--hidden";
 /// Set to show the screen-control banner without Claude using the screen
 /// (the CI launch check uses it).
 const SELFTEST_INDICATOR_ENV: &str = "KAIROS_SELFTEST_INDICATOR";
+/// How long quitting waits for the server to stop before the app exits anyway. The server
+/// stops in milliseconds; this only keeps a fault there from leaving a hidden process behind.
+const SERVER_STOP_LIMIT: Duration = Duration::from_secs(5);
 
 type SharedServer = Arc<Mutex<Option<Server>>>;
 
@@ -212,15 +215,33 @@ fn run_app(runtime: Option<tokio::runtime::Runtime>, boot: Result<Boot, String>)
 
     if let Some(started) = server.lock().unwrap_or_else(|e| e.into_inner()).take()
         && let Some(runtime) = &runtime
-        && let Err(error) = runtime.block_on(started.shutdown())
     {
-        tracing::error!(error = %format!("{error:#}"), "server did not stop cleanly");
+        tracing::info!("stopping the server");
+        match block_on_within(runtime, SERVER_STOP_LIMIT, started.shutdown()) {
+            Some(Ok(())) => {}
+            Some(Err(error)) => {
+                tracing::error!(error = %format!("{error:#}"), "server did not stop cleanly");
+            }
+            None => tracing::error!(
+                seconds = SERVER_STOP_LIMIT.as_secs(),
+                "server did not stop in time; exiting anyway"
+            ),
+        }
     }
     tracing::info!("kairos app stopped");
     drop(log);
     if let Some(runtime) = runtime {
         runtime.shutdown_timeout(Duration::from_secs(2));
     }
+}
+
+/// Runs `future` on `runtime` for at most `limit`; `None` when it did not finish in time.
+fn block_on_within<F: Future>(
+    runtime: &tokio::runtime::Runtime,
+    limit: Duration,
+    future: F,
+) -> Option<F::Output> {
+    runtime.block_on(async { tokio::time::timeout(limit, future).await.ok() })
 }
 
 /// Opens the window on a local loading page (or the error page).
@@ -270,5 +291,16 @@ mod tests {
         assert!(hidden_requested(&args(&["Kairos.exe", "--hidden"])));
         assert!(!hidden_requested(&args(&["Kairos.exe"])));
         assert!(!hidden_requested(&args(&["Kairos.exe", "--hidden-not"])));
+    }
+
+    #[test]
+    fn a_stop_that_never_ends_is_given_up_after_the_limit() {
+        let runtime =
+            tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+        let started = std::time::Instant::now();
+        let never = std::future::pending::<()>();
+        assert_eq!(block_on_within(&runtime, Duration::from_millis(50), never), None);
+        assert!(started.elapsed() < SERVER_STOP_LIMIT);
+        assert_eq!(block_on_within(&runtime, SERVER_STOP_LIMIT, async { 7 }), Some(7));
     }
 }

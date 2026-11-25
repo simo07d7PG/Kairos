@@ -166,6 +166,8 @@ pub struct TaskManager {
     desk: Desk,
     /// Bumped whenever the job lane, the desk or the cards change.
     state: watch::Sender<u64>,
+    /// Set once the server starts to close: event streams end and no job starts.
+    closing: watch::Sender<bool>,
     /// One pass over the promises at a time, so an occurrence is never handled twice.
     scheduler: Mutex<()>,
     /// One job is started at a time.
@@ -212,6 +214,7 @@ impl TaskManager {
             wakes,
             desk,
             state: watch::channel(0).0,
+            closing: watch::channel(false).0,
             scheduler: Mutex::new(()),
             lane: Mutex::new(()),
             dirs,
@@ -300,6 +303,26 @@ impl TaskManager {
 
     pub(crate) fn state_watch(&self) -> watch::Receiver<u64> {
         self.state.subscribe()
+    }
+
+    /// The server is closing: every event stream ends, so the HTTP server's graceful shutdown
+    /// is not held open by a page that follows the thread, and no job starts any more.
+    pub fn begin_shutdown(&self) {
+        if !self.closing.send_replace(true) {
+            tracing::info!("server closing");
+        }
+    }
+
+    pub fn is_closing(&self) -> bool {
+        *self.closing.borrow()
+    }
+
+    /// Completes once the server is closing (or the manager is gone).
+    pub(crate) fn closed(&self) -> impl Future<Output = ()> + Send + 'static {
+        let mut closing = self.closing.subscribe();
+        async move {
+            let _ = closing.wait_for(|closing| *closing).await;
+        }
     }
 
     /// Lets work that ends start what comes next. Called once, where the manager is put in
@@ -892,6 +915,9 @@ impl TaskManager {
 
     /// Starts the first job in line; a job that cannot start comes back with its end.
     fn start_first(&self) -> Option<(Arc<TaskEntry>, TaskEvent)> {
+        if self.is_closing() {
+            return None; // A queued job keeps its place for the next start.
+        }
         let next = {
             let tasks = self.tasks();
             if tasks.iter().any(|entry| entry.lock().summary.status == Status::Running) {
@@ -1365,6 +1391,7 @@ impl TaskManager {
     /// Stops the running job when the server shuts down; it comes back interrupted. Queued and
     /// parked jobs keep their place. The thread's open text is written.
     pub fn stop_all(&self) {
+        self.begin_shutdown();
         let running: Vec<String> = self
             .tasks()
             .iter()

@@ -87,6 +87,9 @@ function QuitAndCheck($process, [string]$label) {
     $logText = LogText
     if ($logText -notmatch 'kairos app stopped') { Fail "${label}: the log has no 'kairos app stopped' line" }
     if ($logText -match 'did not stop cleanly') { Fail "${label}: the log reports 'server did not stop cleanly'" }
+    # The app's and the server's time limits end a stuck shutdown; in CI they must never be needed.
+    if ($logText -match 'did not stop in time') { Fail "${label}: the server did not stop within the app's limit" }
+    if ($logText -match 'still open after the shutdown signal') { Fail "${label}: a request held up the server's shutdown" }
 }
 
 # Top-level windows of a process, through Win32. Process.MainWindowHandle is not reliable here: it

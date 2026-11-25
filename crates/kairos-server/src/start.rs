@@ -1,7 +1,7 @@
 //! Starting the server from a loaded configuration. Shared by
 //! `kairos serve` and the desktop app.
 
-use std::{future::Future, io, net::SocketAddr, sync::Arc};
+use std::{future::Future, io, net::SocketAddr, sync::Arc, time::Duration};
 
 use anyhow::Context;
 use kairos_core::{Config, agent::Settings, secrets, toolbox::Toolbox};
@@ -172,25 +172,36 @@ pub async fn start_with(
         tasks = tasks.with_config(config.clone(), file);
     }
     tasks.activity().set_settings(config.notifications.clone());
-    let mut state = AppState::new(tasks, token.clone()).with_token_mode(token_mode);
-    if let Some(guard) = &guard {
-        state = state.with_guard(guard.clone());
+    let mut state = AppState::new(tasks, token).with_token_mode(token_mode);
+    if let Some(guard) = guard {
+        state = state.with_guard(guard);
     }
     if let Some(app) = app {
         state = state.with_app(app);
     }
-    let url = match &guard {
-        Some(guard) => format!("http://{}/#token={token}&guard={guard}", display_host(addr)),
-        None => format!("http://{}/#token={token}", display_host(addr)),
-    };
+    Ok(Server::launch(listener, addr, state))
+}
 
-    let (stop, stopped) = oneshot::channel();
-    let done = tokio::spawn(serve_listener(listener, state.clone(), async move {
-        // A dropped sender also stops the server.
-        let _ = stopped.await;
-    }));
-    let loops = state.tasks_arc().spawn_loops();
-    Ok(Server { addr, url, state, stop, done, loops })
+/// Serves a state that is already built, with its desk, scheduler and line of jobs, on
+/// `listen`. For tests and embedders that make their own task manager.
+pub async fn start_state(state: AppState, listen: Listen) -> anyhow::Result<Server> {
+    let listener = listen.bind().await?;
+    let addr = listener.local_addr().context("cannot read the listening address")?;
+    Ok(Server::launch(listener, addr, state))
+}
+
+/// How long the desk and the scheduler get to end once aborted.
+const LOOPS_LIMIT: Duration = Duration::from_secs(1);
+
+/// Aborts the desk and the scheduler and waits for them, so neither writes after the final
+/// flush. A desk turn cut off here is resumed from its session at the next start.
+async fn stop_loops(loops: Vec<JoinHandle<()>>) {
+    for task in &loops {
+        task.abort();
+    }
+    if tokio::time::timeout(LOOPS_LIMIT, futures_util::future::join_all(loops)).await.is_err() {
+        tracing::warn!("the desk or the scheduler did not end in time");
+    }
 }
 
 /// `host:port` for a link, with an unspecified address shown as loopback.
@@ -203,6 +214,21 @@ fn display_host(addr: SocketAddr) -> String {
 }
 
 impl Server {
+    fn launch(listener: TcpListener, addr: SocketAddr, state: AppState) -> Self {
+        let token = &state.token;
+        let url = match &state.guard {
+            Some(guard) => format!("http://{}/#token={token}&guard={guard}", display_host(addr)),
+            None => format!("http://{}/#token={token}", display_host(addr)),
+        };
+        let (stop, stopped) = oneshot::channel();
+        let done = tokio::spawn(serve_listener(listener, state.clone(), async move {
+            // A dropped sender also stops the server.
+            let _ = stopped.await;
+        }));
+        let loops = state.tasks_arc().spawn_loops();
+        Self { addr, url, state, stop, done, loops }
+    }
+
     pub fn addr(&self) -> SocketAddr {
         self.addr
     }
@@ -221,12 +247,13 @@ impl Server {
         self.state.tasks().activity()
     }
 
-    /// Stops the server and running tasks, then waits for them to stop.
+    /// Stops the server and running work, then waits for them to stop. Event streams end at
+    /// once. The running job comes back interrupted; queued jobs and the desk's unanswered
+    /// wakes wait on disk for the next start.
     pub async fn shutdown(self) -> anyhow::Result<()> {
         let addr = self.addr;
-        for task in &self.loops {
-            task.abort();
-        }
+        self.state.tasks().begin_shutdown();
+        stop_loops(self.loops).await;
         let _ = self.stop.send(());
         self.done
             .await

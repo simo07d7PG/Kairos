@@ -51,6 +51,7 @@ use std::{
         Arc,
         atomic::{AtomicBool, Ordering},
     },
+    time::Duration,
 };
 
 pub use activity::{Activity, Counts, Notable};
@@ -86,7 +87,7 @@ pub use native::{
 pub use rules_api::Remember;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-pub use start::{APP_TOKEN_ENV, Access, Listen, Server, start, start_with};
+pub use start::{APP_TOKEN_ENV, Access, Listen, Server, start, start_state, start_with};
 pub use thread::{Speaker, ThreadEntry};
 use tokio::net::TcpListener;
 use tokio_stream::wrappers::{BroadcastStream, WatchStream};
@@ -348,6 +349,10 @@ pub async fn serve(
     serve_listener(listener, state, shutdown).await
 }
 
+/// How long requests still open may hold up shutdown. Event streams end at once; this only
+/// bounds a request that never finishes on its own, such as a folder dialog left open.
+pub const DRAIN_LIMIT: Duration = Duration::from_secs(3);
+
 /// Like [`serve`], on a listener that is already bound.
 pub(crate) async fn serve_listener(
     listener: TcpListener,
@@ -362,9 +367,42 @@ pub(crate) async fn serve_listener(
     }
     tracing::info!(%addr, "server listening");
     let tasks = state.tasks.clone();
-    let result = axum::serve(listener, router(state)).with_graceful_shutdown(shutdown).await;
+    let signal = {
+        let tasks = tasks.clone();
+        async move {
+            shutdown.await;
+            // Graceful shutdown waits for every response to end, event streams included.
+            tasks.begin_shutdown();
+        }
+    };
+    let serving = axum::serve(listener, router(state)).with_graceful_shutdown(signal).into_future();
+    let closed = tasks.closed();
+    let drain_limit = async move {
+        closed.await;
+        tokio::time::sleep(DRAIN_LIMIT).await;
+    };
+    let result = tokio::select! {
+        result = serving => result,
+        () = drain_limit => {
+            tracing::warn!(
+                seconds = DRAIN_LIMIT.as_secs(),
+                "requests were still open after the shutdown signal; stopping without them"
+            );
+            Ok(())
+        }
+    };
     tasks.stop_all();
     result
+}
+
+/// An event stream response that ends when the server starts closing, so a page that follows
+/// it never holds up shutdown. Every server-sent event stream goes through here.
+fn event_stream(
+    state: &AppState,
+    events: impl Stream<Item = Result<Event, axum::Error>> + Send + 'static,
+) -> Response {
+    let events = events.take_until(state.tasks().closed());
+    Sse::new(events).keep_alive(KeepAlive::default()).into_response()
 }
 
 /// Reads the access token from `path`, creating a random one if needed.
@@ -698,9 +736,7 @@ async fn task_events(State(state): State<AppState>, UrlPath(id): UrlPath<String>
         Ok(event) => Event::default().event("event").json_data(event),
         Err(_) => Ok(Event::default().event("resync").data("{}")),
     });
-    let events: std::pin::Pin<Box<dyn Stream<Item = Result<Event, axum::Error>> + Send>> =
-        Box::pin(first.chain(rest));
-    Sse::new(events).keep_alive(KeepAlive::default()).into_response()
+    event_stream(&state, first.chain(rest))
 }
 
 async fn stop_task(State(state): State<AppState>, UrlPath(id): UrlPath<String>) -> Response {
@@ -814,9 +850,7 @@ async fn thread_events(State(state): State<AppState>) -> Response {
     });
     let states = WatchStream::from_changes(watch)
         .map(move |_| Event::default().event("state").json_data(manager.thread_state()));
-    let events: std::pin::Pin<Box<dyn Stream<Item = Result<Event, axum::Error>> + Send>> =
-        Box::pin(first.chain(stream::select(entries, states)));
-    Sse::new(events).keep_alive(KeepAlive::default()).into_response()
+    event_stream(&state, first.chain(stream::select(entries, states)))
 }
 
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -1262,7 +1296,5 @@ async fn notable_events(State(state): State<AppState>) -> Response {
         // A lagging page misses some notifications; that is better than none after.
         item.ok().map(|event| Event::default().event("notable").json_data(event))
     });
-    let events: std::pin::Pin<Box<dyn Stream<Item = Result<Event, axum::Error>> + Send>> =
-        Box::pin(events);
-    Sse::new(events).keep_alive(KeepAlive::default()).into_response()
+    event_stream(&state, events)
 }
