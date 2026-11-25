@@ -17,7 +17,7 @@ use kairos_core::{
     DataDirs,
     agent::Settings,
     config::{ApprovalCategory, DesktopApproval, Effort, McpApproval, ShellApproval},
-    toolbox::Toolbox,
+    testing,
 };
 use kairos_llm::{
     Client, ClientOptions,
@@ -155,7 +155,7 @@ fn fixture(server: Option<&MockServer>, picker: Option<Arc<FakePicker>>) -> Fixt
     dirs.ensure().expect("dirs");
     let manager = TaskManager::new(
         settings(),
-        Toolbox::default(),
+        testing::toolbox(),
         dirs,
         temp.path().join("default"),
         factory(server),
@@ -680,7 +680,7 @@ async fn tasks_saved_before_attachments_still_load() {
     let dirs = DataDirs::new(fixture.data());
     let manager = TaskManager::new(
         settings(),
-        Toolbox::default(),
+        testing::toolbox(),
         dirs,
         fixture.temp.path().join("default"),
         factory(None),

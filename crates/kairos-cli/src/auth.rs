@@ -16,10 +16,8 @@ pub enum AuthCommand {
 pub fn run(command: AuthCommand) -> anyhow::Result<()> {
     match command {
         AuthCommand::Set => {
-            if !secrets::store_supported() {
-                anyhow::bail!(
-                    "storing the key is only supported on Windows; set ANTHROPIC_API_KEY instead"
-                );
+            if let Some(reason) = secrets::store_unavailable() {
+                anyhow::bail!("{reason}");
             }
             let key = rpassword::prompt_password("Anthropic API key: ")?;
             secrets::save_api_key(&key).map_err(anyhow::Error::msg)?;

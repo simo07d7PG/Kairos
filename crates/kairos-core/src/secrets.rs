@@ -5,7 +5,7 @@
 //! `kairos auth set` stores it. The key is never written to the config
 //! file or to logs.
 
-use std::{fmt, sync::Arc};
+use std::{ffi::OsStr, fmt, sync::Arc};
 
 use kairos_tools::mcp::vault::Vault;
 
@@ -20,11 +20,18 @@ pub const NO_STORE_ENV: &str = "KAIROS_NO_CREDENTIAL_STORE";
 
 /// Whether the credential store is switched off for this process.
 pub fn store_disabled() -> bool {
-    std::env::var_os(NO_STORE_ENV).is_some_and(|value| !value.is_empty())
+    switched_off(std::env::var_os(NO_STORE_ENV).as_deref())
+}
+
+/// Whether this value of `NO_STORE_ENV` switches the store off.
+fn switched_off(value: Option<&OsStr>) -> bool {
+    value.is_some_and(|value| !value.is_empty())
 }
 
 const STORE_DISABLED: &str =
     "the credential store is switched off for this process (KAIROS_NO_CREDENTIAL_STORE)";
+
+const UNSUPPORTED: &str = "storing the key is only supported on Windows; set the ANTHROPIC_API_KEY environment variable instead";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum KeySource {
@@ -52,9 +59,26 @@ pub fn api_key() -> Option<(String, KeySource)> {
     store::get().map(|key| (key, KeySource::CredentialManager))
 }
 
-/// Whether this platform has a credential store Kairos can use.
+/// Whether this platform has a credential store Kairos can use, and it is not switched off.
 pub fn store_supported() -> bool {
-    cfg!(windows) && !store_disabled()
+    store_supported_with(std::env::var_os(NO_STORE_ENV).as_deref())
+}
+
+/// [`store_supported`] for a process whose `NO_STORE_ENV` is `switch`, such as a child process
+/// a test starts.
+pub fn store_supported_with(switch: Option<&OsStr>) -> bool {
+    cfg!(windows) && !switched_off(switch)
+}
+
+/// Why this process cannot store the key, or `None` when it can.
+pub fn store_unavailable() -> Option<&'static str> {
+    if !cfg!(windows) {
+        Some(UNSUPPORTED)
+    } else if store_disabled() {
+        Some(STORE_DISABLED)
+    } else {
+        None
+    }
 }
 
 /// Checks the shape of a key typed by the user.
@@ -267,7 +291,7 @@ mod store {
 
 #[cfg(not(windows))]
 mod store {
-    const UNSUPPORTED: &str = "storing the key is only supported on Windows; set the ANTHROPIC_API_KEY environment variable instead";
+    use super::UNSUPPORTED;
 
     pub fn get() -> Option<String> {
         None
@@ -336,6 +360,14 @@ mod tests {
         assert!(vault.delete("k").expect("delete"));
         assert_eq!(keys(&vault), 0);
         assert!(!vault.delete("k").expect("delete"));
+    }
+
+    #[test]
+    fn the_switch_turns_the_store_off_on_every_platform() {
+        assert_eq!(store_supported_with(None), cfg!(windows));
+        assert_eq!(store_supported_with(Some(OsStr::new(""))), cfg!(windows));
+        assert!(!store_supported_with(Some(OsStr::new("1"))));
+        assert_eq!(store_unavailable().is_none(), store_supported());
     }
 
     #[test]

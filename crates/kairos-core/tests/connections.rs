@@ -14,6 +14,7 @@ use kairos_core::{
         ApprovalCategory, DesktopApproval, Effort, McpApproval, MemoryApproval, ShellApproval,
     },
     connections::Connections,
+    testing,
     toolbox::Toolbox,
 };
 use kairos_llm::{
@@ -116,7 +117,7 @@ async fn toolbox_with(tools: usize, search_after: usize) -> Toolbox {
     connections.hub().attach_stream(ServerSpec::stdio("fake", "unused", &[]), near);
     connections.settle(Duration::from_secs(20)).await;
     assert_eq!(connections.hub().status()[0].tools, tools);
-    Toolbox { mcp: Some(connections), ..Toolbox::default() }
+    Toolbox { mcp: Some(connections), ..testing::toolbox() }
 }
 
 fn done() -> MockReply {
@@ -293,7 +294,7 @@ async fn search_results_stay_in_the_history_for_the_next_turn() {
 }
 
 fn toolbox_with_wsl() -> Toolbox {
-    Toolbox { wsl: Some(Wsl { distro: "Ubuntu".to_owned() }), ..Toolbox::default() }
+    Toolbox { wsl: Some(Wsl { distro: "Ubuntu".to_owned() }), ..testing::toolbox() }
 }
 
 #[tokio::test]
@@ -304,7 +305,7 @@ async fn the_bash_tool_exists_only_with_wsl_and_uses_its_own_approval() {
     run_once(
         &setup,
         &settings("claude-opus-5-5"),
-        &Toolbox::default(),
+        &testing::toolbox(),
         &TestHost::default(),
         &server,
     )

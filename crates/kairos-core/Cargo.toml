@@ -11,6 +11,10 @@ build = "build.rs"
 [lints]
 workspace = true
 
+[features]
+# Shared test pieces (`kairos_core::testing`) for tests in this and other crates.
+testing = []
+
 [dependencies]
 base64.workspace = true
 regex = "1"
@@ -32,6 +36,8 @@ tracing-subscriber.workspace = true
 
 [dev-dependencies]
 chrono-tz = { version = "0.10", default-features = false }
+# This crate's own integration tests use its `testing` module too.
+kairos-core = { path = ".", features = ["testing"] }
 kairos-llm = { workspace = true, features = ["testing"] }
 tempfile.workspace = true
 

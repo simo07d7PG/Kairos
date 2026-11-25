@@ -12,7 +12,7 @@ use kairos_core::{
     DataDirs,
     agent::Settings,
     config::{ApprovalCategory, DesktopApproval, Effort, McpApproval, ShellApproval},
-    toolbox::Toolbox,
+    testing,
 };
 use kairos_llm::{
     Client, ClientOptions,
@@ -112,7 +112,7 @@ fn settings() -> Settings {
 fn manager(root: &std::path::Path, factory: ClientFactory) -> TaskManager {
     let dirs = DataDirs::new(root.join("data"));
     dirs.ensure().expect("dirs");
-    TaskManager::new(settings(), Toolbox::default(), dirs, root.join("default"), factory, 3)
+    TaskManager::new(settings(), testing::toolbox(), dirs, root.join("default"), factory, 3)
 }
 
 fn fixture(server: Option<&MockServer>) -> Fixture {

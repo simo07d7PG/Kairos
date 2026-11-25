@@ -25,6 +25,7 @@ use kairos_core::{
         ApprovalCategory, DesktopApproval, Effort, McpApproval, MemoryApproval, ShellApproval,
     },
     rules::RuleSpec,
+    testing,
     toolbox::Toolbox,
     usage::Ledger,
 };
@@ -122,7 +123,7 @@ fn fixture() -> Fixture {
         agents: Default::default(),
         security: Default::default(),
     };
-    Fixture { temp, workdir, dirs, settings, toolbox: Toolbox::default() }
+    Fixture { temp, workdir, dirs, settings, toolbox: testing::toolbox() }
 }
 
 fn client(server: &MockServer) -> Client {

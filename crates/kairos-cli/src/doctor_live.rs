@@ -52,12 +52,16 @@ pub async fn run(config: &Config, args: &DoctorArgs) -> LiveReport {
         };
     }
     let Some((key, _)) = secrets::api_key() else {
+        let how = if secrets::store_supported() {
+            "Set ANTHROPIC_API_KEY or run `kairos auth set`"
+        } else {
+            "Set ANTHROPIC_API_KEY"
+        };
         return LiveReport {
-            note: Some(
-                "skipped: no API key, so nothing was asked of the API. Set ANTHROPIC_API_KEY or \
-                 run `kairos auth set`, then run `kairos doctor` again."
-                    .to_owned(),
-            ),
+            note: Some(format!(
+                "skipped: no API key, so nothing was asked of the API. {how}, then run \
+                 `kairos doctor` again."
+            )),
             ..LiveReport::default()
         };
     };

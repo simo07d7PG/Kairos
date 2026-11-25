@@ -16,7 +16,7 @@ use kairos_core::{
         ApprovalCategory, DesktopApproval, Effort, IsolationMode, McpApproval, MemoryApproval,
         NotificationsConfig, ShellApproval,
     },
-    security,
+    security, testing,
     toolbox::Toolbox,
 };
 use kairos_llm::{
@@ -142,7 +142,7 @@ async fn call(
 
 #[tokio::test]
 async fn requests_that_change_something_need_the_guard_secret_when_there_is_one() {
-    let fixture = build(None, settings(), Toolbox::default(), |state| {
+    let fixture = build(None, settings(), testing::toolbox(), |state| {
         state.with_guard(GUARD.to_owned()).with_token_mode(TokenMode::File)
     });
     let app = &fixture.app;
@@ -180,7 +180,7 @@ async fn requests_that_change_something_need_the_guard_secret_when_there_is_one(
 
 #[tokio::test]
 async fn without_a_guard_the_token_alone_works_as_before() {
-    let fixture = build(None, settings(), Toolbox::default(), |state| state);
+    let fixture = build(None, settings(), testing::toolbox(), |state| state);
     let (status, _) = call(
         &fixture.app,
         "POST",
@@ -196,7 +196,7 @@ async fn without_a_guard_the_token_alone_works_as_before() {
 
 #[tokio::test]
 async fn info_reports_token_handling_and_protections() {
-    let memory = build(None, settings(), Toolbox::default(), |state| state);
+    let memory = build(None, settings(), testing::toolbox(), |state| state);
     let (_, info) = call(&memory.app, "GET", "/api/info", None, None).await;
     let security = &info["security"];
     assert_eq!(security["token"], json!({"mode": "memory", "guard": false, "env_override": false}));
@@ -205,7 +205,7 @@ async fn info_reports_token_handling_and_protections() {
     assert_eq!(security["tamper_check"], true);
     assert_eq!(security["open_changes"], 0);
 
-    let file = build(None, settings(), Toolbox::default(), |state| {
+    let file = build(None, settings(), testing::toolbox(), |state| {
         state.with_guard(GUARD.to_owned()).with_token_mode(TokenMode::File)
     });
     let (_, info) = call(&file.app, "GET", "/api/info", None, None).await;
@@ -235,7 +235,7 @@ async fn info_reports_token_handling_and_protections() {
 #[tokio::test]
 async fn info_reports_isolation_in_each_state() {
     // Not available: the default toolbox has none.
-    let none = build(None, settings(), Toolbox::default(), |state| state);
+    let none = build(None, settings(), testing::toolbox(), |state| state);
     let (_, info) = call(&none.app, "GET", "/api/info", None, None).await;
     let isolation = &info["security"]["isolation"];
     assert_eq!(isolation["status"], "unavailable");
@@ -244,7 +244,7 @@ async fn info_reports_isolation_in_each_state() {
     assert!(isolation["detail"].as_str().expect("detail").contains("격리 없이"));
 
     // Available through an injected backend.
-    let toolbox = Toolbox { isolation: RecordingIsolation::available(), ..Toolbox::default() };
+    let toolbox = Toolbox { isolation: RecordingIsolation::available(), ..testing::toolbox() };
     let on = build(None, settings(), toolbox.clone(), |state| state);
     let (_, info) = call(&on.app, "GET", "/api/info", None, None).await;
     let isolation = &info["security"]["isolation"];
@@ -266,7 +266,7 @@ async fn info_reports_isolation_in_each_state() {
 
 #[tokio::test]
 async fn the_security_settings_can_be_read_and_changed() {
-    let fixture = build(None, settings(), Toolbox::default(), |state| state);
+    let fixture = build(None, settings(), testing::toolbox(), |state| state);
     let (status, view) = call(&fixture.app, "GET", "/api/config", None, None).await;
     assert_eq!(status, StatusCode::OK);
     let field = |key: &str| {
@@ -310,7 +310,7 @@ async fn turning_isolation_on_needs_a_restart_but_turning_it_off_does_not() {
     let config = Config::from_toml_str("[policy]\nisolation = \"off\"\n").expect("config");
     let mut running = settings();
     running.security.isolation = IsolationMode::Off;
-    let toolbox = Toolbox { isolation: RecordingIsolation::available(), ..Toolbox::default() };
+    let toolbox = Toolbox { isolation: RecordingIsolation::available(), ..testing::toolbox() };
     let fixture = build_with_config(None, running, toolbox, config, |state| state);
     let (status, view) = call(
         &fixture.app,
@@ -329,7 +329,7 @@ async fn turning_isolation_on_needs_a_restart_but_turning_it_off_does_not() {
     let fixture = build(
         None,
         settings(),
-        Toolbox { isolation: RecordingIsolation::available(), ..Toolbox::default() },
+        Toolbox { isolation: RecordingIsolation::available(), ..testing::toolbox() },
         |state| state,
     );
     let (_, info) = call(&fixture.app, "GET", "/api/info", None, None).await;
@@ -356,7 +356,7 @@ fn rules_path(fixture: &Fixture) -> std::path::PathBuf {
 #[tokio::test]
 async fn an_untrusted_change_can_be_viewed_restored_or_kept_through_the_api() {
     let _turn = SERIAL.lock().await;
-    let fixture = build(None, settings(), Toolbox::default(), |state| state);
+    let fixture = build(None, settings(), testing::toolbox(), |state| state);
     let path = rules_path(&fixture);
     fs::write(&path, "{\"rules\":[]}").expect("rules");
     let paths = security::register(fixture.state.tasks().dirs(), None);
@@ -474,7 +474,7 @@ async fn a_tamper_shows_in_the_timeline_notifies_even_in_quiet_hours_and_can_be_
         kairos_llm::testing::report_reply(),
         MockReply::Stream(message_stream(vec![json!({"type": "text", "text": "done"})], "end_turn"))])
     .await;
-    let fixture = build(Some(&server), settings(), Toolbox::default(), |state| state);
+    let fixture = build(Some(&server), settings(), testing::toolbox(), |state| state);
     // Every notification is switched off, and it is the middle of the quiet hours.
     fixture.state.tasks().activity().set_settings(NotificationsConfig {
         enabled: false,

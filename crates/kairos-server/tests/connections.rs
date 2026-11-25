@@ -25,6 +25,7 @@ use kairos_core::{
     },
     connections::Connections,
     recommended::Checker,
+    testing,
     toolbox::Toolbox,
 };
 use kairos_llm::{Client, ClientOptions};
@@ -107,7 +108,7 @@ fn setup_with(
         None => Arc::new(NoVault),
     };
     let connections = Connections::new(&config, dyn_vault.clone());
-    let toolbox = Toolbox { mcp: Some(connections), ..Toolbox::default() };
+    let toolbox = Toolbox { mcp: Some(connections), ..testing::toolbox() };
     let dirs = DataDirs::new(temp.path().join("data"));
     dirs.ensure().expect("dirs");
     let factory: ClientFactory = Arc::new(|| {

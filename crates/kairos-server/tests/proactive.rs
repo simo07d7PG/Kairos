@@ -24,6 +24,7 @@ use kairos_core::{
         schedules::{SchedulePatch, ScheduleSpec},
         watchers::{WatchKind, WatcherSpec},
     },
+    testing,
     toolbox::Toolbox,
     usage::Ledger,
 };
@@ -104,7 +105,7 @@ fn fixture_with(server: &MockServer, max_running: usize, toolbox: Toolbox) -> Fi
 }
 
 fn fixture(server: &MockServer) -> Fixture {
-    fixture_with(server, 5, Toolbox { proactive: true, ..Toolbox::default() })
+    fixture_with(server, 5, Toolbox { proactive: true, ..testing::toolbox() })
 }
 
 impl Fixture {
@@ -118,7 +119,7 @@ impl Fixture {
 
     /// A new process over the same data folder.
     fn restart(&self, server: &MockServer) -> Fixture {
-        let toolbox = Toolbox { proactive: true, ..Toolbox::default() };
+        let toolbox = Toolbox { proactive: true, ..testing::toolbox() };
         let tasks = manager(self.temp.path(), factory(server), 5, toolbox);
         let state = AppState::new(tasks, TOKEN.to_owned());
         let app = router(state.clone());
@@ -365,7 +366,7 @@ async fn a_firing_waits_for_a_free_place_instead_of_being_dropped() {
         text_reply("scheduled run done"),
     ])
     .await;
-    let f = fixture_with(&server, 1, Toolbox { proactive: true, ..Toolbox::default() });
+    let f = fixture_with(&server, 1, Toolbox { proactive: true, ..testing::toolbox() });
     let (_, first) = api(
         &f.app,
         "POST",
@@ -864,7 +865,7 @@ async fn the_context_holds_what_changed_and_stays_small() {
         decision(json!({})),
     ])
     .await;
-    let toolbox = Toolbox { proactive: true, memory: Some(memories), ..Toolbox::default() };
+    let toolbox = Toolbox { proactive: true, memory: Some(memories), ..testing::toolbox() };
     let tasks = manager(temp.path(), factory(&server), 5, toolbox);
     let state = AppState::new(tasks, TOKEN.to_owned());
     let app = router(state.clone());
@@ -1122,7 +1123,7 @@ async fn the_settings_screen_edits_the_proactive_section() {
     let server = MockServer::start(vec![]).await;
     let temp = tempfile::tempdir().expect("temp");
     let config_file = temp.path().join("config.toml");
-    let tasks = manager(temp.path(), factory(&server), 5, Toolbox::default())
+    let tasks = manager(temp.path(), factory(&server), 5, testing::toolbox())
         .with_config(kairos_core::Config::default(), config_file.clone());
     let app = router(AppState::new(tasks, TOKEN.to_owned()));
     let (_, view) = api(&app, "GET", "/api/config", None).await;
@@ -1173,7 +1174,7 @@ async fn old_conversations_load_as_the_users_own() {
         "status": "completed", "created_at": "2026-01-01T00:00:00+09:00", "turns": 1, "cost_usd": 0.1,
         "ask_every_command": false}, "events": []});
     fs::write(dir.join("task.json"), old.to_string()).expect("write");
-    let tasks = manager(temp.path(), factory(&server), 5, Toolbox::default());
+    let tasks = manager(temp.path(), factory(&server), 5, testing::toolbox());
     let app = router(AppState::new(tasks, TOKEN.to_owned()));
     let (_, list) = api(&app, "GET", "/api/tasks", None).await;
     assert_eq!(list[0]["origin"], "user");

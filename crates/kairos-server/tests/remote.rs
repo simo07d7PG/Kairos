@@ -24,8 +24,7 @@ use kairos_core::{
         ApprovalCategory, DesktopApproval, Effort, McpApproval, MemoryApproval, RemoteConfig,
         RemoteTls, ShellApproval,
     },
-    security,
-    toolbox::Toolbox,
+    security, testing,
 };
 use kairos_llm::{
     Client, ClientOptions,
@@ -120,7 +119,7 @@ impl Env {
         fs::write(&config_file, "[llm]\nauto_title = false\n").expect("config");
         let manager = TaskManager::new(
             settings(),
-            Toolbox::default(),
+            testing::toolbox(),
             dirs,
             temp.path().join("work"),
             factory,

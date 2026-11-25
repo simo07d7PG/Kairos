@@ -2925,6 +2925,7 @@ dependencies = [
  "chrono-tz",
  "directories",
  "futures-util",
+ "kairos-core",
  "kairos-desktop",
  "kairos-llm",
  "kairos-tools",

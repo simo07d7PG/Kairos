@@ -1,9 +1,13 @@
 //! Runs the `kairos` binary against a scripted Messages API.
 
-use std::{fs, path::Path, process::Output};
+use std::{ffi::OsStr, fs, path::Path, process::Output};
 
+use kairos_core::secrets;
 use kairos_llm::testing::{MockReply, MockServer, message_stream};
 use serde_json::json;
+
+/// The credential store switch every run gets, so no test reads or spends the owner's stored key.
+const STORE_SWITCH: &str = "1";
 
 fn write_config(dir: &Path, base_url: &str) -> std::path::PathBuf {
     let path = dir.join("config.toml");
@@ -21,7 +25,7 @@ async fn kairos(config: &Path, workdir: &Path, args: &[&str], api_key: Option<&s
     command.arg("--config").arg(config).arg("run").arg("--dir").arg(workdir).args(args);
     command.env_remove("ANTHROPIC_API_KEY").env_remove("KAIROS_LOG").env("NO_COLOR", "1");
     // Nor the owner's stored key, on a PC that has one.
-    command.env(kairos_core::secrets::NO_STORE_ENV, "1");
+    command.env(secrets::NO_STORE_ENV, STORE_SWITCH);
     if let Some(key) = api_key {
         command.env("ANTHROPIC_API_KEY", key);
     }
@@ -106,16 +110,12 @@ async fn missing_api_key_is_a_clear_error() {
     let output = kairos(&config, temp.path(), &["anything"], None).await;
     assert!(!output.status.success());
     let stderr = String::from_utf8_lossy(&output.stderr);
-    if cfg!(windows) {
-        // A key may be stored in this machine's Credential Manager; only check
-        // the message when none was found.
-        if stderr.contains("no API key") {
-            assert!(stderr.contains("kairos auth set"), "{stderr}");
-        }
-    } else {
-        assert!(
-            stderr.contains("no API key found") && stderr.contains("ANTHROPIC_API_KEY"),
-            "{stderr}"
-        );
-    }
+    assert!(
+        stderr.contains("no API key found") && stderr.contains("ANTHROPIC_API_KEY"),
+        "{stderr}"
+    );
+    // `kairos auth set` is named only where the program can use the store. With the switch on
+    // it cannot, so on Windows too the hint is the environment variable alone.
+    let store = secrets::store_supported_with(Some(OsStr::new(STORE_SWITCH)));
+    assert_eq!(stderr.contains("kairos auth set"), store, "{stderr}");
 }

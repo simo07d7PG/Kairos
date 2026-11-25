@@ -16,6 +16,7 @@ use kairos_core::{
     config::{
         ApprovalCategory, DesktopApproval, Effort, McpApproval, MemoryApproval, ShellApproval,
     },
+    testing,
     toolbox::Toolbox,
 };
 use kairos_desktop::{Action, Desktop, DesktopError, Screenshot, Support};
@@ -232,7 +233,7 @@ async fn run_task(
         skills: fixture.skills.then(|| fixture.dirs.skills.clone()),
         proactive: false,
         wsl: None,
-        ..Toolbox::default()
+        ..testing::toolbox()
     };
     agent::run(&client, &fixture.settings, &toolbox, host, &fixture.dirs, task)
         .await
@@ -1079,7 +1080,7 @@ async fn screen_use_ends_when_the_run_is_dropped_while_it_holds_the_screen() {
         skills: None,
         proactive: false,
         wsl: None,
-        ..Toolbox::default()
+        ..testing::toolbox()
     };
     let options = ClientOptions {
         base_url: server.base_url.clone(),

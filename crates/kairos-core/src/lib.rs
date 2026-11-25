@@ -19,6 +19,8 @@ pub mod rules;
 pub mod secrets;
 pub mod security;
 pub mod task_lock;
+#[cfg(any(test, feature = "testing"))]
+pub mod testing;
 pub mod toolbox;
 pub mod usage;
 

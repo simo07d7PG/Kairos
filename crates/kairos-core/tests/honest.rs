@@ -16,6 +16,7 @@ use kairos_core::{
     config::{
         ApprovalCategory, DesktopApproval, Effort, McpApproval, MemoryApproval, ShellApproval,
     },
+    testing,
     toolbox::Toolbox,
 };
 use kairos_llm::{
@@ -81,7 +82,7 @@ fn fixture() -> Fixture {
         agents: Default::default(),
         security: Default::default(),
     };
-    let toolbox = Toolbox { clock: at("2026-11-25T14:32:10+09:00"), ..Toolbox::default() };
+    let toolbox = Toolbox { clock: at("2026-11-25T14:32:10+09:00"), ..testing::toolbox() };
     Fixture { _temp: temp, workdir, dirs, settings, toolbox }
 }
 

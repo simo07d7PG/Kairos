@@ -18,6 +18,7 @@ use kairos_core::{
     agent::Settings,
     config::{ApprovalCategory, DesktopApproval, Effort, McpApproval, ShellApproval},
     secrets::KeySource,
+    testing,
     toolbox::Toolbox,
 };
 use kairos_llm::{
@@ -106,7 +107,7 @@ fn manager(root: &std::path::Path, factory: ClientFactory, max_running: usize) -
     dirs.ensure().expect("dirs");
     TaskManager::new(
         settings(),
-        Toolbox::default(),
+        testing::toolbox(),
         dirs,
         root.join("default"),
         factory,
@@ -788,7 +789,7 @@ async fn skills_are_listed_newest_first() {
             .expect("mtime");
     }
     fs::create_dir_all(dirs.skills.join("Not A Skill")).expect("stray dir");
-    let toolbox = Toolbox { skills: Some(dirs.skills.clone()), ..Toolbox::default() };
+    let toolbox = Toolbox { skills: Some(dirs.skills.clone()), ..testing::toolbox() };
     let tasks = TaskManager::new(
         settings(),
         toolbox,

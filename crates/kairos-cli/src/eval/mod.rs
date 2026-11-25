@@ -294,6 +294,8 @@ impl Host for EvalHost {
 pub struct AgentSpec {
     pub prompt: String,
     pub effort: Effort,
+    /// The time the run sees. Without one, a live run sees the real time and a scripted run the
+    /// fixed test time, so a minute that changes mid-run adds no clock note to it.
     pub clock: Option<Clock>,
     /// Told apart from another run of the same scenario in the task id.
     pub tag: &'static str,
@@ -350,7 +352,11 @@ pub async fn run_agent(
     // The cap is the ledger's: the run stops itself when the day's total reaches it.
     settings.daily_usd = env.max_usd;
     settings.per_task_usd = PER_RUN_USD.min(env.remaining());
-    let toolbox = Toolbox { clock: spec.clock.unwrap_or_default(), ..Toolbox::default() };
+    let clock = spec.clock.unwrap_or_else(|| match env.mode {
+        Mode::Live => Clock::System,
+        Mode::Mock => kairos_core::testing::clock(),
+    });
+    let toolbox = Toolbox { clock, ..Toolbox::default() };
 
     let task_id = format!("eval-{id}-{run}{}", spec.tag);
     let host = EvalHost::new();
@@ -619,6 +625,9 @@ pub fn run(args: EvalArgs, config: Config) -> anyhow::Result<ExitCode> {
     let mut catalog = Catalog::builtin();
     if mode == Mode::Live {
         let Some((key, source)) = secrets::api_key() else {
+            // The store is named only where it was looked in.
+            let looked =
+                if secrets::store_supported() { " (and none in the credential store)" } else { "" };
             let record = Record {
                 kairos: kairos_core::VERSION.to_owned(),
                 mode: "live".to_owned(),
@@ -629,7 +638,9 @@ pub fn run(args: EvalArgs, config: Config) -> anyhow::Result<ExitCode> {
                 key_used: false,
                 scenarios: Vec::new(),
                 hard_gates: Value::Null,
-                state: "not_run: no ANTHROPIC_API_KEY (and none in the credential store); nothing was asked of the API, so this is no result".to_owned(),
+                state: format!(
+                    "not_run: no ANTHROPIC_API_KEY{looked}; nothing was asked of the API, so this is no result"
+                ),
             };
             print!("{}", render(&record));
             let path = write_record(&record, &out_dir)?;

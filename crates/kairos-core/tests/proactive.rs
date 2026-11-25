@@ -20,6 +20,7 @@ use kairos_core::{
         watchers::{WatchKind, WatcherStore},
     },
     rules::{RuleSpec, RuleStore},
+    testing,
     toolbox::Toolbox,
 };
 use kairos_llm::{
@@ -111,7 +112,7 @@ fn fixture() -> Fixture {
         agents: Default::default(),
         security: Default::default(),
     };
-    let toolbox = Toolbox { proactive: true, ..Toolbox::default() };
+    let toolbox = Toolbox { proactive: true, ..testing::toolbox() };
     Fixture { _temp: temp, workdir, dirs, settings, toolbox }
 }
 

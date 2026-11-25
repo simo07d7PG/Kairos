@@ -38,6 +38,7 @@ zip.workspace = true
 
 [dev-dependencies]
 http-body-util.workspace = true
+kairos-core = { workspace = true, features = ["testing"] }
 kairos-llm = { workspace = true, features = ["testing"] }
 tempfile.workspace = true
 tower.workspace = true

@@ -48,6 +48,9 @@ their status.
   against `canonicalize()` output (it carries a `\\?\` prefix on Windows while the code strips
   it), do not hard-code `/` separators or `/tmp` paths in expectations, and do not use Unix-only
   commands without a Windows branch. File names that differ only by case are not allowed.
+- Tests start from `kairos_core::testing::toolbox()` (a fixed clock), never `Toolbox::default()`,
+  unless they test the clock itself; a test must not depend on the wall-clock minute or date.
+- The product is being rebuilt to `docs/v2/DESIGN.md`; `docs/V2.md` is the status document.
 - Old data must keep loading: new fields in stored JSON (`task.json`, `transcript.json`, config)
   need defaults.
 - Disk is limited in the build container: no local release builds; delete

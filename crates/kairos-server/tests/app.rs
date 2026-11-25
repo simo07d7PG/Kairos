@@ -23,7 +23,7 @@ use kairos_core::{
     config::{
         ApprovalCategory, DesktopApproval, Effort, McpApproval, MemoryApproval, ShellApproval,
     },
-    toolbox::Toolbox,
+    testing,
 };
 use kairos_llm::{
     Client, ClientOptions,
@@ -133,7 +133,7 @@ fn settings() -> Settings {
 fn manager(root: &Path, factory: ClientFactory) -> TaskManager {
     let dirs = DataDirs::new(root.join("data"));
     dirs.ensure().expect("dirs");
-    TaskManager::new(settings(), Toolbox::default(), dirs, root.join("default"), factory, 5)
+    TaskManager::new(settings(), testing::toolbox(), dirs, root.join("default"), factory, 5)
         .with_config(Config::default(), root.join("cfg").join("config.toml"))
 }
 

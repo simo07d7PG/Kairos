@@ -25,7 +25,7 @@ use kairos_core::{
     config::{
         ApprovalCategory, DesktopApproval, Effort, McpApproval, MemoryApproval, ShellApproval,
     },
-    toolbox::Toolbox,
+    testing,
 };
 use kairos_llm::{
     Client, ClientOptions,
@@ -110,7 +110,7 @@ fn manager(root: &std::path::Path, factory: ClientFactory, auto_title: bool) -> 
     dirs.ensure().expect("dirs");
     TaskManager::new(
         settings(auto_title),
-        Toolbox::default(),
+        testing::toolbox(),
         dirs,
         root.join("default"),
         factory,

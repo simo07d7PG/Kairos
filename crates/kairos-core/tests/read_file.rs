@@ -10,7 +10,7 @@ use kairos_core::{
     config::{
         ApprovalCategory, DesktopApproval, Effort, McpApproval, MemoryApproval, ShellApproval,
     },
-    toolbox::Toolbox,
+    testing,
 };
 use kairos_llm::{
     Client, ClientOptions,
@@ -103,7 +103,7 @@ async fn read_through_the_loop(fixture: &Fixture, input: Value) -> Value {
     agent::run(
         &client,
         &fixture.settings,
-        &Toolbox::default(),
+        &testing::toolbox(),
         &QuietHost,
         &fixture.dirs,
         Task::new("파일을 읽어줘", &fixture.workdir),
@@ -221,7 +221,7 @@ async fn the_editor_points_to_read_file_for_documents() {
     agent::run(
         &client,
         &fixture.settings,
-        &Toolbox::default(),
+        &testing::toolbox(),
         &QuietHost,
         &fixture.dirs,
         Task::new("보여줘", &fixture.workdir),
@@ -291,7 +291,7 @@ async fn documents_past_the_request_budget_come_as_text() {
     agent::run(
         &mock_client(&server),
         &fixture.settings,
-        &Toolbox::default(),
+        &testing::toolbox(),
         &QuietHost,
         &fixture.dirs,
         Task::new("둘 다 읽어줘", &fixture.workdir),
@@ -347,7 +347,7 @@ async fn documents_of_earlier_runs_and_attachments_count_against_the_budget() {
     agent::run(
         &mock_client(&server),
         &fixture.settings,
-        &Toolbox::default(),
+        &testing::toolbox(),
         &QuietHost,
         &fixture.dirs,
         Task {
@@ -396,7 +396,7 @@ async fn a_history_over_the_request_limit_loses_its_oldest_documents_first() {
     let report = agent::run(
         &mock_client(&server),
         &fixture.settings,
-        &Toolbox::default(),
+        &testing::toolbox(),
         &QuietHost,
         &fixture.dirs,
         Task { resume: Some(resume), ..Task::new("1번 파일을 봐줘", &fixture.workdir) },

@@ -49,9 +49,11 @@ async fn starts_on_a_free_port_serves_and_shuts_down() {
     assert!(status.contains("200"), "{status}");
     let (status, _) = get(addr, "/api/info", None).await;
     assert!(status.contains("401"), "{status}");
-    let (status, body) = get(addr, "/api/info", Some(token)).await;
+    // Not `/api/info` with the token: it looks for the key, which on Windows reads the owner's
+    // credential store.
+    let (status, body) = get(addr, "/api/usage", Some(token)).await;
     assert!(status.contains("200"), "{status}");
-    assert!(body.contains("\"model\""));
+    assert!(body.contains("\"daily_limit_usd\""), "{body}");
 
     tokio::time::timeout(Duration::from_secs(10), server.shutdown())
         .await

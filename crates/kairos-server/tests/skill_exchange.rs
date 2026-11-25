@@ -20,7 +20,7 @@ use kairos_core::{
     config::{
         ApprovalCategory, DesktopApproval, Effort, McpApproval, MemoryApproval, ShellApproval,
     },
-    toolbox::Toolbox,
+    testing,
 };
 use kairos_llm::{Client, ClientOptions};
 use kairos_server::{AppState, ClientFactory, TaskManager, router};
@@ -84,7 +84,7 @@ fn fixture() -> Fixture {
     dirs.ensure().expect("dirs");
     let manager = TaskManager::new(
         settings(),
-        Toolbox::default(),
+        testing::toolbox(),
         dirs,
         temp.path().join("default"),
         factory,

@@ -59,7 +59,8 @@ impl std::fmt::Debug for Toolbox {
 }
 
 impl Default for Toolbox {
-    /// Only the shell and file editor.
+    /// Only the shell and file editor, on the system clock. Tests start from
+    /// `testing::toolbox()` instead, which keeps the clock still.
     fn default() -> Self {
         Self {
             desktop: None,

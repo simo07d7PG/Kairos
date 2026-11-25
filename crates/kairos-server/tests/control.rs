@@ -20,7 +20,7 @@ use kairos_core::{
     config::{
         ApprovalCategory, DesktopApproval, Effort, McpApproval, MemoryApproval, ShellApproval,
     },
-    toolbox::Toolbox,
+    testing,
 };
 use kairos_desktop::{Desktop, Support};
 use kairos_llm::{
@@ -111,7 +111,7 @@ fn manager(root: &Path, factory: ClientFactory, config: Option<Config>) -> TaskM
     dirs.ensure().expect("dirs");
     // Screen control is unsupported here whatever the host is.
     let manager =
-        TaskManager::new(settings(), Toolbox::default(), dirs, root.join("default"), factory, 5)
+        TaskManager::new(settings(), testing::toolbox(), dirs, root.join("default"), factory, 5)
             .with_desktop_support(None);
     match config {
         Some(config) => manager.with_config(config, root.join("cfg").join("config.toml")),
