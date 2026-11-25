@@ -11,8 +11,8 @@ use std::{
 use kairos_core::{
     DataDirs,
     agent::{
-        self, AgentEvent, ApprovalRequest, Decision, Host, Resume, RuleScope, Settings, Task,
-        Transcript,
+        self, AgentEvent, ApprovalRequest, Asked, Decision, Host, Resume, RuleScope, Settings,
+        Task, Transcript,
     },
     config::{
         ApprovalCategory, DesktopApproval, Effort, McpApproval, MemoryApproval, ShellApproval,
@@ -62,10 +62,6 @@ impl Host for RuleHost {
         }
     }
 
-    async fn approve(&self, request: &ApprovalRequest) -> bool {
-        self.decide(request).await != Decision::Deny
-    }
-
     async fn decide(&self, request: &ApprovalRequest) -> Decision {
         self.asked.lock().unwrap_or_else(PoisonError::into_inner).push(request.clone());
         self.decisions
@@ -75,8 +71,8 @@ impl Host for RuleHost {
             .unwrap_or(Decision::Deny)
     }
 
-    async fn ask(&self, _question: &str) -> Option<String> {
-        None
+    async fn ask(&self, _question: &str) -> Asked {
+        Asked::Unavailable
     }
 
     fn task_rules(&self) -> Vec<RuleSpec> {
@@ -97,13 +93,13 @@ struct YesNoHost {
 impl Host for YesNoHost {
     fn event(&self, _event: AgentEvent<'_>) {}
 
-    async fn approve(&self, request: &ApprovalRequest) -> bool {
+    async fn decide(&self, request: &ApprovalRequest) -> Decision {
         self.asked.lock().unwrap_or_else(PoisonError::into_inner).push(request.clone());
-        true
+        Decision::Allow
     }
 
-    async fn ask(&self, _question: &str) -> Option<String> {
-        None
+    async fn ask(&self, _question: &str) -> Asked {
+        Asked::Unavailable
     }
 }
 
@@ -125,13 +121,13 @@ fn fixture() -> Fixture {
         model: "claude-opus-5-5".to_owned(),
         effort: Effort::High,
         max_tokens: 64_000,
-        max_turns: 10,
         refusal_fallback: false,
         shell_timeout: Duration::from_secs(60),
         shell_approval: ShellApproval::Auto,
         require_approval: vec![ApprovalCategory::Delete, ApprovalCategory::Send],
         per_task_usd: 5.0,
         daily_usd: 20.0,
+        won_per_usd: 1400.0,
         desktop_approval: DesktopApproval::Ask,
         sensitive_windows: vec!["Bitwarden".to_owned()],
         mcp_approval: Default::default(),
@@ -140,9 +136,6 @@ fn fixture() -> Fixture {
         compact_at_tokens: 150_000,
         max_images: 20,
         memory_approval: MemoryApproval::Ask,
-        small_model: "claude-haiku-5-5".to_owned(),
-        auto_title: false,
-        agents: Default::default(),
         security: Default::default(),
     };
     Fixture { temp, workdir, dirs, settings, toolbox: testing::toolbox() }
@@ -421,7 +414,6 @@ async fn memory_changes_are_remembered_only_in_ask_mode_and_never_after_outside_
                 json!({"type": "web_search_tool_result", "tool_use_id": "srv_1", "content": []}),
             )]),
         ],
-        system: None,
         turns: 1,
         cost_usd: 0.0,
         started_at: None,

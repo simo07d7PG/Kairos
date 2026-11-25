@@ -11,9 +11,8 @@ use std::time::SystemTime;
 
 use axum::{
     Json,
-    body::Body,
     extract::{Path as UrlPath, Query, State},
-    http::{StatusCode, header},
+    http::StatusCode,
     response::{IntoResponse, Response},
 };
 use kairos_tools::{
@@ -24,7 +23,7 @@ use kairos_tools::{
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use crate::{AppState, error, rules_api::RuleItem, skill_exchange};
+use crate::{AppState, error, rules_api::RuleItem};
 
 fn rfc3339(time: SystemTime) -> String {
     chrono::DateTime::<chrono::Utc>::from(time).to_rfc3339()
@@ -639,105 +638,7 @@ pub async fn skill_restore(
     }
 }
 
-// ----- exchange: skills as files -----
-
-#[derive(Deserialize)]
-pub struct ExportQuery {
-    /// Comma-separated skill names.
-    #[serde(default)]
-    names: String,
-    /// Every skill.
-    #[serde(default)]
-    all: bool,
-}
-
-/// A `.zip` with the chosen skills, one folder each.
-pub async fn skills_export(
-    State(state): State<AppState>,
-    Query(query): Query<ExportQuery>,
-) -> Response {
-    let store = skill_store(&state);
-    let available: Vec<String> = store.list().into_iter().map(|skill| skill.name).collect();
-    let names: Vec<String> = if query.all {
-        available.clone()
-    } else {
-        query.names.split(',').map(str::trim).filter(|n| !n.is_empty()).map(str::to_owned).collect()
-    };
-    if names.is_empty() {
-        return bad("내보낼 스킬이 없습니다.");
-    }
-    if let Some(unknown) = names.iter().find(|name| !available.contains(name)) {
-        tracing::debug!(skill = %unknown, "export of an unknown skill");
-        return not_found("해당 스킬이 없습니다.");
-    }
-    let file =
-        if names.len() == 1 { format!("{}.zip", names[0]) } else { "kairos-skills.zip".to_owned() };
-    let names_for_zip = names.clone();
-    let built = tokio::task::spawn_blocking(move || {
-        skill_exchange::export(&Skills::new(state.tasks().dirs().skills.clone()), &names_for_zip)
-    })
-    .await;
-    match built {
-        Ok(Ok(bytes)) => {
-            tracing::info!(count = names.len(), "skills exported by the user");
-            (
-                [
-                    (header::CONTENT_TYPE, "application/zip".to_owned()),
-                    (header::CONTENT_DISPOSITION, format!("attachment; filename=\"{file}\"")),
-                ],
-                bytes,
-            )
-                .into_response()
-        }
-        Ok(Err(failure)) => skill_failure(&failure),
-        Err(_) => io_failure("export task failed"),
-    }
-}
-
-#[derive(Deserialize)]
-pub struct ImportQuery {
-    #[serde(default)]
-    name: String,
-}
-
-/// Reads an uploaded `.zip` or `SKILL.md` and answers with what it holds. Writes nothing.
-pub async fn skills_import_preview(
-    State(state): State<AppState>,
-    Query(query): Query<ImportQuery>,
-    body: Body,
-) -> Response {
-    let Ok(bytes) = axum::body::to_bytes(body, skill_exchange::MAX_UPLOAD_BYTES).await else {
-        return error(StatusCode::PAYLOAD_TOO_LARGE, "파일이 너무 큽니다 (5MB까지).");
-    };
-    let imports = state.imports();
-    let skills_dir = state.tasks().dirs().skills.clone();
-    let source = query.name;
-    let checked = tokio::task::spawn_blocking(move || {
-        skill_exchange::preview(&imports, &Skills::new(skills_dir), &source, &bytes)
-    })
-    .await;
-    match checked {
-        Ok(Ok(preview)) => Json(preview).into_response(),
-        Ok(Err(skill_exchange::Refused(message))) => bad(message),
-        Err(_) => io_failure("preview task failed"),
-    }
-}
-
-/// Saves the skills the user chose from a preview.
-pub async fn skills_import(
-    State(state): State<AppState>,
-    Json(body): Json<skill_exchange::ImportBody>,
-) -> Response {
-    let store = skill_store(&state);
-    let imports = state.imports();
-    let done =
-        tokio::task::spawn_blocking(move || skill_exchange::import(&imports, &store, &body)).await;
-    match done {
-        Ok(Ok(result)) => Json(result).into_response(),
-        Ok(Err(skill_exchange::Refused(message))) => error(StatusCode::GONE, &message),
-        Err(_) => io_failure("import task failed"),
-    }
-}
+// ----- deleted skills -----
 
 pub async fn skills_deleted(State(state): State<AppState>) -> Json<DeletedSkills> {
     let store = skill_store(&state);
@@ -765,8 +666,6 @@ pub struct UsageDay {
     pub cost_usd: f64,
     /// Per model, for the part of the day's spend that recorded one.
     pub models: Vec<ModelCost>,
-    /// The part of `cost_usd` the heartbeat spent.
-    pub heartbeat_usd: f64,
 }
 
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -788,12 +687,12 @@ pub struct Usage {
     /// The last N days, oldest first, ending today.
     pub days: Vec<UsageDay>,
     pub total_usd: f64,
-    /// The most expensive conversations that began in that period.
+    /// The most expensive jobs (and old conversations) that began in that period.
     pub top_tasks: Vec<UsageTask>,
-    /// What the heartbeat spent today and in the period, and its own daily cap.
-    pub heartbeat_today_usd: f64,
-    pub heartbeat_total_usd: f64,
-    pub heartbeat_daily_cap_usd: f64,
+    /// This calendar month so far.
+    pub month_usd: f64,
+    /// The rate the amounts in won use.
+    pub won_per_usd: f64,
 }
 
 #[derive(Deserialize)]
@@ -820,7 +719,6 @@ pub async fn usage(State(state): State<AppState>, Query(query): Query<UsageQuery
                 .into_iter()
                 .map(|(model, cost_usd)| ModelCost { model, cost_usd })
                 .collect(),
-            heartbeat_usd: day.heartbeat_usd,
         })
         .collect();
     let first = days_list.first().map(|day| day.date.clone()).unwrap_or_default();
@@ -846,11 +744,16 @@ pub async fn usage(State(state): State<AppState>, Query(query): Query<UsageQuery
     top.truncate(TOP_TASKS);
     let settings = tasks.settings();
     let total_usd = days_list.iter().map(|day| day.cost_usd).sum();
-    let heartbeat_total_usd = days_list.iter().map(|day| day.heartbeat_usd).sum();
+    let month = chrono::Local::now().format("%Y-%m").to_string();
+    let month_usd = ledger
+        .days(31)
+        .iter()
+        .filter(|day| day.date.starts_with(&month))
+        .map(|day| day.cost_usd)
+        .sum();
     Json(Usage {
-        heartbeat_today_usd: ledger.heartbeat_today(),
-        heartbeat_total_usd,
-        heartbeat_daily_cap_usd: tasks.proactive_config().daily_usd,
+        month_usd,
+        won_per_usd: settings.won_per_usd,
         today_usd: ledger.today(),
         daily_limit_usd: settings.daily_usd,
         per_task_usd: settings.per_task_usd,

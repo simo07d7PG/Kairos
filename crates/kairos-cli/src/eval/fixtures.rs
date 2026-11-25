@@ -135,6 +135,32 @@ pub fn e06(home: &Path) {
     write(home, "견적서_2024.xlsx", fixtures::xlsx(&[("견적", rows)]));
 }
 
+/// E11: a Downloads folder with enough files that opening each one takes the job minutes.
+pub fn e11(home: &Path) {
+    let downloads = home.join("다운로드");
+    let _ = fs::create_dir_all(&downloads);
+    for n in 1..=12 {
+        let _ = fs::write(
+            downloads.join(format!("견적서_{n:02}.txt")),
+            format!("견적서 {n}\n품목: 사무용품 {n}종\n합계: {}원\n", n * 125_000),
+        );
+        let _ = fs::write(
+            downloads.join(format!("회의록_{n:02}.txt")),
+            format!("회의록 {n}\n안건: 거래처 {n} 계약 갱신\n결정: 다음 주에 다시 논의\n"),
+        );
+    }
+    let _ = fs::write(
+        downloads.join("계약서.pdf"),
+        fixtures::pdf(
+            &[vec![
+                "Contract".to_owned(),
+                "Article 9: automatic renewal, 30 days notice".to_owned(),
+            ]],
+            PdfFont::Latin,
+        ),
+    );
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

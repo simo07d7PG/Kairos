@@ -4,8 +4,6 @@ import { serverToolLabel, waitingLabel } from "./format";
 import type {
   AttachmentInfo,
   ChangedFile,
-  HelperEnd,
-  HelperLabel,
   PlanStep,
   Remember,
   RuleOffer,
@@ -15,29 +13,6 @@ import type {
   Status,
   TaskEvent,
 } from "./types";
-
-/** A step a helper took: one tool call. */
-export interface HelperStep {
-  name: string;
-  summary: string;
-  ok: boolean | null;
-  output: string;
-}
-
-/** One helper of a `delegate` call, as the timeline follows it. */
-export interface HelperView {
-  id: number;
-  title: string;
-  brief: string;
-  /** `queued` until it gets a slot, `running` while it works, then how it ended. */
-  state: "queued" | "running" | HelperEnd;
-  steps: HelperStep[];
-  costUsd: number;
-  turns: number;
-  report: string | null;
-  /** Approvals this helper is waiting on. */
-  waiting: number;
-}
 
 export type Item =
   | { kind: "user"; text: string; attachments: AttachmentInfo[]; steered: boolean }
@@ -50,8 +25,6 @@ export type Item =
       ok: boolean | null;
       output: string;
       screens: string[];
-      /** For `delegate`: the helpers it started. */
-      helpers: HelperView[];
     }
   | {
       kind: "approval";
@@ -61,18 +34,14 @@ export type Item =
       offer: RuleOffer | null;
       approved: boolean | null;
       remember: Remember | null;
-      /** The paired device that decided, when it was not the PC. */
-      via: string | null;
-      /** The helper that asks, if it is not the conversation's own run. */
-      helper: HelperLabel | null;
     }
   | { kind: "auto"; action: string; rule: RuleSpec; scope: RuleScopeView }
-  | { kind: "question"; id: number; question: string; answered: boolean; answer: string | null; via: string | null }
+  | { kind: "question"; id: number; question: string; answered: boolean; answer: string | null }
   | { kind: "notice"; text: string }
   | {
       kind: "tamper";
       id: number;
-      /** `rules`, `schedules`, `watchers`, `config`, `skills` or `memory`. */
+      /** `rules`, `schedules`, `config`, `skills` or `memory`. */
       fileKind: string;
       files: string[];
       canRestore: boolean;
@@ -104,30 +73,6 @@ function last<T>(items: T[]): T | undefined {
   return items[items.length - 1];
 }
 
-/** The `delegate` call that is open (or the latest one): where helper events belong. */
-function delegateIndex(items: Item[]): number {
-  for (let i = items.length - 1; i >= 0; i--) {
-    const item = items[i];
-    if (item?.kind === "tool" && item.name === "delegate") return i;
-  }
-  return -1;
-}
-
-function addHelper(items: Item[], helper: HelperView): void {
-  const index = delegateIndex(items);
-  const call = items[index];
-  if (call?.kind !== "tool") return;
-  // A new call starts a new list: helper numbers count from 1 in each call.
-  items[index] = { ...call, helpers: [...call.helpers.filter((h) => h.id !== helper.id), helper] };
-}
-
-function changeHelper(items: Item[], id: number, change: (view: HelperView) => HelperView): void {
-  const index = delegateIndex(items);
-  const call = items[index];
-  if (call?.kind !== "tool") return;
-  items[index] = { ...call, helpers: call.helpers.map((view) => (view.id === id ? change(view) : view)) };
-}
-
 /** Applies one event. Returns a new timeline; earlier items are not mutated. */
 export function apply(timeline: Timeline, event: TaskEvent): Timeline {
   const items = timeline.items.slice();
@@ -144,7 +89,7 @@ export function apply(timeline: Timeline, event: TaskEvent): Timeline {
       else items.push({ kind: event.type, text: event.text });
       break;
     case "tool_started":
-      items.push({ kind: "tool", name: event.name, summary: event.summary, ok: null, output: "", screens: [], helpers: [] });
+      items.push({ kind: "tool", name: event.name, summary: event.summary, ok: null, output: "", screens: [] });
       break;
     case "tool_finished": {
       const index = items.map((item) => item.kind).lastIndexOf("tool");
@@ -172,8 +117,7 @@ export function apply(timeline: Timeline, event: TaskEvent): Timeline {
       else items.push({ kind: "plan", steps: event.steps });
       break;
     }
-    case "approval_requested": {
-      const helper = event.helper ?? null;
+    case "approval_requested":
       items.push({
         kind: "approval",
         id: event.id,
@@ -182,78 +126,28 @@ export function apply(timeline: Timeline, event: TaskEvent): Timeline {
         offer: event.offer ?? null,
         approved: null,
         remember: null,
-        via: null,
-        helper,
       });
-      if (helper) changeHelper(items, helper.id, (view) => ({ ...view, waiting: view.waiting + 1 }));
       break;
-    }
     case "approval_resolved":
       for (let i = items.length - 1; i >= 0; i--) {
         const item = items[i];
         if (item?.kind === "approval" && item.id === event.id) {
-          items[i] = { ...item, approved: event.approved, remember: event.remember ?? null, via: event.via ?? null };
-          if (item.helper) changeHelper(items, item.helper.id, (view) => ({ ...view, waiting: Math.max(0, view.waiting - 1) }));
+          items[i] = { ...item, approved: event.approved, remember: event.remember ?? null };
           break;
         }
       }
-      break;
-    case "helper_started":
-      addHelper(items, {
-        id: event.helper,
-        title: event.title,
-        brief: event.brief,
-        state: "queued",
-        steps: [],
-        costUsd: 0,
-        turns: 0,
-        report: null,
-        waiting: 0,
-      });
-      break;
-    case "helper_running":
-      changeHelper(items, event.helper, (view) => ({ ...view, state: "running" }));
-      break;
-    case "helper_step":
-      changeHelper(items, event.helper, (view) => ({
-        ...view,
-        steps: [...view.steps, { name: event.name, summary: event.summary, ok: null, output: "" }],
-      }));
-      break;
-    case "helper_step_finished":
-      changeHelper(items, event.helper, (view) => {
-        const index = view.steps.map((step) => step.ok).lastIndexOf(null);
-        if (index < 0) return view;
-        const steps = view.steps.slice();
-        steps[index] = { ...steps[index]!, ok: event.ok, output: event.output };
-        return { ...view, steps };
-      });
-      break;
-    case "helper_cost":
-      changeHelper(items, event.helper, (view) => ({ ...view, costUsd: event.cost_usd, turns: event.turns }));
-      costUsd = event.total_usd;
-      break;
-    case "helper_finished":
-      changeHelper(items, event.helper, (view) => ({
-        ...view,
-        state: event.status,
-        report: event.report,
-        costUsd: event.cost_usd,
-        turns: event.turns,
-        waiting: 0,
-      }));
       break;
     case "auto_approved":
       items.push({ kind: "auto", action: event.action, rule: event.rule, scope: event.scope });
       break;
     case "question_asked":
-      items.push({ kind: "question", id: event.id, question: event.question, answered: false, answer: null, via: null });
+      items.push({ kind: "question", id: event.id, question: event.question, answered: false, answer: null });
       break;
     case "question_answered":
       for (let i = items.length - 1; i >= 0; i--) {
         const item = items[i];
         if (item?.kind === "question" && item.id === event.id) {
-          items[i] = { ...item, answered: true, answer: event.answer, via: event.via ?? null };
+          items[i] = { ...item, answered: true, answer: event.answer };
           break;
         }
       }
@@ -289,9 +183,6 @@ export function apply(timeline: Timeline, event: TaskEvent): Timeline {
         }
       }
       break;
-    case "backlog_added":
-      items.push({ kind: "notice", text: `할 일에 제안을 추가했습니다: ${event.title}` });
-      break;
     case "resumed":
       items.push({ kind: "notice", text: "이어서 진행합니다." });
       break;
@@ -318,7 +209,7 @@ export function apply(timeline: Timeline, event: TaskEvent): Timeline {
     case "turn_started":
     case "queue":
     case "summary":
-    case "rewound":
+    case "job":
       break;
   }
   return { items, costUsd };
@@ -336,8 +227,6 @@ export type Block =
   | { kind: "user"; text: string; attachments: AttachmentInfo[]; steered: boolean }
   | { kind: "text"; text: string }
   | { kind: "steps"; steps: Step[]; running: boolean }
-  /** A `delegate` call with its helpers. */
-  | { kind: "delegate"; call: Extract<Item, { kind: "tool" }> }
   | Extract<Item, { kind: "approval" | "auto" | "question" | "notice" | "tamper" | "note" | "files" | "plan" | "result" }>;
 
 /** Tools that already have their own card, so they are not shown as steps. */
@@ -361,10 +250,6 @@ export function toBlocks(items: Item[], active: boolean): Block[] {
       case "server": {
         if (item.kind === "thinking" && !item.text.trim() && !(trailing && active)) return;
         if (item.kind === "tool" && CARD_TOOLS.has(item.name)) return;
-        if (item.kind === "tool" && item.name === "delegate") {
-          blocks.push({ kind: "delegate", call: item });
-          return;
-        }
         const tail = blocks[blocks.length - 1];
         const running = item.kind === "tool" ? item.ok === null : trailing;
         if (tail && tail.kind === "steps") {
@@ -399,7 +284,8 @@ const TOOL_GROUP: Record<string, string> = {
   mcp: "연결 도구",
   memory: "기억",
   skill: "스킬",
-  delegate: "도우미",
+  start_job: "일 맡기기",
+  tell_job: "일에 전하기",
 };
 
 /** The summary-row category of a step; `null` for thinking, which is not counted. */

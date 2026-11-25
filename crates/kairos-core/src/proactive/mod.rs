@@ -1,5 +1,5 @@
-//! What Kairos does without being told: schedules, the backlog, watchers and
-//! the heartbeat.
+//! Promises Kairos keeps on its own: the stored schedules and their history. Until the
+//! follow-ups of WP5 replace them, a schedule that comes due wakes the desk in the thread.
 //!
 //! The stores are file-backed and keep nothing in memory, so every handle in a
 //! process sees the same data. A process-wide lock per file serializes
@@ -7,12 +7,9 @@
 //! file. Everything here is persistent state that later runs trust, so each
 //! change is also written to a history log with its origin.
 
-pub mod backlog;
-pub mod heartbeat;
 pub mod journal;
 pub mod schedule;
 pub mod schedules;
-pub mod watchers;
 
 use std::{
     collections::HashMap,
@@ -26,7 +23,7 @@ use serde::{Serialize, de::DeserializeOwned};
 /// Who made a change.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Origin {
-    /// `user`, `claude`, `heartbeat` or `system`.
+    /// `user`, `claude` or `system`.
     pub who: &'static str,
     /// The conversation that made it, if any.
     pub task: Option<String>,
@@ -39,10 +36,6 @@ impl Origin {
 
     pub fn system() -> Self {
         Self { who: "system", task: None }
-    }
-
-    pub fn heartbeat() -> Self {
-        Self { who: "heartbeat", task: None }
     }
 
     pub fn claude(task: &str) -> Self {

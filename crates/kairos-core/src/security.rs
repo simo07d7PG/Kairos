@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     config::{self, DataDirs},
-    proactive::{schedules, watchers},
+    proactive::schedules,
     rules,
 };
 
@@ -34,7 +34,6 @@ pub fn watched(dirs: &DataDirs, config_file: Option<&Path>) -> Vec<(Kind, PathBu
     let mut list = vec![
         (Kind::Rules, dirs.root.join(rules::FILE)),
         (Kind::Schedules, dirs.root.join(schedules::FILE)),
-        (Kind::Watchers, dirs.root.join(watchers::FILE)),
         (Kind::Skills, dirs.skills.clone()),
         (Kind::Memory, dirs.memories.clone()),
     ];
@@ -60,7 +59,7 @@ pub struct LogEntry {
     pub time: String,
     /// `tamper`, `kept`, `restored` or `edited` (a change made outside Kairos while it was idle).
     pub event: String,
-    /// The kind of file: `rules`, `schedules`, `watchers`, `config`, `skills` or `memory`.
+    /// The kind of file: `rules`, `schedules`, `config`, `skills` or `memory`.
     pub kind: String,
     #[serde(default)]
     pub files: Vec<String>,
@@ -147,17 +146,7 @@ mod tests {
         let dirs = DataDirs::new(PathBuf::from("data"));
         let list = watched(&dirs, Some(Path::new("config.toml")));
         let kinds: Vec<Kind> = list.iter().map(|(k, _)| *k).collect();
-        assert_eq!(
-            kinds,
-            [
-                Kind::Rules,
-                Kind::Schedules,
-                Kind::Watchers,
-                Kind::Skills,
-                Kind::Memory,
-                Kind::Config
-            ]
-        );
-        assert_eq!(watched(&dirs, None).len(), 5);
+        assert_eq!(kinds, [Kind::Rules, Kind::Schedules, Kind::Skills, Kind::Memory, Kind::Config]);
+        assert_eq!(watched(&dirs, None).len(), 4);
     }
 }

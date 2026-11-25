@@ -32,7 +32,7 @@ use crate::{
     AppState,
     config_api::{self, ChangeError},
     error,
-    tasks::ConfigState,
+    jobs::ConfigState,
 };
 
 pub(crate) fn state_name(state: &ConnState) -> &'static str {

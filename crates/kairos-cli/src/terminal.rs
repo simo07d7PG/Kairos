@@ -8,7 +8,7 @@ use std::{
 
 use anstream::{eprint, print};
 use anstyle::{AnsiColor, Style};
-use kairos_core::agent::{AgentEvent, ApprovalRequest, Host};
+use kairos_core::agent::{AgentEvent, ApprovalRequest, Asked, Decision, Host};
 
 const DIM: Style = Style::new().dimmed();
 const TOOL: Style = Style::new().fg_color(Some(anstyle::Color::Ansi(AnsiColor::Cyan)));
@@ -160,30 +160,6 @@ impl Host for TerminalHost {
                     if can_restore { " (the earlier copy is kept)" } else { "" }
                 );
             }
-            AgentEvent::BacklogAdded { title, .. } => {
-                self.switch_to(Last::Tool);
-                print!("  {DIM}added to the backlog: {}{DIM:#}\n", first_line(title, 120));
-            }
-            AgentEvent::Helper { id, event } => {
-                use kairos_core::agent::HelperEvent;
-                match event {
-                    HelperEvent::Started { title, .. } => {
-                        self.switch_to(Last::Tool);
-                        print!("{TOOL}▶ helper {id}{TOOL:#} {}\n", first_line(title, 120));
-                    }
-                    HelperEvent::Finished { status, cost_usd, turns, .. } => {
-                        self.set_last(Last::Tool);
-                        print!(
-                            "  {DIM}helper {id} {} ({turns} turns, ${cost_usd:.4}){DIM:#}\n",
-                            status.as_str()
-                        );
-                    }
-                    HelperEvent::Running
-                    | HelperEvent::StepStarted { .. }
-                    | HelperEvent::StepFinished { .. }
-                    | HelperEvent::Cost { .. } => {}
-                }
-            }
             AgentEvent::BlockStarted { .. }
             | AgentEvent::Plan { .. }
             | AgentEvent::TurnStarted { .. }
@@ -192,6 +168,27 @@ impl Host for TerminalHost {
         let _ = io::stdout().flush();
     }
 
+    async fn decide(&self, request: &ApprovalRequest) -> Decision {
+        if self.approve(request).await { Decision::Allow } else { Decision::Deny }
+    }
+
+    async fn ask(&self, question: &str) -> Asked {
+        self.switch_to(Last::Tool);
+        print!("{WARN}? Kairos asks{WARN:#}\n  {question}\n");
+        if !self.interactive {
+            print!(
+                "  {DIM}no terminal to answer on; Kairos will continue without an answer{DIM:#}\n"
+            );
+            return Asked::Unavailable;
+        }
+        print!("  > ");
+        let _ = io::stdout().flush();
+        read_line().await.map_or(Asked::Unavailable, Asked::Answer)
+    }
+}
+
+impl TerminalHost {
+    /// Asks on the terminal: in a terminal the owner answers at once, so nothing is parked.
     async fn approve(&self, request: &ApprovalRequest) -> bool {
         self.switch_to(Last::Tool);
         let reasons = request.reasons.join(", ");
@@ -208,20 +205,6 @@ impl Host for TerminalHost {
         let _ = io::stdout().flush();
         let answer = read_line().await.unwrap_or_default().to_lowercase();
         matches!(answer.as_str(), "y" | "yes" | "네" | "예" | "ㅇ")
-    }
-
-    async fn ask(&self, question: &str) -> Option<String> {
-        self.switch_to(Last::Tool);
-        print!("{WARN}? Kairos asks{WARN:#}\n  {question}\n");
-        if !self.interactive {
-            print!(
-                "  {DIM}no terminal to answer on; Kairos will continue without an answer{DIM:#}\n"
-            );
-            return None;
-        }
-        print!("  > ");
-        let _ = io::stdout().flush();
-        read_line().await
     }
 }
 

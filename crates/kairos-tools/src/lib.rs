@@ -9,7 +9,6 @@ pub mod editor;
 #[doc(hidden)]
 pub mod fixtures;
 pub mod history;
-pub mod isolation;
 pub mod mcp;
 pub mod memory;
 pub mod output;

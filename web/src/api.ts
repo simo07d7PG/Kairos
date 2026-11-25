@@ -1,61 +1,42 @@
-// Talks to the Kairos server. Every request carries the access token that
-// `kairos serve` prints in its link (`#token=...`).
+// Talks to the Kairos server. Every request carries the access token that the app or
+// `kairos serve` puts in the link (`#token=...`).
 
 import type {
-  AnswerItemBody,
-  BacklogBody,
-  BacklogItem,
-  BriefingBody,
-  MoveBody,
-  ProactiveStatus,
-  ScheduleBody,
-  ScheduleView,
-  TickView,
-  WatcherBody,
-  WatcherView,
   ConfigChanges,
   ConfigView,
-  CreateTaskBody,
-  DeletedSkills,
-  EditBody,
-  FileText,
-  FolderDialogResult,
-  HistoryItem,
-  ImportBody,
-  ImportPreview,
-  ImportResult,
-  Info,
   ConnectionBody,
   ConnectionPatch,
   ConnectionsView,
-  RecommendedView,
-  ToolView,
+  DeletedSkills,
+  FileText,
+  FolderDialogResult,
+  HistoryItem,
+  Info,
   MemoryList,
-  MessageBody,
   Notable,
   OpenBody,
+  Posted,
   PresenceBody,
-  Project,
-  ProjectBody,
+  RecommendedView,
   Remember,
+  ResolveBody,
   SaveKeyBody,
-  SearchHit,
+  ScheduleBody,
+  ScheduleView,
+  SecurityView,
   Skill,
   SkillDetail,
   StoredRule,
   TaskEvent,
-  TaskOptions,
-  TaskPatch,
   TaskSnapshot,
   TaskSummary,
-  RemoteSettingsBody,
-  RemoteView,
-  SessionView,
-  DeviceView,
-  ResolveBody,
-  SecurityView,
+  ThreadEntry,
+  ThreadMessageBody,
+  ThreadSnapshot,
+  ThreadState,
+  ThreadWindow,
+  ToolView,
   Upload,
-  UpdateStatus,
   Usage,
   VersionText,
 } from "./types";
@@ -106,63 +87,6 @@ function forgetOldToken(): void {
 let token: string | null = null;
 /** The second secret `kairos serve` puts in its link; changes need it. */
 let guard: string | null = null;
-/**
- * Set when this page was opened on the remote listener by a paired device. That device is
- * identified by an HttpOnly cookie the browser sends by itself; only the CSRF value is kept here.
- */
-let remote: { name: string; csrf: string } | null = null;
-
-/** This page is a paired phone (or other device), not the PC's own window. */
-export function isRemote(): boolean {
-  return remote !== null;
-}
-
-/** The name the PC gave this paired device. */
-export function remoteName(): string {
-  return remote?.name ?? "";
-}
-
-/**
- * On the remote listener: whether this browser is paired. `null` when the server has no such
- * route (the PC's own listener), so the page falls back to the access-token flow.
- */
-export async function detectSession(): Promise<SessionView | null> {
-  try {
-    const response = await fetch("/api/session", { headers: { Accept: "application/json" } });
-    if (!response.ok) return null;
-    const data = (await response.json()) as SessionView;
-    if (typeof data.paired !== "boolean") return null;
-    if (data.paired && data.csrf) remote = { name: data.name ?? "", csrf: data.csrf };
-    return data;
-  } catch {
-    return null;
-  }
-}
-
-/** Enters the code shown on the PC. On success the browser holds the device cookie. */
-export async function pairDevice(code: string, name: string): Promise<SessionView> {
-  const response = await fetch("/api/pair", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ code, name }),
-  });
-  let data: { error?: string } & Partial<SessionView> = {};
-  try {
-    data = (await response.json()) as typeof data;
-  } catch {
-    // Keep the generic message.
-  }
-  if (!response.ok || !data.csrf) {
-    throw new ApiError(data.error ?? `등록하지 못했습니다 (${response.status}).`);
-  }
-  remote = { name: data.name ?? name, csrf: data.csrf };
-  return data as SessionView;
-}
-
-/** Forgets the CSRF value after the server stopped accepting this device. */
-export function forgetDevice(): void {
-  remote = null;
-}
 
 /** Takes the token (and the guard secret) from the link, keeps them for this window, and removes them from the address bar. */
 export function initToken(): string | null {
@@ -190,7 +114,6 @@ export function clearToken(): void {
 
 /** The headers every request carries. */
 function authHeaders(extra: Record<string, string> = {}): Record<string, string> {
-  if (remote) return { "X-Kairos-CSRF": remote.csrf, ...extra };
   const headers: Record<string, string> = { Authorization: `Bearer ${token ?? ""}`, ...extra };
   if (guard) headers["X-Kairos-Guard"] = guard;
   return headers;
@@ -221,113 +144,39 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
   return (await response.json()) as T;
 }
 
-/** Sends `body` as raw bytes and reads the JSON answer. */
-async function rawRequest<T>(path: string, body: Blob): Promise<T> {
-  const response = await fetch(path, {
-    method: "POST",
-    headers: authHeaders({ "Content-Type": "application/octet-stream" }),
-    body,
-  });
-  if (response.status === 401) throw new AuthError("접근 토큰이 없거나 맞지 않습니다.");
-  if (!response.ok) {
-    let message = `요청이 실패했습니다 (${response.status}).`;
-    try {
-      const data = (await response.json()) as { error?: string };
-      if (data.error) message = data.error;
-    } catch {
-      // Keep the generic message.
-    }
-    throw new ApiError(message);
-  }
-  return (await response.json()) as T;
-}
-
-/** Downloads a file the server builds. The name comes from the server's `Content-Disposition`. */
-async function fileRequest(path: string): Promise<{ blob: Blob; name: string }> {
-  const response = await fetch(path, { headers: authHeaders() });
-  if (response.status === 401) throw new AuthError("접근 토큰이 없거나 맞지 않습니다.");
-  if (!response.ok) {
-    let message = `요청이 실패했습니다 (${response.status}).`;
-    try {
-      const data = (await response.json()) as { error?: string };
-      if (data.error) message = data.error;
-    } catch {
-      // Keep the generic message.
-    }
-    throw new ApiError(message);
-  }
-  const named = /filename="([^"]+)"/.exec(response.headers.get("Content-Disposition") ?? "");
-  return { blob: await response.blob(), name: named?.[1] ?? "kairos-skills.zip" };
-}
-
 export const api = {
   info: () => request<Info>("GET", "/api/info"),
-  remoteView: () => request<RemoteView>("GET", "/api/remote"),
-  saveRemote: (body: RemoteSettingsBody) => request<RemoteView>("PUT", "/api/remote/settings", body),
-  startPairing: (host: string | null) =>
-    request<NonNullable<RemoteView["pairing"]>>("POST", "/api/remote/pairing", { host }),
-  cancelPairing: () => request<void>("DELETE", "/api/remote/pairing"),
-  renameDevice: (id: string, name: string) =>
-    request<DeviceView>("PATCH", `/api/remote/devices/${encodeURIComponent(id)}`, { name }),
-  revokeDevice: (id: string) => request<void>("DELETE", `/api/remote/devices/${encodeURIComponent(id)}`),
-  revokeAllDevices: () => request<void>("DELETE", "/api/remote/devices"),
-  rotateCertificate: () => request<RemoteView>("POST", "/api/remote/certificate/rotate"),
-  signOut: () => request<void>("POST", "/api/remote/sign-out"),
   security: () => request<SecurityView>("GET", "/api/security"),
   changeDiff: (id: number) => request<{ text: string }>("GET", `/api/security/changes/${id}`),
   resolveChange: (id: number, action: "keep" | "restore") =>
     request<void>("POST", `/api/security/changes/${id}/resolve`, { action } satisfies ResolveBody),
   saveKey: (key: string) => request<void>("PUT", "/api/key", { key } satisfies SaveKeyBody),
   deleteKey: () => request<void>("DELETE", "/api/key"),
+  /** A page of the thread, oldest first: the newest one, or the one before entry `before`. */
+  thread: (before: number | null, limit = 200) =>
+    request<ThreadWindow>("GET", `/api/thread?limit=${limit}${before !== null ? `&before=${before}` : ""}`),
+  threadState: () => request<ThreadState>("GET", "/api/thread/state"),
+  /** Writes in the thread; the desk answers, a job reads it through the desk. */
+  post: (text: string, uploads: string[]) =>
+    request<Posted>("POST", "/api/thread/messages", { text, uploads } satisfies ThreadMessageBody),
+  /** Answers an approval card (or the spending checkpoint) by its number. */
+  approve: (id: number, approved: boolean, remember: Remember | null = null) =>
+    request<void>("POST", `/api/pending/${id}/approve`, { approved, remember }),
+  /** Answers a question card; an empty answer skips it. */
+  answer: (id: number, answer: string) => request<void>("POST", `/api/pending/${id}/answer`, { answer }),
+  /** 기록: old conversations and the jobs that ended, newest first. */
+  records: () => request<TaskSummary[]>("GET", "/api/records"),
   skills: () => request<Skill[]>("GET", "/api/skills"),
   tasks: () => request<TaskSummary[]>("GET", "/api/tasks"),
   task: (id: string) => request<TaskSnapshot>("GET", `/api/tasks/${encodeURIComponent(id)}`),
-  start: (
-    prompt: string,
-    workdir: string,
-    askEveryCommand: boolean,
-    uploads: string[],
-    projectId: string | null,
-    options: TaskOptions | null = null,
-  ) =>
-    request<TaskSummary>("POST", "/api/tasks", {
-      prompt,
-      workdir: workdir.trim() || null,
-      ask_every_command: askEveryCommand,
-      uploads,
-      project_id: projectId,
-      options,
-    } satisfies CreateTaskBody),
   stop: (id: string) => request<void>("POST", `/api/tasks/${encodeURIComponent(id)}/stop`),
-  remove: (id: string) => request<void>("DELETE", `/api/tasks/${encodeURIComponent(id)}`),
   resume: (id: string) => request<TaskSummary>("POST", `/api/tasks/${encodeURIComponent(id)}/resume`),
-  sendMessage: (id: string, text: string, uploads: string[]) =>
-    request<TaskSummary>("POST", `/api/tasks/${encodeURIComponent(id)}/messages`, {
-      text,
-      uploads,
-    } satisfies MessageBody),
-  /** A message to a running task is queued; to an ended one it starts a new run. */
-  cancelQueued: (id: string, message: number) =>
-    request<void>("DELETE", `/api/tasks/${encodeURIComponent(id)}/messages/${message}`),
-  regenerate: (id: string) => request<TaskSummary>("POST", `/api/tasks/${encodeURIComponent(id)}/regenerate`),
-  editLast: (id: string, text: string) =>
-    request<TaskSummary>("POST", `/api/tasks/${encodeURIComponent(id)}/edit`, { text } satisfies EditBody),
-  update: (id: string, patch: TaskPatch) =>
-    request<TaskSummary>("PATCH", `/api/tasks/${encodeURIComponent(id)}`, patch),
-  search: (query: string) => request<SearchHit[]>("GET", `/api/search?q=${encodeURIComponent(query)}`),
-  projects: () => request<Project[]>("GET", "/api/projects"),
-  createProject: (body: ProjectBody) => request<Project>("POST", "/api/projects", body),
-  updateProject: (id: string, body: ProjectBody) =>
-    request<Project>("PATCH", `/api/projects/${encodeURIComponent(id)}`, body),
-  deleteProject: (id: string) => request<void>("DELETE", `/api/projects/${encodeURIComponent(id)}`),
   /** Opens a result in its default app, or shows it in the file manager. No path: the working folder. */
   open: (id: string, path: string | null, reveal: boolean) =>
     request<void>("POST", `/api/tasks/${encodeURIComponent(id)}/open`, { path, reveal } satisfies OpenBody),
   /** Opens the native folder dialog on the PC that runs the server. `path` is null when cancelled. */
   pickFolder: (start: string | null) =>
     request<FolderDialogResult>("POST", "/api/dialogs/folder", { start }),
-  approve: (id: string, requestId: number, approved: boolean, remember: Remember | null = null) =>
-    request<void>("POST", `/api/tasks/${encodeURIComponent(id)}/approvals/${requestId}`, { approved, remember }),
   config: () => request<ConfigView>("GET", "/api/config"),
   saveConfig: (values: ConfigChanges["values"]) =>
     request<ConfigView>("PUT", "/api/config", { values } satisfies ConfigChanges),
@@ -378,27 +227,12 @@ export const api = {
     ),
   restoreSkill: (name: string, version: string) =>
     request<void>("POST", `/api/skills/${encodeURIComponent(name)}/restore`, { version }),
-  exportSkills: (names: string[] | "all") =>
-    fileRequest(
-      names === "all"
-        ? "/api/skill-exchange/export?all=true"
-        : `/api/skill-exchange/export?names=${encodeURIComponent(names.join(","))}`,
-    ),
-  previewSkillImport: (file: File) =>
-    rawRequest<ImportPreview>(`/api/skill-exchange/preview?name=${encodeURIComponent(file.name)}`, file),
-  importSkills: (body: ImportBody) => request<ImportResult>("POST", "/api/skill-exchange/import", body),
   skillFile: (name: string, path: string) =>
     request<FileText>("GET", `/api/skills/${encodeURIComponent(name)}/file?path=${encodeURIComponent(path)}`),
   deletedSkills: () => request<DeletedSkills>("GET", "/api/deleted-skills"),
   usage: (days: number) => request<Usage>("GET", `/api/usage?days=${days}`),
   rules: () => request<StoredRule[]>("GET", "/api/rules"),
   deleteRule: (id: string) => request<void>("DELETE", `/api/rules/${encodeURIComponent(id)}`),
-  /** The new-version notice: off until `app.update_url` is set. */
-  updateStatus: () => request<UpdateStatus>("GET", "/api/update"),
-  /** Checks the update address now (nothing is requested while none is set). */
-  checkUpdate: () => request<UpdateStatus>("POST", "/api/update/check"),
-  /** Opens the download page of the version found, in the system browser. */
-  openUpdate: () => request<void>("POST", "/api/update/open"),
   /** Asks the desktop app to exit; a browser tab gets a "not supported" error. */
   quitApp: () => request<void>("POST", "/api/app/quit"),
   /** Hides the quick-entry window (desktop app only). */
@@ -411,35 +245,11 @@ export const api = {
   startDictation: () => request<void>("POST", "/api/app/dictation"),
   /** What the page shows, so the server does not announce what the user is looking at. */
   presence: (body: PresenceBody) => request<void>("PUT", "/api/presence", body),
+  /** 약속: the promises Kairos keeps. */
   schedules: () => request<ScheduleView[]>("GET", "/api/schedules"),
-  createSchedule: (body: ScheduleBody) => request<ScheduleView>("POST", "/api/schedules", body),
-  updateSchedule: (id: string, body: ScheduleBody) =>
-    request<ScheduleView>("PATCH", `/api/schedules/${encodeURIComponent(id)}`, body),
+  setScheduleEnabled: (id: string, enabled: boolean) =>
+    request<ScheduleView>("PATCH", `/api/schedules/${encodeURIComponent(id)}`, { enabled } satisfies ScheduleBody),
   deleteSchedule: (id: string) => request<void>("DELETE", `/api/schedules/${encodeURIComponent(id)}`),
-  runSchedule: (id: string) => request<TaskSummary>("POST", `/api/schedules/${encodeURIComponent(id)}/run`),
-  backlog: () => request<BacklogItem[]>("GET", "/api/backlog"),
-  createBacklog: (body: BacklogBody) => request<BacklogItem>("POST", "/api/backlog", body),
-  updateBacklog: (id: string, body: BacklogBody) =>
-    request<BacklogItem>("PATCH", `/api/backlog/${encodeURIComponent(id)}`, body),
-  deleteBacklog: (id: string) => request<void>("DELETE", `/api/backlog/${encodeURIComponent(id)}`),
-  startBacklog: (id: string) => request<TaskSummary>("POST", `/api/backlog/${encodeURIComponent(id)}/start`),
-  moveBacklog: (id: string, before: string | null) =>
-    request<void>("POST", `/api/backlog/${encodeURIComponent(id)}/move`, { before } satisfies MoveBody),
-  answerBacklog: (id: string, answer: string) =>
-    request<BacklogItem>("POST", `/api/backlog/${encodeURIComponent(id)}/answer`, { answer } satisfies AnswerItemBody),
-  watchers: () => request<WatcherView[]>("GET", "/api/watchers"),
-  createWatcher: (body: WatcherBody) => request<WatcherView>("POST", "/api/watchers", body),
-  updateWatcher: (id: string, body: WatcherBody) =>
-    request<WatcherView>("PATCH", `/api/watchers/${encodeURIComponent(id)}`, body),
-  deleteWatcher: (id: string) => request<void>("DELETE", `/api/watchers/${encodeURIComponent(id)}`),
-  runWatcher: (id: string) => request<TaskSummary>("POST", `/api/watchers/${encodeURIComponent(id)}/run`),
-  watcherRuns: (id: string) => request<TaskSummary[]>("GET", `/api/watchers/${encodeURIComponent(id)}/runs`),
-  proactive: () => request<ProactiveStatus>("GET", "/api/proactive"),
-  tickNow: () => request<TickView>("POST", "/api/proactive/tick"),
-  briefingOffer: (accept: boolean) =>
-    request<ScheduleView | undefined>("POST", "/api/proactive/briefing", { accept } satisfies BriefingBody),
-  answer: (id: string, requestId: number, answer: string) =>
-    request<void>("POST", `/api/tasks/${encodeURIComponent(id)}/answers/${requestId}`, { answer }),
 };
 
 export interface UploadHandle {
@@ -612,6 +422,35 @@ export async function followTask(id: string, handlers: StreamHandlers, signal: A
         (name, data) => {
           if (name === "snapshot") handlers.onSnapshot(JSON.parse(data) as TaskSnapshot);
           else if (name === "event") handlers.onEvent(JSON.parse(data) as TaskEvent);
+          else if (name === "resync") return true;
+        },
+        signal,
+        opened,
+      ),
+    signal,
+  );
+}
+
+export interface ThreadHandlers {
+  onSnapshot: (snapshot: ThreadSnapshot) => void;
+  onEntry: (entry: ThreadEntry) => void;
+  onState: (state: ThreadState) => void;
+}
+
+/**
+ * Follows the thread until `signal` aborts: a snapshot (the newest page and the state), then
+ * each new entry and each change of state. Reconnects after errors or a `resync`; every
+ * connection starts with a snapshot, so nothing is lost.
+ */
+export async function followThread(handlers: ThreadHandlers, signal: AbortSignal): Promise<void> {
+  await keepFollowing(
+    (opened) =>
+      readEvents(
+        "/api/thread/events",
+        (name, data) => {
+          if (name === "snapshot") handlers.onSnapshot(JSON.parse(data) as ThreadSnapshot);
+          else if (name === "entry") handlers.onEntry(JSON.parse(data) as ThreadEntry);
+          else if (name === "state") handlers.onState(JSON.parse(data) as ThreadState);
           else if (name === "resync") return true;
         },
         signal,

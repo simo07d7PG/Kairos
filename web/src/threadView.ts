@@ -1,0 +1,410 @@
+// What the screens derive from the server's thread: the messages in order with their real
+// times, what waits on the owner, the job lane, and the day's ledger. Every time shown comes
+// from the entry itself, so work done while the window was closed shows when it happened.
+
+import { STATUS_LABEL } from "./format";
+import { planProgress, type PlanProgress } from "./plan";
+import { apply, emptyTimeline, type Item } from "./timeline";
+import type {
+  AttachmentInfo,
+  JobView,
+  PendingView,
+  Remember,
+  ReportView,
+  RuleOffer,
+  ScheduleView,
+  Status,
+  TaskEvent,
+  ThreadEntry,
+  ThreadState,
+} from "./types";
+
+export function atMs(at: string): number {
+  const ms = Date.parse(at);
+  return Number.isNaN(ms) ? 0 : ms;
+}
+
+export function dayKey(ms: number): string {
+  const date = new Date(ms);
+  return `${date.getFullYear()}-${date.getMonth() + 1}-${date.getDate()}`;
+}
+
+const WEEKDAY = ["일", "월", "화", "수", "목", "금", "토"];
+
+/** "11월 25일 수요일", with the year when it is not this one. */
+export function dayLabel(ms: number, now = Date.now()): string {
+  const date = new Date(ms);
+  const year = date.getFullYear() === new Date(now).getFullYear() ? "" : `${date.getFullYear()}년 `;
+  return `${year}${date.getMonth() + 1}월 ${date.getDate()}일 ${WEEKDAY[date.getDay()]}요일`;
+}
+
+export function clock(ms: number): string {
+  const date = new Date(ms);
+  return `${String(date.getHours()).padStart(2, "0")}:${String(date.getMinutes()).padStart(2, "0")}`;
+}
+
+/** The first line of a text, short enough for a card title. */
+export function headline(text: string, max = 44): string {
+  const line = text.split("\n").find((part) => part.trim() !== "")?.trim() ?? "";
+  if (!line) return "말씀하신 일";
+  return line.length > max ? `${line.slice(0, max - 1).trimEnd()}…` : line;
+}
+
+// ---------------------------------------------------------------------------------------
+// Messages.
+
+/** How the owner answered a card. */
+export interface Resolution {
+  approved: boolean | null;
+  remember: Remember | null;
+  answer: string | null;
+  at: number;
+}
+
+interface Base {
+  key: string;
+  seq: number;
+  at: number;
+}
+
+/** What a job says in the thread is labelled with the job. */
+interface FromJob {
+  job: string | null;
+  jobTitle: string | null;
+}
+
+export type Message =
+  | (Base & { kind: "owner"; text: string; attachments: AttachmentInfo[] })
+  | (Base & { kind: "desk"; items: Item[]; finished: boolean })
+  | (Base & { kind: "job"; job: string; title: string })
+  | (Base & { kind: "jobline"; job: string; title: string; state: string })
+  | (Base &
+      FromJob & {
+        kind: "approval";
+        id: number;
+        action: string;
+        reasons: string[];
+        offer: RuleOffer | null;
+        resolved: Resolution | null;
+      })
+  | (Base & FromJob & { kind: "question"; id: number; question: string; resolved: Resolution | null })
+  | (Base & {
+      kind: "report";
+      job: string;
+      title: string;
+      status: Status;
+      message: string;
+      report: ReportView | null;
+      reason: string | null;
+    })
+  | (Base & FromJob & { kind: "note"; title: string; body: string })
+  | (Base & FromJob & { kind: "tamper"; id: number; fileKind: string; files: string[]; canRestore: boolean; outcome: "kept" | "restored" | null });
+
+/** Events of the desk that belong to its turn (its words and steps). */
+function deskStep(event: TaskEvent): boolean {
+  switch (event.type) {
+    case "text":
+    case "thinking":
+    case "tool_started":
+    case "tool_finished":
+    case "server_tool":
+    case "waiting":
+    case "plan":
+    case "files_changed":
+    case "screenshot":
+    case "auto_approved":
+    case "finished":
+      return true;
+    default:
+      return false;
+  }
+}
+
+/** The thread as messages, oldest first. */
+export function messagesOf(entries: readonly ThreadEntry[]): Message[] {
+  const titles = new Map<string, string>();
+  const resolved = new Map<number, Resolution>();
+  const tampers = new Map<number, "kept" | "restored">();
+  for (const entry of entries) {
+    const event = entry.event;
+    const at = atMs(entry.at);
+    if (event.type === "job") titles.set(event.job, event.title);
+    else if (event.type === "approval_resolved")
+      resolved.set(event.id, { approved: event.approved, remember: event.remember ?? null, answer: null, at });
+    else if (event.type === "question_answered") resolved.set(event.id, { approved: null, remember: null, answer: event.answer, at });
+    else if (event.type === "tamper_resolved") tampers.set(event.id, event.outcome === "restored" ? "restored" : "kept");
+  }
+
+  const out: Message[] = [];
+  let turn: { key: string; seq: number; at: number } | null = null;
+  let timeline = emptyTimeline;
+  // What comes while the desk is mid-turn (the job it just started, his next words) is shown
+  // after that turn, so a turn is never cut in two.
+  let held: ThreadEntry[] = [];
+  const close = (finished: boolean) => {
+    if (turn) out.push({ kind: "desk", key: turn.key, seq: turn.seq, at: turn.at, items: timeline.items, finished });
+    turn = null;
+    timeline = emptyTimeline;
+    const later = held;
+    held = [];
+    for (const entry of later) other(entry);
+  };
+
+  const other = (entry: ThreadEntry) => {
+    const event = entry.event;
+    const at = atMs(entry.at);
+    const base = { key: `e${entry.seq}`, seq: entry.seq, at };
+    const job = entry.job ?? null;
+    const jobTitle = job ? (titles.get(job) ?? null) : null;
+    switch (event.type) {
+      case "user_message":
+        if (entry.from === "owner") out.push({ ...base, kind: "owner", text: event.text, attachments: event.attachments ?? [] });
+        break;
+      case "job":
+        if (event.state === "queued") out.push({ ...base, kind: "job", job: event.job, title: event.title });
+        else if (event.state === "started" || event.state === "resumed" || event.state === "told")
+          out.push({ ...base, kind: "jobline", job: event.job, title: event.title, state: event.state });
+        break;
+      case "approval_requested":
+        out.push({
+          ...base,
+          kind: "approval",
+          job,
+          jobTitle,
+          id: event.id,
+          action: event.action,
+          reasons: event.reasons,
+          offer: event.offer ?? null,
+          resolved: resolved.get(event.id) ?? null,
+        });
+        break;
+      case "question_asked":
+        out.push({ ...base, kind: "question", job, jobTitle, id: event.id, question: event.question, resolved: resolved.get(event.id) ?? null });
+        break;
+      case "finished":
+        if (job)
+          out.push({
+            ...base,
+            kind: "report",
+            job,
+            title: jobTitle ?? "맡은 일",
+            status: event.status,
+            message: event.message,
+            report: event.report ?? null,
+            reason: event.reason ?? null,
+          });
+        break;
+      case "notice":
+        out.push({ ...base, kind: "note", job, jobTitle, title: event.title, body: event.body });
+        break;
+      case "tamper":
+        out.push({
+          ...base,
+          kind: "tamper",
+          job,
+          jobTitle,
+          id: event.id,
+          fileKind: event.kind,
+          files: event.files,
+          canRestore: event.can_restore,
+          outcome: tampers.get(event.id) ?? null,
+        });
+        break;
+      default:
+        break;
+    }
+  };
+
+  for (const entry of entries) {
+    const event = entry.event;
+    if (entry.from === "desk" && deskStep(event)) {
+      if (!turn) turn = { key: `d${entry.seq}`, seq: entry.seq, at: atMs(entry.at) };
+      timeline = apply(timeline, event);
+      if (event.type === "finished") close(true);
+      continue;
+    }
+    if (turn) held.push(entry);
+    else other(entry);
+  }
+  close(false);
+  return out;
+}
+
+/** Number of the entry that raised card `id`, for jumping to it. */
+export function cardAnchor(id: number): string {
+  return `k-card-${id}`;
+}
+
+export function jobAnchor(job: string): string {
+  return `k-job-${job}`;
+}
+
+// ---------------------------------------------------------------------------------------
+// Outcomes.
+
+export const OUTCOME_LABEL: Partial<Record<Status, string>> = {
+  completed: "완료",
+  partial: "일부 완료",
+  blocked: "막힘",
+  needs_confirmation: "확인 필요",
+  stopped: "멈춤",
+  interrupted: "멈춤",
+  failed: "끝내지 못함",
+  refused: "하지 않음",
+  budget_exceeded: "한도에 닿아 멈춤",
+  turn_limit: "한도에 닿아 멈춤",
+};
+
+export type Outcome = "done" | "partial" | "blocked" | "check" | "stopped" | "failed";
+
+export function outcomeOf(status: Status): Outcome {
+  switch (status) {
+    case "completed":
+      return "done";
+    case "partial":
+      return "partial";
+    case "blocked":
+      return "blocked";
+    case "needs_confirmation":
+      return "check";
+    case "stopped":
+    case "interrupted":
+      return "stopped";
+    default:
+      return "failed";
+  }
+}
+
+export function outcomeLabel(status: Status): string {
+  return OUTCOME_LABEL[status] ?? STATUS_LABEL[status];
+}
+
+/** A short line for lists: what the report says was done, else the status. */
+export function reportLine(report: ReportView | null, status: Status): string {
+  const did = report?.did.split("\n").find((line) => line.trim() !== "")?.trim();
+  return did || outcomeLabel(status);
+}
+
+// ---------------------------------------------------------------------------------------
+// 확인이 필요해요: the server's open cards, each pointing at the message that raised it.
+
+export interface Need {
+  id: number;
+  label: string;
+  kind: "approval" | "question" | "checkpoint";
+  title: string;
+  /** The job it is for; none for the desk's own. */
+  job: string | null;
+  jobTitle: string | null;
+  at: number;
+}
+
+export function needsOf(state: ThreadState | null, messages: readonly Message[], describe: (reasons: string[], action: string) => string): Need[] {
+  if (!state) return [];
+  const reasons = new Map<number, string[]>();
+  for (const message of messages) if (message.kind === "approval") reasons.set(message.id, message.reasons);
+  return state.pending.map((card: PendingView) => {
+    const kind = card.kind === "question" ? "question" : card.kind === "checkpoint" ? "checkpoint" : "approval";
+    const title = kind === "approval" ? describe(reasons.get(card.id) ?? [], card.text) : headline(card.text, 60);
+    return { id: card.id, label: card.label, kind, title, job: card.job ?? null, jobTitle: card.job_title ?? null, at: atMs(card.created_at) };
+  });
+}
+
+// ---------------------------------------------------------------------------------------
+// 지금 하는 일.
+
+const DOING: Record<string, string> = {
+  shell: "명령을 실행하고 있어요",
+  read_file: "문서를 읽고 있어요",
+  computer: "화면을 보며 일하고 있어요",
+  ui_elements: "화면을 살펴보고 있어요",
+  memory: "기억을 정리하고 있어요",
+  skill: "배운 방법을 찾아보고 있어요",
+  report: "한 일을 정리하고 있어요",
+  update_plan: "순서를 정하고 있어요",
+  start_job: "일을 맡기고 있어요",
+  tell_job: "하는 일에 말씀을 전하고 있어요",
+  "웹 검색": "웹에서 찾아보고 있어요",
+  "웹 페이지 읽기": "웹 페이지를 읽고 있어요",
+};
+
+/** What a tool step is, in words. */
+export function doingOf(step: { name: string; summary: string } | null | undefined): string {
+  if (!step) return "생각하고 있어요";
+  if (step.name === "str_replace_based_edit_tool") return step.summary.startsWith("view ") ? "파일을 읽고 있어요" : "파일을 고치고 있어요";
+  if (step.name.startsWith("mcp__") || step.name === "mcp") return "연결된 서비스를 쓰고 있어요";
+  return DOING[step.name] ?? "도구를 쓰고 있어요";
+}
+
+export interface JobLine {
+  view: JobView;
+  /** The words for its state. */
+  doing: string;
+  progress: PlanProgress | null;
+  waiting: "approval" | "question" | null;
+}
+
+export function jobLines(state: ThreadState | null): JobLine[] {
+  if (!state) return [];
+  return state.jobs.map((view) => {
+    const progress = view.plan.length > 0 ? planProgress(view.plan) : null;
+    const waiting = view.status === "waiting_approval" ? "approval" : view.status === "waiting_answer" ? "question" : null;
+    let doing: string;
+    if (view.status === "queued") doing = "차례를 기다려요";
+    else if (waiting === "approval") doing = "허락을 기다리고 있어요";
+    else if (waiting === "question") doing = "답을 기다리고 있어요";
+    else doing = progress?.current ? `‘${headline(progress.current, 40)}’ 단계예요` : doingOf(view.step);
+    return { view, doing, progress, waiting };
+  });
+}
+
+// ---------------------------------------------------------------------------------------
+// 오늘.
+
+export interface DoneEntry {
+  key: string;
+  job: string;
+  title: string;
+  line: string;
+  status: Status;
+  at: number;
+}
+
+/** The jobs that ended today, from their reports in the thread. */
+export function doneToday(messages: readonly Message[], now = Date.now()): DoneEntry[] {
+  const today = dayKey(now);
+  const done: DoneEntry[] = [];
+  for (const message of messages) {
+    if (message.kind !== "report" || dayKey(message.at) !== today) continue;
+    done.push({
+      key: message.key,
+      job: message.job,
+      title: headline(message.title),
+      line: reportLine(message.report, message.status),
+      status: message.status,
+      at: message.at,
+    });
+  }
+  return done;
+}
+
+/** A 약속: a schedule that is on and has a next time. */
+export interface Appointment {
+  id: string;
+  name: string;
+  at: number;
+  today: boolean;
+  pending: boolean;
+}
+
+export function appointments(schedules: readonly ScheduleView[], now = Date.now()): Appointment[] {
+  const today = dayKey(now);
+  return schedules
+    .filter((schedule) => schedule.enabled && (schedule.next_run || schedule.pending))
+    .map((schedule) => {
+      const at = schedule.next_run ? Date.parse(schedule.next_run) : now;
+      return { id: schedule.id, name: schedule.name, at, today: dayKey(at) === today, pending: schedule.pending };
+    })
+    .filter((item) => !Number.isNaN(item.at))
+    .sort((a, b) => a.at - b.at);
+}

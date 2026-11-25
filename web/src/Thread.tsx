@@ -1,103 +1,103 @@
-// The conversation: the owner's words and Kairos's turns, with questions, approvals and
-// reports drawn as messages where they were raised. A resolved request folds to one line
-// with its seal. What Kairos did step by step waits behind "어떻게 했는지".
+// The thread: the owner's words, Kairos's answers, and the cards the host draws for jobs (a
+// job taken on, its questions, approvals and report), each at the time it happened. A
+// resolved card folds to one line with its seal. Steps wait behind "어떻게 했는지".
 
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { SentAttachments } from "./Attachments";
 import { AutoApprovedLine } from "./Cards";
 import { ChangeActions } from "./ChangeActions";
 import { CopyButton } from "./CodeBlock";
-import { describeRule, MISMATCH_LABEL, actionLabel } from "./format";
-import { DelegateGroup } from "./Helpers";
+import { MISMATCH_LABEL, actionLabel, describeRule } from "./format";
 import { Icon } from "./icons";
 import { Markdown } from "./Markdown";
 import { Mark, Seal } from "./Mark";
 import { PlanSummary } from "./PlanView";
-import { workFileTarget, attachmentTarget, type PreviewTarget } from "./previewKind";
+import { attachmentTarget, workFileTarget, type PreviewTarget } from "./previewKind";
 import { ScreenStrip } from "./Screens";
 import { StepList } from "./Steps";
 import {
-  anchorId,
+  cardAnchor,
   clock,
   dayKey,
   dayLabel,
-  doingNow,
-  itemTimes,
-  latestResult,
-  needsReview,
+  doingOf,
+  jobAnchor,
+  jobLines,
   outcomeLabel,
   outcomeOf,
-  reviewKey,
-  turnsOf,
-  type ApprovalItem,
-  type ItemTime,
-  type KairosTurn,
-  type OwnerTurn,
-  type QuestionItem,
-  type ResultItem,
-  type TamperItem,
-} from "./conversation";
+  type Message,
+  type Resolution,
+} from "./threadView";
 import type { Item, Step } from "./timeline";
-import { ACTIVE, RESUMABLE, type AttachmentInfo, type ChangedFile, type QueuedMessage, type Remember } from "./types";
-import type { TaskState } from "./useTask";
+import { ACTIVE, RESUMABLE, type AttachmentInfo, type ChangedFile, type Remember, type ReportView, type Status, type ThreadState } from "./types";
 import { approvalNoun, approvalSentences } from "./words";
-import { planProgress } from "./plan";
+
+/** The thread's own attachments and files are served under this id. */
+export const THREAD = "thread";
 
 /** Tools that have their own message, so they are not listed as steps. */
 const CARD_TOOLS: ReadonlySet<string> = new Set(["ask_user", "update_plan", "report"]);
 
 export interface ThreadActions {
-  approve: (taskId: string, id: number, approved: boolean, remember?: Remember) => void;
+  approve: (id: number, approved: boolean, remember?: Remember) => void;
   /** Puts the composer in reply mode for this question. */
-  reply: (taskId: string, question: QuestionItem) => void;
-  skip: (taskId: string, id: number) => void;
-  resume: (taskId: string) => void;
-  cancelQueued: (taskId: string, id: number) => void;
-  acknowledge: (key: string) => void;
+  reply: (id: number, question: string) => void;
+  skip: (id: number) => void;
+  openJob: (job: string) => void;
+  stop: (job: string) => void;
+  resume: (job: string) => void;
   preview: (taskId: string, target: PreviewTarget) => void;
   openScreen: (taskId: string, file: string, all: string[]) => void;
 }
 
 interface Props {
-  taskId: string;
-  state: TaskState;
+  messages: Message[];
+  state: ThreadState | null;
+  hasMore: boolean;
+  loadingOlder: boolean;
+  onLoadOlder: () => void;
   dataDir: string | null;
-  remote: boolean;
-  acknowledged: ReadonlySet<string>;
   actions: ThreadActions;
-  /** The question the composer currently answers, to mark it. */
+  /** The question card the composer currently answers. */
   replying: number | null;
   /** An anchor to scroll to and flash, with a nonce so the same one can be asked again. */
   focus: { anchor: string; nonce: number } | null;
-  /** Called once the focus was shown, so a later remount does not jump there again. */
   onFocused: () => void;
-  /** Shown above the first message (a 기록 banner). */
-  header?: ReactNode;
+  /** Shown when the thread is empty. */
+  empty: ReactNode;
 }
 
-export function Thread({ taskId, state, dataDir, remote, acknowledged, actions, replying, focus, onFocused, header }: Props) {
-  const { summary, timeline, queued, plan, stamps } = state;
+export function Thread({ messages, state, hasMore, loadingOlder, onLoadOlder, dataDir, actions, replying, focus, onFocused, empty }: Props) {
   const scroller = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
+  const height = useRef(0);
   const [showJump, setShowJump] = useState(false);
   const [now, setNow] = useState(() => Date.now());
 
-  // Day separators depend on the date; refresh it now and then.
   useEffect(() => {
     const timer = setInterval(() => setNow(Date.now()), 60_000);
     return () => clearInterval(timer);
   }, []);
 
+  // Stays at the bottom while new messages come; an older page keeps the view where it was.
+  const firstSeq = messages[0]?.seq ?? 0;
+  const lastFirst = useRef(firstSeq);
   useLayoutEffect(() => {
     const element = scroller.current;
-    if (element && stick.current) element.scrollTop = element.scrollHeight;
-  }, [timeline, queued, summary?.status]);
+    if (!element) return;
+    if (firstSeq < lastFirst.current && height.current > 0) {
+      element.scrollTop += element.scrollHeight - height.current;
+    } else if (stick.current) {
+      element.scrollTop = element.scrollHeight;
+    }
+    lastFirst.current = firstSeq;
+    height.current = element.scrollHeight;
+  }, [messages, state, firstSeq]);
 
-  const loaded = summary !== null;
   const focused = useRef(onFocused);
   focused.current = onFocused;
   useEffect(() => {
-    if (!focus || !loaded) return;
+    if (!focus) return;
     const timer = setTimeout(() => {
       focused.current();
       const target = document.getElementById(focus.anchor);
@@ -107,114 +107,167 @@ export function Thread({ taskId, state, dataDir, remote, acknowledged, actions, 
       target.classList.remove("is-flash");
       void target.offsetWidth;
       target.classList.add("is-flash");
-      const focusable = target.querySelector<HTMLElement>("button:not([disabled]), summary");
-      focusable?.focus({ preventScroll: true });
+      target.querySelector<HTMLElement>("button:not([disabled]), summary")?.focus({ preventScroll: true });
     }, 60);
     return () => clearTimeout(timer);
-  }, [focus, loaded]);
+  }, [focus]);
 
-  const items = timeline.items;
-  const active = summary ? ACTIVE.has(summary.status) : false;
-  const startedAt = summary ? Date.parse(summary.created_at) || now : now;
-  const times = useMemo(() => itemTimes(items.length, stamps, startedAt, now), [items.length, stamps, startedAt, now]);
-  const turns = useMemo(
-    () => (summary ? turnsOf(summary.prompt, summary.attachments ?? [], items) : []),
-    [summary, items],
-  );
-  const latest = useMemo(() => latestResult(items), [items]);
+  const open = useMemo(() => new Set((state?.pending ?? []).map((card) => card.id)), [state]);
+  const jobs = useMemo(() => new Map(jobLines(state).map((line) => [line.view.id, line])), [state]);
+  const reports = useMemo(() => {
+    const last = new Map<string, Extract<Message, { kind: "report" }>>();
+    for (const message of messages) if (message.kind === "report") last.set(message.job, message);
+    return last;
+  }, [messages]);
 
   function onScroll() {
     const element = scroller.current;
     if (!element) return;
     const near = element.scrollHeight - element.scrollTop - element.clientHeight < 96;
     stick.current = near;
+    height.current = element.scrollHeight;
     setShowJump((current) => (current === !near ? current : !near));
   }
 
-  if (!summary) {
-    return (
-      <div className="k-thread is-loading" aria-busy="true">
-        {state.error ? <p className="k-error">{state.error}</p> : <p className="k-quiet">불러오는 중…</p>}
-      </div>
-    );
-  }
-
-  const lastTurn = turns[turns.length - 1];
+  const deskBusy = state?.desk.busy ?? false;
+  const lastDesk = [...messages].reverse().find((message) => message.kind === "desk");
+  const deskOpen = lastDesk?.kind === "desk" && !lastDesk.finished ? lastDesk : null;
   const nodes: ReactNode[] = [];
   let shownDay: string | null = null;
-  turns.forEach((turn, position) => {
-    const first = turn.kind === "owner" ? turn.index : (turn.items[0]?.index ?? 0);
-    const time: ItemTime = first < 0 ? { at: startedAt, day: dayKey(startedAt) } : (times[first] ?? { at: null, day: null });
-    if (time.day && time.day !== shownDay) {
-      shownDay = time.day;
-      const when = time.at ?? firstKnown(turn, times) ?? startedAt;
+  for (const message of messages) {
+    const day = dayKey(message.at);
+    if (message.at > 0 && day !== shownDay) {
+      shownDay = day;
       nodes.push(
-        <p key={`day-${position}`} className="k-day" role="separator">
+        <p key={`day-${message.key}`} className="k-day" role="separator">
           <Icon name="today" size={15} />
-          {dayLabel(when, now)}
+          {dayLabel(message.at, now)}
         </p>,
       );
     }
-    if (turn.kind === "owner") {
-      nodes.push(
-        <OwnerMessage
-          key={`o-${turn.index}`}
-          taskId={taskId}
-          turn={turn}
-          at={time.at}
-          onPreview={(item) => actions.preview(taskId, attachmentTarget(item.name, item.size, taskId, dataDir))}
-        />,
-      );
-    } else {
-      const live = active && turn === lastTurn;
-      nodes.push(
-        <KairosMessage
-          key={`k-${first}`}
-          taskId={taskId}
-          turn={turn}
-          times={times}
-          live={live}
-          waiting={summary.status === "waiting_approval" ? "approval" : summary.status === "waiting_answer" ? "question" : null}
-          planProgress={live && plan.length > 0 ? planProgress(plan) : null}
-          active={active}
-          remote={remote}
-          latestIndex={latest?.index ?? -1}
-          acknowledged={acknowledged}
-          replying={replying}
-          actions={actions}
-        />,
-      );
+    switch (message.kind) {
+      case "owner":
+        nodes.push(
+          <OwnerMessage
+            key={message.key}
+            text={message.text}
+            attachments={message.attachments}
+            at={message.at}
+            onPreview={(item) => actions.preview(THREAD, attachmentTarget(item.name, item.size, THREAD, dataDir))}
+          />,
+        );
+        break;
+      case "desk": {
+        const live = deskBusy && message === deskOpen;
+        nodes.push(<DeskMessage key={message.key} message={message} live={live} doing={doingOf(state?.desk.step)} actions={actions} />);
+        break;
+      }
+      case "job": {
+        const line = jobs.get(message.job);
+        nodes.push(
+          <Slot key={message.key}>
+          <JobCard
+            message={message}
+            line={line ?? null}
+            report={reports.get(message.job) ?? null}
+            onOpen={() => actions.openJob(message.job)}
+            onStop={() => actions.stop(message.job)}
+          />
+          </Slot>,
+        );
+        break;
+      }
+      case "jobline":
+        nodes.push(<JobLineView key={message.key} message={message} />);
+        break;
+      case "approval":
+        nodes.push(
+          <Slot key={message.key}>
+          <ApprovalMessage
+            message={message}
+            waiting={message.resolved === null && open.has(message.id)}
+            onAnswer={(approved, remember) => actions.approve(message.id, approved, remember)}
+          />
+          </Slot>,
+        );
+        break;
+      case "question":
+        nodes.push(
+          <Slot key={message.key}>
+          <QuestionMessage
+            message={message}
+            waiting={message.resolved === null && open.has(message.id)}
+            replying={replying === message.id}
+            onReply={() => actions.reply(message.id, message.question)}
+            onSkip={() => actions.skip(message.id)}
+          />
+          </Slot>,
+        );
+        break;
+      case "report": {
+        const active = jobs.has(message.job);
+        const latest = reports.get(message.job) === message;
+        nodes.push(
+          <Slot key={message.key}>
+          <ReportMessage
+            message={message}
+            canResume={latest && !active && RESUMABLE.has(message.status)}
+            onResume={() => actions.resume(message.job)}
+            onOpen={() => actions.openJob(message.job)}
+            onPreview={(target) => actions.preview(message.job, target)}
+          />
+          </Slot>,
+        );
+        break;
+      }
+      case "note":
+        nodes.push(
+          <Slot key={message.key}>
+            <div className="k-note">
+              <Icon name="bell" size={16} />
+              <div>
+                <strong>{message.title}</strong>
+                {message.jobTitle && <span className="k-kind-sub"> · {message.jobTitle}</span>}
+                {message.body && <p>{message.body}</p>}
+              </div>
+              <time className="num">{clock(message.at)}</time>
+            </div>
+          </Slot>,
+        );
+        break;
+      case "tamper":
+        nodes.push(
+          <Slot key={message.key}>
+            <ChangeMessage message={message} />
+          </Slot>,
+        );
+        break;
     }
-  });
-  if (active && lastTurn?.kind === "owner") {
+  }
+  if (deskBusy && !deskOpen) {
     nodes.push(
       <article key="k-pending" className="k-turn">
         <Mark size={32} className="k-turn-mark is-live" />
         <div className="k-turn-body">
           <p className="k-by">Kairos</p>
-          <LiveLine doing={doingNow(items)} progress={plan.length > 0 ? planProgress(plan) : null} waiting={null} />
+          <LiveLine text={doingOf(state?.desk.step)} />
         </div>
       </article>,
-    );
-  }
-  for (const message of queued) {
-    nodes.push(
-      <QueuedMessageView
-        key={`q-${message.id}`}
-        taskId={taskId}
-        message={message}
-        active={active}
-        onCancel={() => actions.cancelQueued(taskId, message.id)}
-      />,
     );
   }
 
   return (
     <div className="k-thread-wrap">
       <div className="k-thread" ref={scroller} onScroll={onScroll}>
-        <div className={`k-thread-col ${header ? "has-header" : ""}`}>
-          {header}
-          {nodes}
+        <div className="k-thread-col">
+          {hasMore && (
+            <p className="k-older">
+              <button type="button" className="k-link" onClick={onLoadOlder} disabled={loadingOlder}>
+                {loadingOlder ? "불러오는 중…" : "이전 이야기 더 보기"}
+              </button>
+            </p>
+          )}
+          {messages.length === 0 && !deskBusy ? empty : nodes}
         </div>
       </div>
       {showJump && (
@@ -235,125 +288,77 @@ export function Thread({ taskId, state, dataDir, remote, acknowledged, actions, 
   );
 }
 
-function firstKnown(turn: KairosTurn | OwnerTurn, times: readonly ItemTime[]): number | null {
-  if (turn.kind === "owner") return times[turn.index]?.at ?? null;
-  for (const { index } of turn.items) {
-    const at = times[index]?.at;
-    if (at) return at;
-  }
-  return null;
+/** A card the host draws: in the column of Kairos's words, without a face of its own. */
+function Slot({ children }: { children: ReactNode }) {
+  return (
+    <div className="k-turn is-card">
+      <span aria-hidden="true" />
+      <div className="k-turn-body">{children}</div>
+    </div>
+  );
 }
 
-function OwnerMessage({
-  taskId,
-  turn,
+export function OwnerMessage({
+  text,
+  attachments,
   at,
+  taskId = THREAD,
   onPreview,
 }: {
-  taskId: string;
-  turn: OwnerTurn;
+  text: string;
+  attachments: AttachmentInfo[];
   at: number | null;
+  taskId?: string;
   onPreview: (item: AttachmentInfo) => void;
 }) {
   return (
     <article className="k-owner" aria-label="보낸 말">
       <div className="k-gutter">{at !== null && <time className="num">{clock(at)}</time>}</div>
       <div className="k-owner-body">
-        {turn.steered && <p className="k-owner-note">하는 중에 덧붙인 말</p>}
-        <SentAttachments taskId={taskId} items={turn.attachments} onPreview={onPreview} />
-        {turn.text && <p className="k-owner-text">{turn.text}</p>}
+        <SentAttachments taskId={taskId} items={attachments} onPreview={onPreview} />
+        {text && <p className="k-owner-text">{text}</p>}
         {at !== null && <time className="k-owner-at num">{clock(at)}</time>}
       </div>
     </article>
   );
 }
 
-function QueuedMessageView({
-  taskId,
-  message,
-  active,
-  onCancel,
-}: {
-  taskId: string;
-  message: QueuedMessage;
-  active: boolean;
-  onCancel: () => void;
-}) {
+export function LiveLine({ text, waiting = false }: { text: string; waiting?: boolean }) {
   return (
-    <article className="k-owner is-queued" aria-label="아직 전하지 않은 말">
-      <div className="k-gutter" />
-      <div className="k-owner-body">
-        <SentAttachments taskId={taskId} items={message.attachments} />
-        <p className="k-owner-text">{message.text}</p>
-        <p className="k-owner-note">
-          {active ? "지금 하던 걸 마치는 대로 전할게요" : "다음에 시작할 때 함께 전할게요"}
-          <button type="button" className="k-link" onClick={onCancel}>
-            취소
-          </button>
-        </p>
-      </div>
-    </article>
-  );
-}
-
-type Waiting = "approval" | "question" | null;
-
-function LiveLine({ doing, progress, waiting }: { doing: string; progress: ReturnType<typeof planProgress> | null; waiting: Waiting }) {
-  const text = waiting === "approval" ? "허락을 기다리고 있어요" : waiting === "question" ? "답을 기다리고 있어요" : doing;
-  return (
-    <p id="k-live" className={`k-live ${waiting ? "is-waiting" : ""}`} role="status" aria-live="polite">
+    <p className={`k-live ${waiting ? "is-waiting" : ""}`} role="status" aria-live="polite">
       <span className="k-pulse" aria-hidden="true" />
       <span>{text}</span>
-      {!waiting && progress?.current && <span className="k-live-step">‘{progress.current}’ 단계</span>}
     </p>
   );
 }
 
-interface KairosProps {
-  taskId: string;
-  turn: KairosTurn;
-  times: readonly ItemTime[];
-  live: boolean;
-  waiting: Waiting;
-  planProgress: ReturnType<typeof planProgress> | null;
-  active: boolean;
-  remote: boolean;
-  latestIndex: number;
-  acknowledged: ReadonlySet<string>;
-  replying: number | null;
-  actions: ThreadActions;
-}
-
 type Part = { kind: "steps"; steps: Step[] } | { kind: "node"; node: ReactNode };
 
-function KairosMessage({
+/** What one run said and did: its words up front, its steps behind "어떻게 했는지". */
+export function RunBody({
   taskId,
-  turn,
-  times,
+  items,
   live,
-  waiting,
-  planProgress: progress,
-  active,
-  remote,
-  latestIndex,
-  acknowledged,
-  replying,
-  actions,
-}: KairosProps) {
+  onPreview,
+  onOpenScreen,
+}: {
+  taskId: string;
+  items: Item[];
+  live: boolean;
+  onPreview: (target: PreviewTarget) => void;
+  onOpenScreen: (file: string, all: string[]) => void;
+}) {
   const body: ReactNode[] = [];
   const how: Part[] = [];
   const files = new Map<string, ChangedFile>();
   let plan: Extract<Item, { kind: "plan" }> | null = null;
-  let hasResult = false;
   const pushStep = (step: Step) => {
     const tail = how[how.length - 1];
     if (tail?.kind === "steps") tail.steps.push(step);
     else how.push({ kind: "steps", steps: [step] });
   };
-  const allScreens = turn.items.flatMap(({ item }) => (item.kind === "tool" ? item.screens : []));
-
-  for (const { index, item } of turn.items) {
-    const anchor = anchorId(taskId, index);
+  const screens = items.flatMap((item) => (item.kind === "tool" ? item.screens : []));
+  items.forEach((item, index) => {
     switch (item.kind) {
       case "text":
         if (item.text.trim()) body.push(<Say key={index} text={item.text} />);
@@ -362,12 +367,7 @@ function KairosMessage({
         if (item.text.trim()) pushStep(item);
         break;
       case "tool":
-        if (CARD_TOOLS.has(item.name)) break;
-        if (item.name === "delegate") {
-          how.push({ kind: "node", node: <DelegateGroup key={index} call={item} active={active} waiting={waiting !== null} /> });
-          break;
-        }
-        pushStep(item);
+        if (!CARD_TOOLS.has(item.name)) pushStep(item);
         break;
       case "server":
         pushStep(item);
@@ -381,120 +381,86 @@ function KairosMessage({
       case "files":
         for (const file of item.files) files.set(file.path, file);
         break;
-      case "approval":
-        body.push(
-          <ApprovalMessage
-            key={index}
-            anchor={anchor}
-            item={item}
-            at={times[index]?.at ?? null}
-            waiting={item.approved === null && active}
-            remote={remote}
-            onAnswer={(approved, remember) => actions.approve(taskId, item.id, approved, remember)}
-          />,
-        );
-        break;
-      case "question":
-        body.push(
-          <QuestionMessage
-            key={index}
-            anchor={anchor}
-            item={item}
-            at={times[index]?.at ?? null}
-            waiting={!item.answered && active}
-            replying={replying === item.id}
-            onReply={() => actions.reply(taskId, item)}
-            onSkip={() => actions.skip(taskId, item.id)}
-          />,
-        );
-        break;
-      case "tamper":
-        body.push(<ChangeMessage key={index} anchor={anchor} item={item} />);
-        break;
-      case "note":
-        body.push(
-          <div key={index} className="k-note">
-            <Icon name="bell" size={16} />
-            <div>
-              <strong>{item.title}</strong>
-              {item.body && <p>{item.body}</p>}
-            </div>
-          </div>,
-        );
-        break;
       case "notice":
-        body.push(
-          <p key={index} className="k-notice">
-            {item.text}
-          </p>,
-        );
+        how.push({ kind: "node", node: <p key={index} className="k-notice">{item.text}</p> });
         break;
       case "result":
-        hasResult = true;
-        body.push(
-          <ReportMessage
-            key={index}
-            anchor={anchor}
-            taskId={taskId}
-            item={item}
-            files={[...files.values()]}
-            reviewOpen={index === latestIndex && needsReview(item.status) && !acknowledged.has(reviewKey(taskId, index))}
-            reviewed={acknowledged.has(reviewKey(taskId, index))}
-            canResume={index === latestIndex && RESUMABLE.has(item.status) && !active}
-            onAcknowledge={() => actions.acknowledge(reviewKey(taskId, index))}
-            onResume={() => actions.resume(taskId)}
-            onPreview={(target) => actions.preview(taskId, target)}
-          />,
-        );
-        files.clear();
+        if (item.status !== "completed" && item.status !== "needs_confirmation") {
+          body.push(
+            <p key={index} className="k-notice is-end">
+              {endWords(item.status)}
+            </p>,
+          );
+        }
         break;
-      case "user":
+      default:
         break;
     }
-  }
-  if (!hasResult && files.size > 0) {
-    body.push(<FileChips key="files" files={[...files.values()]} onPreview={(target) => actions.preview(taskId, target)} />);
-  }
+  });
+  if (files.size > 0) body.push(<FileChips key="files" files={[...files.values()]} onPreview={onPreview} />);
+  const steps = how.reduce((sum, part) => sum + (part.kind === "steps" ? part.steps.filter((s) => s.kind !== "thinking").length : 1), 0);
+  const planned = plan as Extract<Item, { kind: "plan" }> | null;
+  const hasHow = how.length > 0 || (planned !== null && planned.steps.length > 0);
+  return (
+    <>
+      {body}
+      {hasHow && (
+        <HowItWent live={live} count={steps}>
+          {planned && planned.steps.length > 0 && <PlanSummary steps={planned.steps} />}
+          {how.map((part, index) =>
+            part.kind === "steps" ? (
+              <StepList
+                key={index}
+                taskId={taskId}
+                steps={part.steps}
+                onOpenScreen={(file) => onOpenScreen(file, screens)}
+                onPreviewPath={(path) => onPreview(workFileTarget(path.split(/[\\/]/).pop() || path, path, null))}
+              />
+            ) : (
+              part.node
+            ),
+          )}
+          <ScreenStrip taskId={taskId} files={screens} onOpen={(file) => onOpenScreen(file, screens)} />
+        </HowItWent>
+      )}
+    </>
+  );
+}
 
-  const at = turn.items.map(({ index }) => times[index]?.at).find((value): value is number => typeof value === "number") ?? null;
-  const stepCount = how.reduce((sum, part) => sum + (part.kind === "steps" ? part.steps.filter((s) => s.kind !== "thinking").length : 1), 0);
-  const hasHow = how.length > 0 || plan !== null;
-  if (body.length === 0 && !hasHow && !live) return null;
-
+function DeskMessage({
+  message,
+  live,
+  doing,
+  actions,
+}: {
+  message: Extract<Message, { kind: "desk" }>;
+  live: boolean;
+  doing: string;
+  actions: ThreadActions;
+}) {
+  const said = message.items.some((item) => (item.kind === "text" && item.text.trim()) || item.kind === "files" || item.kind === "tool" || item.kind === "result");
+  if (!said && !live) return null;
   return (
     <article className="k-turn">
       <Mark size={32} className={`k-turn-mark ${live ? "is-live" : ""}`} />
       <div className="k-turn-body">
         <p className="k-by">
-          Kairos {at !== null && <time className="num">{clock(at)}</time>}
+          Kairos <time className="num">{clock(message.at)}</time>
         </p>
-        {body}
-        {live && <LiveLine doing={doingNow(turn.items.map((entry) => entry.item))} progress={progress} waiting={waiting} />}
-        {hasHow && (
-          <HowItWent live={live} count={stepCount}>
-            {plan && plan.steps.length > 0 && <PlanSummary steps={plan.steps} />}
-            {how.map((part, index) =>
-              part.kind === "steps" ? (
-                <StepList
-                  key={index}
-                  taskId={taskId}
-                  steps={part.steps}
-                  onOpenScreen={(file) => actions.openScreen(taskId, file, allScreens)}
-                  onPreviewPath={(path) => actions.preview(taskId, workFileTarget(path.split(/[\\/]/).pop() || path, path, null))}
-                />
-              ) : (
-                part.node
-              ),
-            )}
-            <ScreenStrip taskId={taskId} files={allScreens} onOpen={(file) => actions.openScreen(taskId, file, allScreens)} />
-          </HowItWent>
-        )}
+        <RunBody
+          taskId={THREAD}
+          items={message.items}
+          live={live}
+          onPreview={(target) => actions.preview(THREAD, target)}
+          onOpenScreen={(file, all) => actions.openScreen(THREAD, file, all)}
+        />
+        {live && <LiveLine text={doing} />}
       </div>
     </article>
   );
 }
 
-function HowItWent({ live, count, children }: { live: boolean; count: number; children: ReactNode }) {
+export function HowItWent({ live, count, children }: { live: boolean; count: number; children: ReactNode }) {
   const [open, setOpen] = useState(false);
   return (
     <div className={`k-how ${open ? "is-open" : ""}`}>
@@ -508,7 +474,7 @@ function HowItWent({ live, count, children }: { live: boolean; count: number; ch
   );
 }
 
-function Say({ text }: { text: string }) {
+export function Say({ text }: { text: string }) {
   return (
     <div className="k-say">
       <Markdown text={text} />
@@ -519,71 +485,177 @@ function Say({ text }: { text: string }) {
   );
 }
 
-function When({ at }: { at: number | null }) {
-  return at !== null ? <time className="num">{clock(at)}</time> : null;
+/** Who a card is from: Kairos itself, or one of its jobs. */
+function From({ jobTitle }: { jobTitle: string | null }) {
+  return jobTitle ? <span className="k-kind-sub">· {jobTitle}</span> : null;
+}
+
+function JobCard({
+  message,
+  line,
+  report,
+  onOpen,
+  onStop,
+}: {
+  message: Extract<Message, { kind: "job" }>;
+  line: ReturnType<typeof jobLines>[number] | null;
+  report: Extract<Message, { kind: "report" }> | null;
+  onOpen: () => void;
+  onStop: () => void;
+}) {
+  const ended = !line && report;
+  const state = line ? line.doing : report ? outcomeLabel(report.status) : "끝났어요";
+  return (
+    <section id={jobAnchor(message.job)} className={`k-jobcard ${line ? (line.view.status === "queued" ? "is-queued" : "is-active") : ended ? `is-${outcomeOf(report.status)}` : ""}`} aria-label="맡은 일">
+      <p className="k-kind">
+        <Icon name="list" size={16} />
+        일을 맡았어요
+        <time className="num">{clock(message.at)}</time>
+      </p>
+      <p className="k-jobcard-title">{message.title}</p>
+      <p className="k-jobcard-state">
+        {line && line.view.status !== "queued" && !line.waiting && <span className="k-pulse" aria-hidden="true" />}
+        <span>{state}</span>
+        {line?.progress && line.progress.total > 0 && (
+          <b className="num">
+            {line.progress.finished}/{line.progress.total}
+          </b>
+        )}
+      </p>
+      <div className="k-acts">
+        <button type="button" className="k-btn is-small" onClick={onOpen}>
+          {line ? "하는 일 보기" : "자세히"}
+        </button>
+        {line && <StopButton onStop={onStop} label={line.view.status === "queued" ? "빼기" : "중지"} />}
+      </div>
+    </section>
+  );
+}
+
+const JOBLINE_WORDS: Record<string, (title: string) => string> = {
+  started: (title) => `‘${title}’ 일을 시작했어요`,
+  resumed: (title) => `‘${title}’ 일을 이어서 해요`,
+  told: (title) => `말씀을 ‘${title}’ 일에 그대로 전했어요`,
+};
+
+function JobLineView({ message }: { message: Extract<Message, { kind: "jobline" }> }) {
+  const words = JOBLINE_WORDS[message.state];
+  if (!words) return null;
+  return (
+    <p className="k-jobline">
+      <span>{words(message.title)}</span>
+      <time className="num">{clock(message.at)}</time>
+    </p>
+  );
+}
+
+export function StopButton({ onStop, label = "중지" }: { onStop: () => void; label?: string }) {
+  const [armed, setArmed] = useState(false);
+  useEffect(() => {
+    if (!armed) return;
+    const timer = setTimeout(() => setArmed(false), 4000);
+    return () => clearTimeout(timer);
+  }, [armed]);
+  return (
+    <button
+      type="button"
+      className={`k-btn is-small ${armed ? "is-armed" : ""}`}
+      onClick={() => {
+        if (armed) {
+          setArmed(false);
+          onStop();
+        } else setArmed(true);
+      }}
+    >
+      <Icon name="stop" size={14} />
+      {armed ? "한 번 더 누르면 멈춰요" : label}
+    </button>
+  );
+}
+
+function When({ at }: { at: number }) {
+  return at > 0 ? <time className="num">{clock(at)}</time> : null;
 }
 
 function ApprovalMessage({
-  anchor,
-  item,
-  at,
+  message,
   waiting,
-  remote,
   onAnswer,
 }: {
-  anchor: string;
-  item: ApprovalItem;
-  at: number | null;
+  message: Extract<Message, { kind: "approval" }>;
   waiting: boolean;
-  remote: boolean;
   onAnswer: (approved: boolean, remember?: Remember) => void;
 }) {
   const [more, setMore] = useState(false);
   const [details, setDetails] = useState(false);
-  const sentences = approvalSentences(item);
-  const offer = remote ? null : item.offer;
-  const described = offer ? describeRule(offer.rule) : null;
-  const raw = (
-    <pre className="k-raw" aria-label="실제로 실행할 내용">
-      {actionLabel(item.action)}
-    </pre>
-  );
+  const anchor = cardAnchor(message.id);
+  const checkpoint = message.reasons.includes("checkpoint");
+  const resolved: Resolution | null = message.resolved;
   if (!waiting) {
-    const verdict =
-      item.approved === true
-        ? `허용하셨어요${item.remember === "task" ? ". 이 대화에서는 다시 묻지 않아요" : item.remember === "always" ? ". 앞으로 같은 일은 묻지 않아요" : ""}`
-        : item.approved === false
-          ? "거절하셨어요"
-          : "답을 받기 전에 끝났어요";
+    const approved = resolved?.approved ?? null;
+    let verdict: string;
+    if (checkpoint) verdict = approved === true ? "계속하기로 하셨어요" : approved === false ? "그만하기로 하셨어요" : "답을 받기 전에 끝났어요";
+    else
+      verdict =
+        approved === true
+          ? `허용하셨어요${resolved?.remember === "task" ? ". 이 일에서는 다시 묻지 않아요" : resolved?.remember === "always" ? ". 앞으로 같은 일은 묻지 않아요" : ""}`
+          : approved === false
+            ? "거절하셨어요"
+            : "답을 받기 전에 끝났어요";
     return (
       <div id={anchor} className="k-ask is-resolved">
         <div className="k-verdict">
-          <Seal label={item.approved === true ? "허용" : item.approved === false ? "거절" : "종료"} muted={item.approved !== true} />
+          <Seal label={approved === true ? (checkpoint ? "계속" : "허용") : approved === false ? (checkpoint ? "그만" : "거절") : "종료"} muted={approved !== true} />
           <span>
-            {approvalNoun(item)} · {verdict}
-            {item.via ? ` (${item.via}에서)` : ""}
+            {checkpoint ? message.action : approvalNoun(message)} · {verdict}
+            {resolved && resolved.at > 0 ? ` (${clock(resolved.at)})` : ""}
           </span>
-          <button type="button" className="k-link" aria-expanded={details} onClick={() => setDetails((value) => !value)}>
-            {details ? "접기" : "자세히"}
-          </button>
+          {!checkpoint && (
+            <button type="button" className="k-link" aria-expanded={details} onClick={() => setDetails((value) => !value)}>
+              {details ? "접기" : "자세히"}
+            </button>
+          )}
         </div>
-        {details && raw}
+        {details && <pre className="k-raw">{actionLabel(message.action)}</pre>}
       </div>
     );
   }
+  if (checkpoint) {
+    return (
+      <div id={anchor} className="k-ask is-open" role="group" aria-label="계속할지 확인">
+        <p className="k-kind">
+          <Icon name="clock" size={16} />
+          계속할까요?
+          <From jobTitle={message.jobTitle} />
+          <When at={message.at} />
+        </p>
+        <p className="k-ask-text">{message.action}</p>
+        <div className="k-acts">
+          <button type="button" className="k-btn is-primary" onClick={() => onAnswer(true)}>
+            계속하기
+          </button>
+          <button type="button" className="k-btn" onClick={() => onAnswer(false)}>
+            그만하기
+          </button>
+        </div>
+      </div>
+    );
+  }
+  const offer = message.offer;
+  const described = offer ? describeRule(offer.rule) : null;
   return (
     <div id={anchor} className="k-ask is-open" role="group" aria-label="허락 요청">
       <p className="k-kind">
         <Icon name="stamp" size={16} />
         허락해 주세요
-        {item.helper && <span className="k-kind-sub">· 도우미 {item.helper.id}</span>}
-        <When at={at} />
+        <From jobTitle={message.jobTitle} />
+        <When at={message.at} />
       </p>
-      <p className="k-ask-text">{sentences.join(". ")}.</p>
+      <p className="k-ask-text">{approvalSentences(message).join(". ")}.</p>
       <button type="button" className="k-link k-raw-toggle" aria-expanded={details} onClick={() => setDetails((value) => !value)}>
         {details ? "실행할 내용 접기" : "실행할 내용 보기"}
       </button>
-      {details && raw}
+      {details && <pre className="k-raw" aria-label="실제로 실행할 내용">{actionLabel(message.action)}</pre>}
       <div className="k-acts">
         <button type="button" className="k-btn is-primary" onClick={() => onAnswer(true)}>
           허용
@@ -600,7 +672,7 @@ function ApprovalMessage({
       {more && offer && described && (
         <div className="k-more" role="group" aria-label="다른 선택">
           <button type="button" className="k-btn is-quiet" onClick={() => onAnswer(true, "task")}>
-            이 대화에서는 묻지 않고 허용
+            이 일에서는 묻지 않고 허용
           </button>
           {offer.always && (
             <button type="button" className="k-btn is-quiet" onClick={() => onAnswer(true, "always")}>
@@ -617,31 +689,29 @@ function ApprovalMessage({
 }
 
 function QuestionMessage({
-  anchor,
-  item,
-  at,
+  message,
   waiting,
   replying,
   onReply,
   onSkip,
 }: {
-  anchor: string;
-  item: QuestionItem;
-  at: number | null;
+  message: Extract<Message, { kind: "question" }>;
   waiting: boolean;
   replying: boolean;
   onReply: () => void;
   onSkip: () => void;
 }) {
+  const anchor = cardAnchor(message.id);
+  const resolved = message.resolved;
   if (!waiting) {
     return (
       <div id={anchor} className="k-ask is-resolved">
-        <p className="k-ask-q">{item.question}</p>
+        <p className="k-ask-q">{message.question}</p>
         <div className="k-verdict">
-          <Seal label={item.answer ? "결정" : "넘김"} muted={!item.answer} />
+          <Seal label={resolved?.answer ? "결정" : "넘김"} muted={!resolved?.answer} />
           <span>
-            {item.answer ? <>답하셨어요: {item.answer}</> : item.answered ? "답하지 않고 넘어갔어요" : "답을 받기 전에 끝났어요"}
-            {item.via ? ` (${item.via}에서)` : ""}
+            {resolved?.answer ? <>답하셨어요: {resolved.answer}</> : resolved ? "답하지 않고 넘어갔어요" : "답을 받기 전에 끝났어요"}
+            {resolved && resolved.at > 0 ? ` (${clock(resolved.at)})` : ""}
           </span>
         </div>
       </div>
@@ -652,9 +722,10 @@ function QuestionMessage({
       <p className="k-kind">
         <Icon name="ask" size={16} />
         여쭤볼게요
-        <When at={at} />
+        <From jobTitle={message.jobTitle} />
+        <When at={message.at} />
       </p>
-      <p className="k-ask-text">{item.question}</p>
+      <p className="k-ask-text">{message.question}</p>
       <div className="k-acts">
         {replying ? (
           <span className="k-hint-inline">
@@ -674,12 +745,12 @@ function QuestionMessage({
   );
 }
 
-function ChangeMessage({ anchor, item }: { anchor: string; item: TamperItem }) {
-  const [outcome, setOutcome] = useState<"kept" | "restored" | null>(item.outcome);
-  const resolved = outcome ?? item.outcome;
+function ChangeMessage({ message }: { message: Extract<Message, { kind: "tamper" }> }) {
+  const [outcome, setOutcome] = useState<"kept" | "restored" | null>(message.outcome);
+  const resolved = outcome ?? message.outcome;
   if (resolved) {
     return (
-      <div id={anchor} className="k-ask is-resolved">
+      <div className="k-ask is-resolved">
         <div className="k-verdict">
           <Seal label="확인" />
           <span>{resolved === "restored" ? "바뀐 보호 파일을 이전 내용으로 되돌렸어요." : "바뀐 보호 파일을 그대로 두셨어요."}</span>
@@ -688,14 +759,15 @@ function ChangeMessage({ anchor, item }: { anchor: string; item: TamperItem }) {
     );
   }
   return (
-    <div id={anchor} className="k-ask is-open" role="group" aria-label="보호된 파일이 바뀜">
+    <div className="k-ask is-open" role="group" aria-label="보호된 파일이 바뀜">
       <p className="k-kind">
         <Icon name="shield" size={16} />
         확인해 주세요
+        <From jobTitle={message.jobTitle} />
       </p>
       <p className="k-ask-text">제가 실행한 명령이 보호된 파일을 직접 바꿨어요. 바뀐 내용을 보시고 정해 주세요.</p>
-      {item.files.length > 0 && <p className="k-quiet">{item.files.slice(0, 6).join(", ")}</p>}
-      <ChangeActions id={item.id} canRestore={item.canRestore} onResolved={setOutcome} />
+      {message.files.length > 0 && <p className="k-quiet">{message.files.slice(0, 6).join(", ")}</p>}
+      <ChangeActions id={message.id} canRestore={message.canRestore} onResolved={setOutcome} />
     </div>
   );
 }
@@ -704,7 +776,7 @@ function basename(path: string): string {
   return path.split(/[\\/]/).filter(Boolean).pop() ?? path;
 }
 
-function FileChips({ files, extra = [], onPreview }: { files: ChangedFile[]; extra?: string[]; onPreview: (target: PreviewTarget) => void }) {
+export function FileChips({ files, extra = [], onPreview }: { files: ChangedFile[]; extra?: string[]; onPreview: (target: PreviewTarget) => void }) {
   const known = new Set(files.map((file) => file.path));
   const more = extra.filter((path) => !known.has(path) && !files.some((file) => file.relative === path));
   if (files.length === 0 && more.length === 0) return null;
@@ -732,9 +804,9 @@ function FileChips({ files, extra = [], onPreview }: { files: ChangedFile[]; ext
 
 const OUTCOME_ICON = { done: "check", partial: "clock", blocked: "x", check: "eye", stopped: "stop", failed: "x" } as const;
 
-/** Why a run stopped, in words; the server's own message stays behind 자세히. */
-function stopWords(item: ResultItem): string {
-  switch (item.status) {
+/** Why a run ended without its work done, in words; the server's own message stays behind 자세히. */
+export function endWords(status: Status): string {
+  switch (status) {
     case "stopped":
       return "말씀대로 멈췄어요.";
     case "interrupted":
@@ -744,46 +816,29 @@ function stopWords(item: ResultItem): string {
       return "정해 둔 한도에 닿아 멈췄어요.";
     case "refused":
       return "이 일은 하지 않았어요.";
+    case "blocked":
+      return "막혀서 더 하지 못했어요.";
     default:
-      return "일을 끝내지 못했어요.";
+      return "끝내지 못했어요.";
   }
 }
 
-function ReportMessage({
-  anchor,
-  taskId,
-  item,
-  files,
-  reviewOpen,
-  reviewed,
-  canResume,
-  onAcknowledge,
-  onResume,
+/** A run's report: the outcome, what it did, what it checked and did not, its files. */
+export function ReportBody({
+  status,
+  message,
+  report,
+  files = [],
   onPreview,
 }: {
-  anchor: string;
-  taskId: string;
-  item: ResultItem;
-  files: ChangedFile[];
-  reviewOpen: boolean;
-  reviewed: boolean;
-  canResume: boolean;
-  onAcknowledge: () => void;
-  onResume: () => void;
+  status: Status;
+  message: string;
+  report: ReportView | null;
+  files?: ChangedFile[];
   onPreview: (target: PreviewTarget) => void;
 }) {
   const [details, setDetails] = useState(false);
-  const outcome = outcomeOf(item.status);
-  const report = item.report;
-  const plain = item.status === "completed" && !report;
-  if (plain && files.length === 0) return null;
-  if (plain) {
-    return (
-      <div id={anchor}>
-        <FileChips files={files} onPreview={onPreview} />
-      </div>
-    );
-  }
+  const outcome = outcomeOf(status);
   const reportable = outcome === "done" || outcome === "partial" || outcome === "blocked" || outcome === "check";
   const facts: [string, string[]][] = report
     ? [
@@ -794,18 +849,12 @@ function ReportMessage({
       ]
     : [];
   return (
-    <section id={anchor} className={`k-report is-${outcome}`} aria-label={`결과: ${outcomeLabel(item.status)}`} data-task={taskId}>
+    <>
       <p className="k-outcome">
         <Icon name={OUTCOME_ICON[outcome]} size={15} />
-        {outcomeLabel(item.status)}
+        {outcomeLabel(status)}
       </p>
-      {report?.did ? (
-        <p className="k-report-did">{report.did}</p>
-      ) : reportable ? (
-        <p className="k-report-did">{item.message}</p>
-      ) : (
-        <p className="k-report-did">{stopWords(item)}</p>
-      )}
+      <p className="k-report-did">{report?.did ? report.did : reportable ? message : endWords(status)}</p>
       {facts.some(([, list]) => list.length > 0) && (
         <dl className="k-facts">
           {facts.map(
@@ -824,34 +873,53 @@ function ReportMessage({
         </dl>
       )}
       <FileChips files={files} extra={report?.files ?? []} onPreview={onPreview} />
-      {(!reportable || (item.status === "needs_confirmation" && !report)) && (
+      {(!reportable || (status === "needs_confirmation" && !report)) && message && (
         <>
           <button type="button" className="k-link" aria-expanded={details} onClick={() => setDetails((value) => !value)}>
             {details ? "접기" : "자세히"}
           </button>
-          {details && <p className="k-raw-note">{item.message}</p>}
+          {details && <p className="k-raw-note">{message}</p>}
         </>
       )}
-      {(reviewOpen || canResume) && (
-        <div className="k-acts">
-          {canResume && (
-            <button type="button" className="k-btn is-primary" onClick={onResume}>
-              이어서 하기
-            </button>
-          )}
-          {reviewOpen && (
-            <button type="button" className="k-btn" onClick={onAcknowledge}>
-              확인했어요
-            </button>
-          )}
-        </div>
-      )}
-      {reviewed && (
-        <div className="k-verdict is-small">
-          <Seal label="확인" />
-          <span>확인하셨어요.</span>
-        </div>
-      )}
+    </>
+  );
+}
+
+function ReportMessage({
+  message,
+  canResume,
+  onResume,
+  onOpen,
+  onPreview,
+}: {
+  message: Extract<Message, { kind: "report" }>;
+  canResume: boolean;
+  onResume: () => void;
+  onOpen: () => void;
+  onPreview: (target: PreviewTarget) => void;
+}) {
+  return (
+    <section className={`k-report is-${outcomeOf(message.status)}`} aria-label={`결과: ${outcomeLabel(message.status)}`}>
+      <p className="k-report-of">
+        <span>{message.title}</span>
+        <time className="num">{clock(message.at)}</time>
+      </p>
+      <ReportBody status={message.status} message={message.message} report={message.report} onPreview={onPreview} />
+      <div className="k-acts">
+        {canResume && (
+          <button type="button" className="k-btn is-primary" onClick={onResume}>
+            이어서 하기
+          </button>
+        )}
+        <button type="button" className="k-btn is-small" onClick={onOpen}>
+          어떻게 했는지 보기
+        </button>
+      </div>
     </section>
   );
+}
+
+/** Whether a status is a job that has not ended. */
+export function isActive(status: Status): boolean {
+  return ACTIVE.has(status);
 }

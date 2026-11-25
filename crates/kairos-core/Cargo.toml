@@ -26,6 +26,7 @@ kairos-llm.workspace = true
 kairos-tools.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sha2 = "0.11"
 thiserror.workspace = true
 tokio.workspace = true
 toml.workspace = true

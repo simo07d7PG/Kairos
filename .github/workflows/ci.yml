@@ -99,28 +99,6 @@ jobs:
           name: kairos-desktop-tests
           path: ${{ runner.temp }}\kairos-desktop-tests
           if-no-files-found: warn
-      # Informational: does this runner support MXC process isolation? Prints the probe report and
-      # runs the real isolated-command test, which passes quietly where the probe does not. Never
-      # fails the job; the report is uploaded below.
-      - name: Sandbox probe (informational)
-        if: runner.os == 'Windows'
-        continue-on-error: true
-        shell: pwsh
-        run: |
-          $out = Join-Path $env:RUNNER_TEMP 'kairos-sandbox'
-          New-Item -ItemType Directory -Force $out | Out-Null
-          $config = Join-Path $out 'config.toml'
-          Set-Content -Path $config -Encoding utf8 -Value "[paths]`ndata_dir = '$out\data'"
-          $env:KAIROS_CONFIG = $config
-          cargo run --locked -p kairos-cli -- lab sandbox 2>&1 | Tee-Object -FilePath (Join-Path $out 'lab-sandbox.txt')
-          cargo run --locked -p kairos-cli -- doctor 2>&1 | Tee-Object -FilePath (Join-Path $out 'doctor.txt')
-          cargo test -p kairos-tools --test isolation_live --locked -- --ignored --nocapture 2>&1 | Tee-Object -FilePath (Join-Path $out 'isolation-test.txt')
-      - uses: actions/upload-artifact@v4
-        if: always() && runner.os == 'Windows'
-        with:
-          name: kairos-sandbox-probe
-          path: ${{ runner.temp }}\kairos-sandbox
-          if-no-files-found: warn
       # Last step before the cache post-step, which writes the cache and needs free disk.
       - name: Disk usage
         if: always() && runner.os == 'Linux'
@@ -268,4 +246,7 @@ jobs:
           path: |
             eval-live/eval-live-*.json
             eval-live/work-live-*/data/workspaces/*/transcript.json
+            eval-live/work-live-*/*/data/thread/*.jsonl
+            eval-live/work-live-*/*/data/sessions/*.jsonl
+            eval-live/work-live-*/*/data/workspaces/*/transcript.json
           if-no-files-found: warn

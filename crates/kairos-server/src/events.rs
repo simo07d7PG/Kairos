@@ -1,0 +1,399 @@
+//! What happens in a run, as the screens and the stored logs see it.
+
+use kairos_core::agent;
+use serde::{Deserialize, Serialize};
+
+use crate::{
+    attachments::AttachmentInfo,
+    changes::ChangedFile,
+    rules_api::{Remember, RuleOfferView, RuleScopeView, RuleView},
+};
+
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Status {
+    /// A job waiting in line for the one at work to end.
+    Queued,
+    Running,
+    /// Parked: an approval waits for the owner. Nothing runs meanwhile.
+    WaitingApproval,
+    /// Parked: a question (or the checkpoint) waits for the owner. Nothing runs meanwhile.
+    WaitingAnswer,
+    Completed,
+    /// Reported part of the work done, or said "done" with work still pending.
+    Partial,
+    /// Reported that it could not go on.
+    Blocked,
+    /// Ended in a way that does not show the work was done; the owner has to look.
+    NeedsConfirmation,
+    Refused,
+    BudgetExceeded,
+    TurnLimit,
+    Failed,
+    Stopped,
+    /// The server went away while it was running.
+    Interrupted,
+}
+
+impl Status {
+    /// Not ended: running, in line, or parked on the owner.
+    pub fn is_active(self) -> bool {
+        matches!(self, Self::Queued | Self::Running | Self::WaitingApproval | Self::WaitingAnswer)
+    }
+
+    /// Parked on the owner: a card waits, and nothing runs.
+    pub fn is_waiting(self) -> bool {
+        matches!(self, Self::WaitingApproval | Self::WaitingAnswer)
+    }
+
+    /// Ended before finishing the work, so it can be continued.
+    pub fn is_resumable(self) -> bool {
+        matches!(self, Self::Interrupted | Self::Stopped | Self::BudgetExceeded | Self::Failed)
+    }
+}
+
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum TaskEvent {
+    TurnStarted {
+        turn: u32,
+    },
+    BlockStarted {
+        kind: String,
+    },
+    Text {
+        text: String,
+    },
+    Thinking {
+        text: String,
+    },
+    Retrying {
+        attempt: u32,
+    },
+    ToolStarted {
+        name: String,
+        summary: String,
+    },
+    ToolFinished {
+        ok: bool,
+        output: String,
+    },
+    TurnFinished {
+        cost_usd: f64,
+    },
+    ServerTool {
+        name: String,
+    },
+    Waiting {
+        reason: String,
+    },
+    /// A card the owner answers: an action that waits for his yes. `id` is the card's number,
+    /// the same in the job's log and in the thread.
+    ApprovalRequested {
+        #[cfg_attr(test, ts(type = "number"))]
+        id: u64,
+        action: String,
+        /// Why it asks; `checkpoint` for the question whether to go on spending.
+        reasons: Vec<String>,
+        /// What he may remember with the answer, if anything.
+        #[serde(default)]
+        offer: Option<RuleOfferView>,
+    },
+    ApprovalResolved {
+        #[cfg_attr(test, ts(type = "number"))]
+        id: u64,
+        approved: bool,
+        /// What he chose to remember with an approval.
+        #[serde(default)]
+        remember: Option<Remember>,
+    },
+    /// An action that needs approval went ahead because a rule covers it.
+    AutoApproved {
+        action: String,
+        rule: RuleView,
+        scope: RuleScopeView,
+    },
+    QuestionAsked {
+        #[cfg_attr(test, ts(type = "number"))]
+        id: u64,
+        question: String,
+    },
+    QuestionAnswered {
+        #[cfg_attr(test, ts(type = "number"))]
+        id: u64,
+        answer: Option<String>,
+    },
+    /// The run was continued after it had ended.
+    Resumed,
+    /// Words of the owner: in the thread, what he typed; in a job, what reached it.
+    UserMessage {
+        text: String,
+        #[serde(default)]
+        attachments: Vec<AttachmentInfo>,
+        /// Delivered to a run that was going (`tell_job`, or a message during a desk turn).
+        #[serde(default)]
+        steered: bool,
+    },
+    /// Live only: the messages waiting to be delivered to the running job.
+    Queue {
+        messages: Vec<QueuedMessage>,
+    },
+    /// Live only: the job's summary changed.
+    Summary {
+        task: TaskSummary,
+    },
+    /// A file that grants power changed during a call without Kairos or the owner writing it.
+    /// Kairos does not trust it until he decides.
+    Tamper {
+        #[cfg_attr(test, ts(type = "number"))]
+        id: u64,
+        /// `rules`, `schedules`, `config`, `skills` or `memory`.
+        kind: String,
+        files: Vec<String>,
+        /// The earlier copy is kept, so the change can be undone.
+        can_restore: bool,
+    },
+    /// He decided about a [`TaskEvent::Tamper`]: `kept` or `restored`.
+    TamperResolved {
+        #[cfg_attr(test, ts(type = "number"))]
+        id: u64,
+        outcome: String,
+    },
+    /// Files the run created or changed.
+    FilesChanged {
+        files: Vec<ChangedFile>,
+    },
+    /// A screenshot Claude took; `file` is its name in the job's screens folder.
+    Screenshot {
+        file: String,
+    },
+    /// Older screenshots were deleted to stay within the per-job cap.
+    ScreensDropped {
+        #[cfg_attr(test, ts(type = "number"))]
+        count: usize,
+    },
+    /// Claude replaced its plan checklist.
+    Plan {
+        steps: Vec<PlanStep>,
+    },
+    /// Claude sent the owner a note with the `notify` tool (cleaned, length-capped text).
+    Notice {
+        title: String,
+        body: String,
+    },
+    /// In the thread: a job was opened, started, parked or resumed. `state` is `queued`,
+    /// `started`, `waiting`, `resumed` or `told` (his words were passed to it).
+    Job {
+        job: String,
+        title: String,
+        state: String,
+    },
+    Finished {
+        status: Status,
+        message: String,
+        answer: Option<String>,
+        transcript: Option<String>,
+        /// What the run reported about its work, with what the checks found.
+        #[serde(default)]
+        report: Option<ReportView>,
+        /// Why the run needs confirmation (`no_report`, `mismatch`, `question`,
+        /// `context_window`, `early_stop`, `empty`, `desk_limit`).
+        #[serde(default)]
+        reason: Option<String>,
+    },
+}
+
+impl TaskEvent {
+    /// Pieces of a stream that are merged or dropped before an event is stored.
+    pub fn is_streaming(&self) -> bool {
+        matches!(
+            self,
+            Self::Text { .. }
+                | Self::Thinking { .. }
+                | Self::BlockStarted { .. }
+                | Self::Retrying { .. }
+                | Self::TurnStarted { .. }
+                | Self::TurnFinished { .. }
+        )
+    }
+}
+
+/// How a run said its work went.
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReportState {
+    Done,
+    Partial,
+    Blocked,
+}
+
+/// Where a check found the report wrong or unsupported.
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MismatchView {
+    /// `missing_file`, `untouched_file`, `unlisted_change`, `pending_with_done`,
+    /// `unverified_with_done` or `no_evidence`.
+    pub kind: String,
+    pub detail: String,
+}
+
+/// The `report` of a run: its own account of the work, shown as written.
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReportView {
+    pub status: ReportState,
+    pub did: String,
+    pub evidence: Vec<String>,
+    pub not_verified: Vec<String>,
+    pub pending: Vec<String>,
+    pub files: Vec<String>,
+    pub mismatches: Vec<MismatchView>,
+}
+
+impl From<&agent::WorkReport> for ReportView {
+    fn from(report: &agent::WorkReport) -> Self {
+        Self {
+            status: match report.status {
+                agent::ReportStatus::Done => ReportState::Done,
+                agent::ReportStatus::Partial => ReportState::Partial,
+                agent::ReportStatus::Blocked => ReportState::Blocked,
+            },
+            did: report.did.clone(),
+            evidence: report.evidence.clone(),
+            not_verified: report.not_verified.clone(),
+            pending: report.pending.clone(),
+            files: report.files.clone(),
+            mismatches: report
+                .mismatches
+                .iter()
+                .map(|m| MismatchView {
+                    kind: match m.kind {
+                        agent::MismatchKind::MissingFile => "missing_file",
+                        agent::MismatchKind::UntouchedFile => "untouched_file",
+                        agent::MismatchKind::UnlistedChange => "unlisted_change",
+                        agent::MismatchKind::PendingWithDone => "pending_with_done",
+                        agent::MismatchKind::UnverifiedWithDone => "unverified_with_done",
+                        agent::MismatchKind::NoEvidence => "no_evidence",
+                    }
+                    .to_owned(),
+                    detail: m.detail.clone(),
+                })
+                .collect(),
+        }
+    }
+}
+
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PlanStatus {
+    Pending,
+    InProgress,
+    Done,
+    Skipped,
+}
+
+/// One line of the plan checklist Claude keeps.
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlanStep {
+    pub text: String,
+    pub status: PlanStatus,
+}
+
+impl From<&agent::PlanStep> for PlanStep {
+    fn from(step: &agent::PlanStep) -> Self {
+        Self {
+            text: step.text.clone(),
+            status: match step.status {
+                agent::PlanStatus::Pending => PlanStatus::Pending,
+                agent::PlanStatus::InProgress => PlanStatus::InProgress,
+                agent::PlanStatus::Done => PlanStatus::Done,
+                agent::PlanStatus::Skipped => PlanStatus::Skipped,
+            },
+        }
+    }
+}
+
+/// Words of the owner waiting to reach the running job.
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct QueuedMessage {
+    #[cfg_attr(test, ts(type = "number"))]
+    pub id: u64,
+    pub text: String,
+    #[serde(default)]
+    pub attachments: Vec<AttachmentInfo>,
+}
+
+/// What a stored run is.
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskKind {
+    /// A conversation of an earlier version (`task.json`): read only, shown under 기록.
+    #[default]
+    Conversation,
+    /// Work the desk handed to the job lane.
+    Job,
+}
+
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TaskSummary {
+    pub id: String,
+    #[serde(default)]
+    pub kind: TaskKind,
+    /// What the owner asked first; for a job, its goal.
+    pub prompt: String,
+    /// Shown in lists: the first line of the prompt, or the name the owner gave.
+    #[serde(default)]
+    pub title: String,
+    pub workdir: String,
+    pub status: Status,
+    pub created_at: String,
+    pub turns: u32,
+    pub cost_usd: f64,
+    /// Files attached to the first prompt.
+    #[serde(default)]
+    pub attachments: Vec<AttachmentInfo>,
+    /// A job: how it can check that it is finished.
+    #[serde(default)]
+    pub done_when: String,
+    /// A job: when it last started running (RFC 3339).
+    #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
+    pub started_at: Option<String>,
+    /// A job: when it ended (RFC 3339).
+    #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
+    pub finished_at: Option<String>,
+}
+
+/// A run's summary, log, plan and waiting messages, as one page needs them.
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TaskSnapshot {
+    pub task: TaskSummary,
+    pub events: Vec<TaskEvent>,
+    /// Claude's latest plan checklist for the current run; empty when it made none.
+    #[serde(default)]
+    pub plan: Vec<PlanStep>,
+    /// Messages sent to the job that it has not taken yet.
+    #[serde(default)]
+    pub queued: Vec<QueuedMessage>,
+}
+
+/// What went wrong with a request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TaskError {
+    NotFound,
+    BadRequest(String),
+    /// The request is understood but not allowed.
+    Forbidden(String),
+    Conflict(String),
+    Unavailable(String),
+}

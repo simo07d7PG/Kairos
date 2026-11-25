@@ -1092,6 +1092,11 @@ table {
   margin-top: auto;
 }
 
+/* One job or old conversation reads from the top. */
+.k-thread-col.is-record > :nth-child(2) {
+  margin-top: 0;
+}
+
 .k-day {
   align-self: center;
   display: flex;
@@ -2587,4 +2592,201 @@ button.k-row:hover .k-row-main b {
     transition-duration: 0.01ms !important;
     scroll-behavior: auto !important;
   }
+}
+
+/* ------------------------------------------------------------------------------------------
+   The thread's own parts: older pages, the host's job cards and lines, a job's report header,
+   the record view of one job or old conversation, and the spending page.
+   ------------------------------------------------------------------------------------------ */
+.k-older {
+  align-self: center;
+  margin: 0 0 4px;
+}
+
+.k-turn.is-card {
+  animation: k-rise var(--t-slow) var(--ease) both;
+}
+
+.k-jobcard {
+  scroll-margin: 96px;
+  padding: 14px 20px 16px;
+  border-radius: 6px var(--r-m) var(--r-m) var(--r-m);
+  background: var(--surface);
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+
+.k-jobcard.is-active {
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--live) 45%, transparent);
+  background: var(--live-soft);
+}
+
+.k-jobcard .k-kind {
+  color: var(--ink-2);
+}
+
+.k-jobcard.is-active .k-kind {
+  color: var(--live-ink);
+}
+
+.k-jobcard-title {
+  margin: 0;
+  font: 600 var(--fs-5) / 1.5 var(--font-voice);
+  color: var(--ink);
+}
+
+.k-jobcard-state {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 6px 0 0;
+  font: 500 var(--fs-3) / 1.4 var(--font-ui);
+  color: var(--ink-2);
+}
+
+.k-jobcard.is-active .k-jobcard-state {
+  color: var(--live-ink);
+}
+
+.k-jobcard-state b {
+  margin-left: auto;
+  font-weight: 600;
+}
+
+.k-jobcard .k-acts {
+  margin-top: 10px;
+}
+
+.k-jobline {
+  align-self: center;
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin: -4px 0;
+  font-size: var(--fs-2);
+  color: var(--ink-3);
+  text-align: center;
+}
+
+.k-report-of {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin: 0 0 6px;
+  font: 600 var(--fs-2) / 1.4 var(--font-ui);
+  color: var(--ink-2);
+}
+
+.k-report-of time,
+.k-note time {
+  margin-left: auto;
+  font-weight: 400;
+  font-size: var(--fs-1);
+  color: var(--ink-3);
+}
+
+.k-report .k-acts {
+  margin-top: 10px;
+}
+
+.k-notice.is-end {
+  color: var(--ink-2);
+}
+
+.k-note > div {
+  flex: 1;
+  min-width: 0;
+}
+
+.k-record-bar-acts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+
+.k-goal {
+  display: grid;
+  gap: 4px;
+  padding: 12px 16px;
+  border-radius: var(--r-m);
+  background: var(--soft);
+  font: 400 var(--fs-3) / 1.6 var(--font-ui);
+}
+
+.k-goal p {
+  margin: 0;
+}
+
+.k-goal b {
+  margin-right: 6px;
+  color: var(--ink-2);
+}
+
+.k-record-end {
+  align-self: center;
+}
+
+.k-spend {
+  display: grid;
+  gap: 24px;
+}
+
+.k-spend-top {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  margin: 0 0 8px;
+}
+
+.k-spend-top div {
+  padding: 14px 16px;
+  border-radius: var(--r-m);
+  background: var(--soft);
+}
+
+.k-spend-top dt {
+  font-size: var(--fs-2);
+  color: var(--ink-2);
+}
+
+.k-spend-top dd {
+  margin: 4px 0 0;
+  font: 700 var(--fs-6) / 1.3 var(--font-ui);
+}
+
+.k-spend-days {
+  display: grid;
+  gap: 6px;
+  margin: 8px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.k-spend-days li {
+  display: grid;
+  grid-template-columns: 6.5em minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+  font-size: var(--fs-3);
+}
+
+.k-spend-days i {
+  height: 8px;
+  border-radius: var(--r-full);
+  background: var(--accent-line);
+}
+
+.k-spend-days.is-tasks li {
+  grid-template-columns: minmax(0, 1fr) auto auto;
+}
+
+.k-spend-days.is-tasks .k-link {
+  overflow: hidden;
+  text-align: left;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.k-spend-days small {
+  color: var(--ink-3);
 }

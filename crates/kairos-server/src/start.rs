@@ -72,7 +72,7 @@ pub struct Server {
     state: AppState,
     stop: oneshot::Sender<()>,
     done: JoinHandle<io::Result<()>>,
-    /// The scheduler and heartbeat loops.
+    /// The desk's consumer and the promise scheduler.
     loops: Vec<JoinHandle<()>>,
 }
 
@@ -166,7 +166,6 @@ pub async fn start_with(
         dirs,
         config.default_workdir(),
         client,
-        config.server.max_running_tasks,
     )
     .with_wsl_support(wsl_found);
     if let Some(file) = config_file {
@@ -190,11 +189,7 @@ pub async fn start_with(
         // A dropped sender also stops the server.
         let _ = stopped.await;
     }));
-    state.update().set_url(&config.app.update_url);
-    // Off by default; when on, paired devices get their own listener.
-    state.apply_remote(&config.remote).await;
-    let mut loops = crate::spawn_loops(state.tasks_arc());
-    loops.push(crate::update::spawn_loop(state.clone()));
+    let loops = state.tasks_arc().spawn_loops();
     Ok(Server { addr, url, state, stop, done, loops })
 }
 
@@ -233,7 +228,6 @@ impl Server {
             task.abort();
         }
         let _ = self.stop.send(());
-        self.state.remote().stop().await;
         self.done
             .await
             .context("server task panicked")?
@@ -249,7 +243,6 @@ impl Server {
                 for task in &self.loops {
                     task.abort();
                 }
-                self.state.remote().stop().await;
                 result.context("server task panicked")?.with_context(|| format!("server failed on {addr}"))
             }
         }

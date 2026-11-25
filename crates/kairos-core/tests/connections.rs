@@ -9,7 +9,7 @@ use std::{
 
 use kairos_core::{
     Config, DataDirs,
-    agent::{self, AgentEvent, ApprovalRequest, Host, Outcome, Settings, Task},
+    agent::{self, AgentEvent, ApprovalRequest, Asked, Decision, Host, Outcome, Settings, Task},
     config::{
         ApprovalCategory, DesktopApproval, Effort, McpApproval, MemoryApproval, ShellApproval,
     },
@@ -45,13 +45,13 @@ impl Host for TestHost {
         }
     }
 
-    async fn approve(&self, request: &ApprovalRequest) -> bool {
+    async fn decide(&self, request: &ApprovalRequest) -> Decision {
         self.approvals.lock().unwrap_or_else(PoisonError::into_inner).push(request.clone());
-        self.allow
+        if self.allow { Decision::Allow } else { Decision::Deny }
     }
 
-    async fn ask(&self, _question: &str) -> Option<String> {
-        None
+    async fn ask(&self, _question: &str) -> Asked {
+        Asked::Unavailable
     }
 }
 
@@ -60,13 +60,13 @@ fn settings(model: &str) -> Settings {
         model: model.to_owned(),
         effort: Effort::High,
         max_tokens: 64_000,
-        max_turns: 10,
         refusal_fallback: false,
         shell_timeout: Duration::from_secs(60),
         shell_approval: ShellApproval::Auto,
         require_approval: vec![ApprovalCategory::Delete, ApprovalCategory::Send],
         per_task_usd: 5.0,
         daily_usd: 20.0,
+        won_per_usd: 1400.0,
         desktop_approval: DesktopApproval::AskOnce,
         sensitive_windows: Vec::new(),
         mcp_approval: Default::default(),
@@ -75,9 +75,6 @@ fn settings(model: &str) -> Settings {
         compact_at_tokens: 0,
         max_images: 20,
         memory_approval: MemoryApproval::Guarded,
-        small_model: "claude-haiku-5-5".to_owned(),
-        auto_title: false,
-        agents: Default::default(),
         security: Default::default(),
     }
 }
@@ -137,7 +134,10 @@ async fn run_once(
         toolbox,
         host,
         &setup.dirs,
-        Task::new("do it", &setup.workdir),
+        Task {
+            opener: Some(agent::plain_opener(settings, toolbox, &setup.workdir)),
+            ..Task::new("do it", &setup.workdir)
+        },
     )
     .await
     .expect("run")
@@ -178,9 +178,9 @@ async fn many_tools_are_searched_not_listed() {
         &tools.iter().filter(|t| t.get("defer_loading").is_none()).cloned().collect::<Vec<_>>(),
     );
     assert!(loaded.contains(&"shell".to_owned()) && loaded.contains(&"ask_user".to_owned()));
-    // The system prompt tells the model about the search.
-    let system = request.body["system"][0]["text"].as_str().expect("system");
-    assert!(system.contains("tool search tool") && system.contains("fake"));
+    // The opener tells the model about the search.
+    let opener = request.body["messages"][0]["content"][0]["text"].as_str().expect("opener");
+    assert!(opener.contains("use the tool search tool") && opener.contains("fake"), "{opener}");
 }
 
 #[tokio::test]
@@ -222,8 +222,8 @@ async fn models_without_tool_search_get_every_tool() {
     assert!(tools.iter().all(|t| t.get("defer_loading").is_none()));
     assert!(tools.iter().all(|t| t["name"] != "tool_search_tool_bm25"));
     assert_eq!(names(&tools).iter().filter(|n| n.starts_with("mcp__")).count(), 60);
-    let system = request.body["system"][0]["text"].as_str().expect("system");
-    assert!(!system.contains("tool search tool"));
+    let opener = request.body["messages"][0]["content"][0]["text"].as_str().expect("opener");
+    assert!(!opener.contains("tool search tool"), "{opener}");
 }
 
 #[tokio::test]
@@ -328,8 +328,8 @@ async fn the_bash_tool_exists_only_with_wsl_and_uses_its_own_approval() {
     let bash = tools.iter().find(|t| t["name"] == "bash").expect("bash tool");
     assert!(bash["description"].as_str().expect("text").contains("Ubuntu"));
     assert!(bash["input_schema"]["properties"]["command"].is_object());
-    let system = requests[0].body["system"][0]["text"].as_str().expect("system");
-    assert!(system.contains("# bash (WSL)") && system.contains("/mnt/c/x"));
+    let opener = requests[0].body["messages"][0]["content"][0]["text"].as_str().expect("opener");
+    assert!(opener.contains("The `bash` tool runs in the WSL distro"), "{opener}");
 
     // Same classification as the shell: a push needs approval, and it names bash.
     let approvals = host.approvals.lock().unwrap_or_else(PoisonError::into_inner).clone();
@@ -341,25 +341,4 @@ async fn the_bash_tool_exists_only_with_wsl_and_uses_its_own_approval() {
     let result = &requests[1].conversation()[2]["content"][0];
     assert_eq!(result["is_error"], true);
     assert!(result["content"].to_string().contains("declined"));
-}
-
-#[tokio::test]
-async fn a_read_only_run_gets_no_bash_tool() {
-    let setup = setup();
-    let server = MockServer::start(vec![done()]).await;
-    let toolbox = toolbox_with_wsl();
-    let mut task = Task::new("look", &setup.workdir);
-    task.mode = agent::RunMode::ReadOnly;
-    agent::run(
-        &client(&server),
-        &settings("claude-opus-5-5"),
-        &toolbox,
-        &TestHost::default(),
-        &setup.dirs,
-        task,
-    )
-    .await
-    .expect("run");
-    let names = names(&tools_of(&server.requests()[0]));
-    assert!(!names.contains(&"bash".to_owned()) && !names.contains(&"shell".to_owned()));
 }

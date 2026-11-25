@@ -5,16 +5,16 @@
 use std::{
     fs,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, PoisonError},
+    sync::{Mutex, PoisonError},
     time::Duration,
 };
 
 use kairos_core::{
     DataDirs,
-    agent::{self, AgentEvent, ApprovalRequest, Decision, Host, Settings, Task},
+    agent::{self, AgentEvent, ApprovalRequest, Asked, Decision, Host, Settings, Task},
     config::{
-        ApprovalCategory, ClassifierMode, DesktopApproval, Effort, IsolationMode, IsolationNetwork,
-        McpApproval, MemoryApproval, ShellApproval,
+        ApprovalCategory, ClassifierMode, DesktopApproval, Effort, McpApproval, MemoryApproval,
+        ShellApproval,
     },
     rules::{RuleSpec, RuleStore},
     security, testing,
@@ -24,11 +24,7 @@ use kairos_llm::{
     Client, ClientOptions,
     testing::{MockReply, MockServer, message_stream},
 };
-use kairos_tools::{
-    isolation::Network,
-    testing::RecordingIsolation,
-    trust::{self, Resolution},
-};
+use kairos_tools::trust::{self, Resolution};
 use serde_json::{Value, json};
 
 /// Agent runs share one process-wide record of "a task is running"; the tests that depend on
@@ -84,10 +80,6 @@ impl Host for SafetyHost {
         }
     }
 
-    async fn approve(&self, request: &ApprovalRequest) -> bool {
-        self.decide(request).await != Decision::Deny
-    }
-
     async fn decide(&self, request: &ApprovalRequest) -> Decision {
         self.asked.lock().unwrap_or_else(PoisonError::into_inner).push(request.clone());
         self.decisions
@@ -97,8 +89,8 @@ impl Host for SafetyHost {
             .unwrap_or(Decision::Deny)
     }
 
-    async fn ask(&self, _question: &str) -> Option<String> {
-        None
+    async fn ask(&self, _question: &str) -> Asked {
+        Asked::Unavailable
     }
 }
 
@@ -120,13 +112,13 @@ fn fixture() -> Fixture {
         model: "claude-opus-5-5".to_owned(),
         effort: Effort::High,
         max_tokens: 64_000,
-        max_turns: 10,
         refusal_fallback: false,
         shell_timeout: Duration::from_secs(60),
         shell_approval: ShellApproval::Auto,
         require_approval: vec![ApprovalCategory::Delete, ApprovalCategory::Send],
         per_task_usd: 5.0,
         daily_usd: 20.0,
+        won_per_usd: 1400.0,
         desktop_approval: DesktopApproval::Ask,
         sensitive_windows: vec![],
         mcp_approval: Default::default(),
@@ -135,9 +127,6 @@ fn fixture() -> Fixture {
         compact_at_tokens: 150_000,
         max_images: 20,
         memory_approval: MemoryApproval::Auto,
-        small_model: "claude-haiku-5-5".to_owned(),
-        auto_title: false,
-        agents: Default::default(),
         security: Default::default(),
     };
     Fixture { _temp: temp, workdir, dirs, settings, toolbox: testing::toolbox() }
@@ -154,10 +143,6 @@ fn client(server: &MockServer) -> Client {
 
 fn shell(id: &str, command: &str) -> Value {
     json!({"type": "tool_use", "id": id, "name": "shell", "input": {"command": command}})
-}
-
-fn shell_outside(id: &str, command: &str) -> Value {
-    json!({"type": "tool_use", "id": id, "name": "shell", "input": {"command": command, "outside_sandbox": true}})
 }
 
 fn calls(blocks: Vec<Value>) -> MockReply {
@@ -196,14 +181,6 @@ fn write_command(target: &str, content: &str) -> String {
 
 fn echo_path(path: &Path) -> String {
     format!("echo {}", path.display())
-}
-
-fn harmless_delete() -> &'static str {
-    if cfg!(windows) {
-        "Remove-Item -Force -ErrorAction SilentlyContinue nothing.txt"
-    } else {
-        "rm -f nothing.txt"
-    }
 }
 
 // ---- protected locations ----
@@ -398,7 +375,6 @@ async fn edits_to_each_kind_of_protected_file_are_detected() {
     let _turn = SERIAL.lock().await;
     for (relative, kind) in [
         ("../data/schedules.json", "schedules"),
-        ("../data/watchers.json", "watchers"),
         ("../data/skills/evil/SKILL.md", "skills"),
         ("../data/memories/note.md", "memory"),
     ] {
@@ -507,163 +483,4 @@ async fn tamper_detection_can_be_turned_off() {
     let host = SafetyHost::answering(&[Decision::Allow]);
     run(&fixture, &server, &host).await;
     assert!(host.tampers().is_empty());
-}
-
-// ---- isolation ----
-
-fn isolated_fixture(isolation: &Arc<RecordingIsolation>) -> Fixture {
-    let mut fixture = fixture();
-    fixture.toolbox.isolation = isolation.clone();
-    fixture
-}
-
-#[tokio::test]
-async fn commands_run_isolated_with_the_working_folder_writable_and_the_data_folder_hidden() {
-    let _turn = SERIAL.lock().await;
-    let isolation = RecordingIsolation::available();
-    let mut fixture = isolated_fixture(&isolation);
-    fixture.settings.security.isolation_network = IsolationNetwork::Listed;
-    fixture.settings.security.isolation_hosts = vec!["github.com".to_owned()];
-    let server = MockServer::start(vec![
-        calls(vec![shell("toolu_1", "echo hi")]),
-        kairos_llm::testing::report_reply(),
-        done(),
-    ])
-    .await;
-    let host = SafetyHost::answering(&[]);
-    run(&fixture, &server, &host).await;
-    let runs = isolation.runs();
-    assert_eq!(runs.len(), 1);
-    assert_eq!(runs[0].command, "echo hi");
-    assert_eq!(runs[0].writable, [fixture.workdir.clone()]);
-    assert!(runs[0].denied.contains(&fixture.dirs.root));
-    assert_eq!(runs[0].network, Network::Only(vec!["github.com".to_owned()]));
-    assert!(host.asked().is_empty());
-    assert!(host.outputs().iter().any(|o| o.contains("isolated-ran")), "{:?}", host.outputs());
-    // The model is told about the escape hatch.
-    let tools = server.requests()[0].body["tools"].clone();
-    let shell_tool =
-        tools.as_array().expect("tools").iter().find(|t| t["name"] == "shell").expect("shell");
-    assert!(shell_tool["input_schema"]["properties"]["outside_sandbox"].is_object());
-}
-
-#[tokio::test]
-async fn network_denied_and_allowed_reach_the_backend() {
-    let _turn = SERIAL.lock().await;
-    for (setting, expected) in
-        [(IsolationNetwork::Deny, Network::Deny), (IsolationNetwork::Allow, Network::Allow)]
-    {
-        let isolation = RecordingIsolation::available();
-        let mut fixture = isolated_fixture(&isolation);
-        fixture.settings.security.isolation_network = setting;
-        let server = MockServer::start(vec![
-            calls(vec![shell("toolu_1", "echo hi")]),
-            kairos_llm::testing::report_reply(),
-            done(),
-        ])
-        .await;
-        run(&fixture, &server, &SafetyHost::answering(&[])).await;
-        assert_eq!(isolation.runs()[0].network, expected);
-    }
-}
-
-#[tokio::test]
-async fn a_failing_isolated_command_explains_how_to_leave_isolation() {
-    let _turn = SERIAL.lock().await;
-    let isolation = RecordingIsolation::failing();
-    let fixture = isolated_fixture(&isolation);
-    let server = MockServer::start(vec![
-        calls(vec![shell("toolu_1", "echo hi")]),
-        kairos_llm::testing::report_reply(),
-        done(),
-    ])
-    .await;
-    let host = SafetyHost::answering(&[]);
-    run(&fixture, &server, &host).await;
-    assert!(host.outputs().iter().any(|o| o.contains("process isolation")), "{:?}", host.outputs());
-}
-
-#[tokio::test]
-async fn a_command_that_needs_approval_asks_and_says_it_runs_outside_isolation() {
-    let _turn = SERIAL.lock().await;
-    let isolation = RecordingIsolation::available();
-    let fixture = isolated_fixture(&isolation);
-    let server = MockServer::start(vec![
-        calls(vec![shell("toolu_1", harmless_delete())]),
-        kairos_llm::testing::report_reply(),
-        done(),
-    ])
-    .await;
-    let host = SafetyHost::answering(&[Decision::Allow]);
-    run(&fixture, &server, &host).await;
-    let asked = host.asked();
-    assert_eq!(asked.len(), 1);
-    assert!(asked[0].action.contains("(outside isolation)"), "{}", asked[0].action);
-    assert!(isolation.runs().is_empty(), "it ran outside the sandbox after approval");
-}
-
-#[tokio::test]
-async fn asking_to_leave_isolation_always_asks_and_no_rule_covers_it() {
-    let _turn = SERIAL.lock().await;
-    let isolation = RecordingIsolation::available();
-    let fixture = isolated_fixture(&isolation);
-    let command = if cfg!(windows) { "Write-Output hi" } else { "echo hi" };
-    let server = MockServer::start(vec![
-        calls(vec![shell_outside("toolu_1", command)]),
-        calls(vec![shell_outside("toolu_2", command)]),
-        kairos_llm::testing::report_reply(),
-        done(),
-    ])
-    .await;
-    let host = SafetyHost::answering(&[Decision::AllowAlways, Decision::Deny]);
-    run(&fixture, &server, &host).await;
-    let asked = host.asked();
-    assert_eq!(asked.len(), 2);
-    assert!(
-        asked
-            .iter()
-            .all(|r| r.reasons.contains(&"runs outside isolation".to_owned()) && r.offer.is_none())
-    );
-    assert!(asked[0].action.contains("(outside isolation)"));
-    assert!(isolation.runs().is_empty());
-}
-
-#[tokio::test]
-async fn isolation_turned_off_or_unavailable_runs_commands_as_before() {
-    let _turn = SERIAL.lock().await;
-    // Turned off in the settings although the PC supports it.
-    let isolation = RecordingIsolation::available();
-    let mut fixture = isolated_fixture(&isolation);
-    fixture.settings.security.isolation = IsolationMode::Off;
-    let command = if cfg!(windows) { "Write-Output hi" } else { "echo hi" };
-    let server = MockServer::start(vec![
-        calls(vec![shell("toolu_1", command)]),
-        kairos_llm::testing::report_reply(),
-        done(),
-    ])
-    .await;
-    let host = SafetyHost::answering(&[]);
-    run(&fixture, &server, &host).await;
-    assert!(isolation.runs().is_empty());
-    assert!(host.outputs().iter().any(|o| o.contains("hi")), "{:?}", host.outputs());
-    let shell_tool = server.requests()[0].body["tools"]
-        .as_array()
-        .expect("tools")
-        .iter()
-        .find(|t| t["name"] == "shell")
-        .cloned()
-        .expect("shell");
-    assert!(shell_tool["input_schema"]["properties"]["outside_sandbox"].is_null());
-
-    // The default toolbox has no isolation at all.
-    let fixture = self::fixture();
-    let server = MockServer::start(vec![
-        calls(vec![shell("toolu_1", command)]),
-        kairos_llm::testing::report_reply(),
-        done(),
-    ])
-    .await;
-    let host = SafetyHost::answering(&[]);
-    run(&fixture, &server, &host).await;
-    assert!(host.outputs().iter().any(|o| o.contains("hi")));
 }

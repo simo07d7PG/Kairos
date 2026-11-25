@@ -1,6 +1,7 @@
 import type { RuleSpec, Status } from "./types";
 
 export const STATUS_LABEL: Record<Status, string> = {
+  queued: "차례 기다림",
   running: "진행 중",
   waiting_approval: "승인 대기",
   waiting_answer: "답변 대기",
@@ -74,10 +75,9 @@ export const TOOL_LABEL: Record<string, string> = {
   skill: "스킬",
   update_plan: "계획",
   report: "보고",
-  backlog_add: "할 일 제안",
-  schedule_create: "예약 만들기",
-  watcher_create: "감시 만들기",
-  delegate: "도우미",
+  schedule_create: "약속 만들기",
+  start_job: "일 맡기기",
+  tell_job: "일에 전하기",
 };
 
 const SERVER_TOOL_LABEL: Record<string, string> = {
@@ -103,17 +103,13 @@ export function actionLabel(action: string): string {
   if (action === "Look at the screen and use the mouse and keyboard for this task") {
     return "이 업무에서 화면을 보고 마우스·키보드를 사용합니다";
   }
-  // `Run in PowerShell 7 (outside isolation): cmd` says where the command runs.
-  const outside = /^Run in (.+?) \(outside isolation\): ([\s\S]*)$/.exec(action);
-  if (outside) return `${outside[1]}에서 실행 (격리 밖에서 실행): ${outside[2]}`;
   return action;
 }
 
 /** What kind of file a tamper notice is about, in Korean. */
 export const TAMPER_KIND_LABEL: Record<string, string> = {
   rules: "승인 규칙",
-  schedules: "예약",
-  watchers: "감시",
+  schedules: "약속",
   config: "설정 파일",
   skills: "스킬",
   memory: "기억",
@@ -136,7 +132,6 @@ const REASON_LABEL: Record<string, string> = {
   "skill change after reading web pages, connected tools or the screen": "외부 내용을 본 뒤의 스킬 변경",
   "every skill change needs approval": "스킬 변경 확인",
   "creates a schedule that runs on its own and spends money": "예약 만들기 (직접 돌아가며 비용이 듦)",
-  "creates a watcher that runs on its own and may spend money": "감시 만들기 (직접 돌아가며 비용이 들 수 있음)",
   "touches Kairos's own state": "Kairos 자체 상태 접근",
   "obfuscated command": "난독화된 명령",
   "inline code that cannot be checked": "확인할 수 없는 인라인 코드",
@@ -144,7 +139,6 @@ const REASON_LABEL: Record<string, string> = {
   "downloads and runs code": "내려받아 실행",
   "writes outside the working folder": "작업 폴더 밖에 쓰기",
   "credential store or browser profile": "자격 증명·브라우저 프로필",
-  "runs outside isolation": "격리 밖에서 실행",
 };
 
 export function reasonLabel(reason: string): string {
@@ -183,26 +177,6 @@ export function folderName(path: string): string {
 }
 
 /** How a task shows in the sidebar: nothing for finished work, a dot otherwise. */
-export function sidebarMark(status: Status): { tone: Tone; label: string; pulse: boolean } | null {
-  switch (status) {
-    case "running":
-      return { tone: "active", label: STATUS_LABEL[status], pulse: true };
-    case "waiting_approval":
-    case "waiting_answer":
-      return { tone: "attention", label: STATUS_LABEL[status], pulse: true };
-    case "completed":
-      return null;
-    case "partial":
-    case "needs_confirmation":
-      return { tone: "attention", label: STATUS_LABEL[status], pulse: false };
-    case "stopped":
-    case "interrupted":
-      return { tone: "muted", label: STATUS_LABEL[status], pulse: false };
-    default:
-      return { tone: "bad", label: STATUS_LABEL[status], pulse: false };
-  }
-}
-
 /** "12 KB", "3.4 MB". */
 export function formatSize(bytes: number): string {
   if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;

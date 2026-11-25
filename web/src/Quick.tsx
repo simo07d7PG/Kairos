@@ -1,15 +1,13 @@
 // The quick-entry window: a small always-on-top window the desktop app opens from a global
 // shortcut. It is the same page as the main window (`#quick`), reduced to the composer:
-// Enter starts a conversation and closes the window, Esc closes it.
+// Enter writes in the thread (the desk answers there) and closes the window, Esc closes it.
 
 import { useCallback, useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 import { AuthError, api, clearToken, initToken } from "./api";
 import { AttachButton, StagedChips, blockedReason, pasteImages, useAttachments, useDropZone } from "./Attachments";
-import { FolderChip } from "./FolderChip";
 import { Icon } from "./icons";
 import { VoiceButton, VoiceStatus, useVoice } from "./Voice";
-import { KEYS, readStored, rememberFolder } from "./storage";
-import type { Info, Project } from "./types";
+import type { Info } from "./types";
 import { isSendKey } from "./useAutoGrow";
 
 /** True when the page was opened as the quick-entry window; decided before the token is taken from the link. */
@@ -20,13 +18,9 @@ export function isQuickWindow(): boolean {
 export function Quick() {
   const [token] = useState(() => initToken());
   const [info, setInfo] = useState<Info | null>(null);
-  const [projects, setProjects] = useState<Project[]>([]);
-  const [project, setProject] = useState<string>(() => readStored(KEYS.project) ?? "");
-  const [workdir, setWorkdir] = useState(() => readStored(KEYS.workdir) ?? "");
   const [prompt, setPrompt] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [recentSignal, setRecentSignal] = useState(0);
   const input = useRef<HTMLTextAreaElement>(null);
   const holding = useRef(false);
   const attachments = useAttachments();
@@ -52,18 +46,14 @@ export function Quick() {
     setError(null);
     setBusy(false);
     attachments.clear();
-    setProject(readStored(KEYS.project) ?? "");
-    setWorkdir(readStored(KEYS.workdir) ?? "");
     window.setTimeout(() => input.current?.focus(), 30);
   }, [attachments, stopVoice]);
 
   useEffect(() => {
     if (!token) return;
-    Promise.all([api.info(), api.projects()])
-      .then(([nextInfo, nextProjects]) => {
-        setInfo(nextInfo);
-        setProjects(nextProjects);
-      })
+    api
+      .info()
+      .then(setInfo)
       .catch((failure: unknown) => {
         if (failure instanceof AuthError) clearToken();
         setError(failure instanceof Error ? failure.message : String(failure));
@@ -103,8 +93,7 @@ export function Quick() {
     setBusy(true);
     setError(null);
     try {
-      const task = await api.start(prompt, workdir, false, attachments.ids, project || null);
-      if (task.workdir) rememberFolder(task.workdir);
+      await api.post(prompt, attachments.ids);
       setPrompt("");
       attachments.clear();
       close();
@@ -137,7 +126,7 @@ export function Quick() {
     <main className="quick">
       <form className={`quick-card ${drop.dragging ? "dragging" : ""}`} onSubmit={submit} {...drop.handlers}>
         <label className="sr-only" htmlFor="quick-prompt">
-          업무 내용
+          Kairos에게 할 말
         </label>
         <textarea
           id="quick-prompt"
@@ -146,7 +135,7 @@ export function Quick() {
           onChange={(event) => setPrompt(event.target.value)}
           onKeyDown={onKeyDown}
           onPaste={(event) => pasteImages(event, attachments.add)}
-          placeholder="Kairos에게 맡길 업무를 적고 Enter"
+          placeholder="Kairos에게 할 말을 적고 Enter"
           rows={2}
           autoFocus
         />
@@ -154,7 +143,7 @@ export function Quick() {
         <VoiceStatus voice={voice} />
         {noKey && (
           <p className="banner warn" role="alert">
-            API 키가 없습니다. Kairos 창의 설정에서 키를 저장하세요.
+            API 키가 없어요. Kairos 창의 서랍 › 고급 › API 키에서 넣어 주세요.
           </p>
         )}
         {error && (
@@ -165,42 +154,16 @@ export function Quick() {
         <div className="prompt-bar quick-bar">
           <AttachButton onFiles={attachments.add} disabled={busy} onPicking={hold} />
           <VoiceButton voice={voice} disabled={busy} />
-          <FolderChip
-            info={info}
-            workdir={workdir}
-            onChange={setWorkdir}
-            onDone={() => input.current?.focus()}
-            recentSignal={recentSignal}
-          />
-          {projects.length > 0 && (
-            <label className="quick-project">
-              <span className="sr-only">프로젝트</span>
-              <select
-                value={project}
-                onChange={(event) => {
-                  setProject(event.target.value);
-                  setRecentSignal((value) => value + 1);
-                }}
-              >
-                <option value="">프로젝트 없음</option>
-                {projects.map((item) => (
-                  <option key={item.id} value={item.id}>
-                    {item.name}
-                  </option>
-                ))}
-              </select>
-            </label>
-          )}
           <span className="grow" />
           <span className="quick-keys" aria-hidden="true">
-            <kbd>Enter</kbd> 시작 · <kbd>Esc</kbd> 닫기
+            <kbd>Enter</kbd> 보내기 · <kbd>Esc</kbd> 닫기
           </span>
           <button
             type="submit"
             className="send-button"
             disabled={!prompt.trim() || busy || blocked !== null || noKey}
-            aria-label={busy ? "시작하는 중" : "시작"}
-            title={blocked ?? "시작 (Enter)"}
+            aria-label={busy ? "보내는 중" : "보내기"}
+            title={blocked ?? "보내기 (Enter)"}
           >
             <Icon name="send" size={18} />
           </button>

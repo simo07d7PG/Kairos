@@ -1,4 +1,4 @@
-//! The change history of schedules, watchers and the backlog: one JSON line
+//! The change history of schedules: one JSON line
 //! per change, outside anything Claude's file tools are pointed at.
 
 use std::{

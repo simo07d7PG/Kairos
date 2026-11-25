@@ -9,8 +9,8 @@ use chrono::{DateTime, FixedOffset};
 use kairos_core::{
     DataDirs,
     agent::{
-        self, AgentEvent, ApprovalRequest, ConfirmReason, Host, MismatchKind, Outcome,
-        ReportStatus, Settings, Task, Transcript,
+        self, AgentEvent, ApprovalRequest, Asked, ConfirmReason, Decision, Host, MismatchKind,
+        Outcome, ReportStatus, Settings, Task, Transcript,
     },
     clock::Clock,
     config::{
@@ -31,12 +31,12 @@ struct QuietHost;
 impl Host for QuietHost {
     fn event(&self, _event: AgentEvent<'_>) {}
 
-    async fn approve(&self, _request: &ApprovalRequest) -> bool {
-        true
+    async fn decide(&self, _request: &ApprovalRequest) -> Decision {
+        Decision::Allow
     }
 
-    async fn ask(&self, _question: &str) -> Option<String> {
-        None
+    async fn ask(&self, _question: &str) -> Asked {
+        Asked::Unavailable
     }
 }
 
@@ -62,13 +62,13 @@ fn fixture() -> Fixture {
         model: "claude-opus-5-5".to_owned(),
         effort: Effort::High,
         max_tokens: 64_000,
-        max_turns: 10,
         refusal_fallback: true,
         shell_timeout: Duration::from_secs(60),
         shell_approval: ShellApproval::Auto,
         require_approval: vec![ApprovalCategory::Delete, ApprovalCategory::Send],
         per_task_usd: 5.0,
         daily_usd: 20.0,
+        won_per_usd: 1400.0,
         desktop_approval: DesktopApproval::AskOnce,
         sensitive_windows: Vec::new(),
         mcp_approval: Default::default(),
@@ -77,9 +77,6 @@ fn fixture() -> Fixture {
         compact_at_tokens: 150_000,
         max_images: 20,
         memory_approval: MemoryApproval::Guarded,
-        small_model: "claude-haiku-5-5".to_owned(),
-        auto_title: false,
-        agents: Default::default(),
         security: Default::default(),
     };
     let toolbox = Toolbox { clock: at("2026-11-25T14:32:10+09:00"), ..testing::toolbox() };
@@ -668,23 +665,6 @@ async fn a_conversation_moved_to_a_model_without_system_messages_sends_none() {
     // The stored conversation keeps the earlier note as it was written.
     let stored = Transcript::load(&report.task_dir).expect("transcript");
     assert_eq!(stored.messages[1].role, kairos_llm::Role::System);
-}
-
-#[tokio::test]
-async fn rewinding_finds_the_owners_text_not_the_notes_or_the_nudge() {
-    let fixture = fixture();
-    let server = MockServer::start(vec![
-        reply(vec![shell("t1")], "tool_use"),
-        reply(vec![text("끝")], "end_turn"),
-        reply(vec![report_call("r1", json!({}))], "tool_use"),
-        reply(vec![text("끝났어요")], "end_turn"),
-    ])
-    .await;
-    let first = run_with(&fixture, &server, "Say hi", None).await;
-    let transcript = Transcript::load(&first.task_dir).expect("transcript");
-    let rewound = transcript.rewind_last_turn(None).expect("rewound");
-    assert_eq!(rewound.text, "Say hi");
-    assert!(rewound.first);
 }
 
 // ----- request shape per model -----

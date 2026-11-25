@@ -17,38 +17,35 @@ path: string,
  */
 relative: string, size: number, };
 
-export type Status = "running" | "waiting_approval" | "waiting_answer" | "completed" | "partial" | "blocked" | "needs_confirmation" | "refused" | "budget_exceeded" | "turn_limit" | "failed" | "stopped" | "interrupted";
+export type Status = "queued" | "running" | "waiting_approval" | "waiting_answer" | "completed" | "partial" | "blocked" | "needs_confirmation" | "refused" | "budget_exceeded" | "turn_limit" | "failed" | "stopped" | "interrupted";
 
-export type TaskSummary = { id: string, 
+export type TaskKind = "conversation" | "job";
+
+export type TaskSummary = { id: string, kind: TaskKind, 
 /**
- * What the user wrote first.
+ * What the owner asked first; for a job, its goal.
  */
 prompt: string, 
 /**
- * Shown in lists and the header: the first line of the prompt until a
- * better one is generated or the user renames the conversation.
+ * Shown in lists: the first line of the prompt, or the name the owner gave.
  */
-title: string, 
-/**
- * The user chose the title, so it is never replaced automatically.
- */
-title_manual: boolean, starred: boolean, project_id: string | null, workdir: string, status: Status, created_at: string, turns: number, cost_usd: number, ask_every_command: boolean, 
+title: string, workdir: string, status: Status, created_at: string, turns: number, cost_usd: number, 
 /**
  * Files attached to the first prompt.
  */
 attachments: Array<AttachmentInfo>, 
 /**
- * Choices made for this conversation only.
+ * A job: how it can check that it is finished.
  */
-options: TaskOptions, origin: TaskOrigin, 
+done_when: string, 
 /**
- * The schedule or watcher that started it.
+ * A job: when it last started running (RFC 3339).
  */
-origin_ref?: string | null, 
+started_at?: string | null, 
 /**
- * A watcher's check that found nothing: kept out of the conversation list.
+ * A job: when it ended (RFC 3339).
  */
-quiet: boolean, };
+finished_at?: string | null, };
 
 export type PlanStatus = "pending" | "in_progress" | "done" | "skipped";
 
@@ -67,54 +64,38 @@ kind: string, detail: string, };
 
 export type ReportView = { status: ReportState, did: string, evidence: Array<string>, not_verified: Array<string>, pending: Array<string>, files: Array<string>, mismatches: Array<MismatchView>, };
 
-export type HelperLabel = { id: number, title: string, };
-
-export type HelperEnd = "completed" | "failed" | "stopped" | "budget_exceeded" | "turn_limit" | "refused";
-
-export type TaskEvent = { "type": "turn_started", turn: number, } | { "type": "block_started", kind: string, } | { "type": "text", text: string, } | { "type": "thinking", text: string, } | { "type": "retrying", attempt: number, } | { "type": "tool_started", name: string, summary: string, } | { "type": "tool_finished", ok: boolean, output: string, } | { "type": "turn_finished", cost_usd: number, } | { "type": "server_tool", name: string, } | { "type": "waiting", reason: string, } | { "type": "approval_requested", id: number, action: string, reasons: Array<string>, 
+export type TaskEvent = { "type": "turn_started", turn: number, } | { "type": "block_started", kind: string, } | { "type": "text", text: string, } | { "type": "thinking", text: string, } | { "type": "retrying", attempt: number, } | { "type": "tool_started", name: string, summary: string, } | { "type": "tool_finished", ok: boolean, output: string, } | { "type": "turn_finished", cost_usd: number, } | { "type": "server_tool", name: string, } | { "type": "waiting", reason: string, } | { "type": "approval_requested", id: number, action: string, 
 /**
- * What the user may remember with the answer, if anything.
+ * Why it asks; `checkpoint` for the question whether to go on spending.
  */
-offer: RuleOffer | null, 
+reasons: Array<string>, 
 /**
- * The helper that asks, when it is not the conversation's own run.
+ * What he may remember with the answer, if anything.
  */
-helper?: HelperLabel | null, } | { "type": "approval_resolved", id: number, approved: boolean, 
+offer: RuleOffer | null, } | { "type": "approval_resolved", id: number, approved: boolean, 
 /**
- * What the user chose to remember with an approval.
+ * What he chose to remember with an approval.
  */
-remember: Remember | null, 
+remember: Remember | null, } | { "type": "auto_approved", action: string, rule: RuleSpec, scope: RuleScopeView, } | { "type": "question_asked", id: number, question: string, } | { "type": "question_answered", id: number, answer: string | null, } | { "type": "resumed" } | { "type": "user_message", text: string, attachments: Array<AttachmentInfo>, 
 /**
- * The paired device that decided, when it was not the PC.
+ * Delivered to a run that was going (`tell_job`, or a message during a desk turn).
  */
-via?: string | null, } | { "type": "auto_approved", action: string, rule: RuleSpec, scope: RuleScopeView, } | { "type": "question_asked", id: number, question: string, } | { "type": "question_answered", id: number, answer: string | null, 
+steered: boolean, } | { "type": "queue", messages: Array<QueuedMessage>, } | { "type": "summary", task: TaskSummary, } | { "type": "tamper", id: number, 
 /**
- * The paired device that answered, when it was not the PC.
- */
-via?: string | null, } | { "type": "resumed" } | { "type": "user_message", text: string, attachments: Array<AttachmentInfo>, 
-/**
- * Sent while the task was running and delivered at a safe point.
- */
-steered: boolean, } | { "type": "queue", messages: Array<QueuedMessage>, } | { "type": "summary", task: TaskSummary, } | { "type": "rewound", events: Array<TaskEvent>, } | { "type": "backlog_added", id: string, title: string, } | { "type": "tamper", id: number, 
-/**
- * `rules`, `schedules`, `watchers`, `config`, `skills` or `memory`.
+ * `rules`, `schedules`, `config`, `skills` or `memory`.
  */
 kind: string, files: Array<string>, 
 /**
  * The earlier copy is kept, so the change can be undone.
  */
-can_restore: boolean, } | { "type": "tamper_resolved", id: number, outcome: string, } | { "type": "files_changed", files: Array<ChangedFile>, } | { "type": "screenshot", file: string, } | { "type": "screens_dropped", count: number, } | { "type": "plan", steps: Array<PlanStep>, } | { "type": "notice", title: string, body: string, } | { "type": "helper_started", helper: number, title: string, brief: string, } | { "type": "helper_running", helper: number, } | { "type": "helper_step", helper: number, name: string, summary: string, } | { "type": "helper_step_finished", helper: number, ok: boolean, output: string, } | { "type": "helper_cost", helper: number, cost_usd: number, turns: number, 
-/**
- * What the whole conversation has cost, helpers included.
- */
-total_usd: number, } | { "type": "helper_finished", helper: number, status: HelperEnd, report: string, cost_usd: number, turns: number, } | { "type": "finished", status: Status, message: string, answer: string | null, transcript: string | null, 
+can_restore: boolean, } | { "type": "tamper_resolved", id: number, outcome: string, } | { "type": "files_changed", files: Array<ChangedFile>, } | { "type": "screenshot", file: string, } | { "type": "screens_dropped", count: number, } | { "type": "plan", steps: Array<PlanStep>, } | { "type": "notice", title: string, body: string, } | { "type": "job", job: string, title: string, state: string, } | { "type": "finished", status: Status, message: string, answer: string | null, transcript: string | null, 
 /**
  * What the run reported about its work, with what the checks found.
  */
 report: ReportView | null, 
 /**
  * Why the run needs confirmation (`no_report`, `mismatch`, `question`,
- * `context_window`, `early_stop`, `empty`).
+ * `context_window`, `early_stop`, `empty`, `desk_limit`).
  */
 reason: string | null, };
 
@@ -124,9 +105,89 @@ export type TaskSnapshot = { task: TaskSummary, events: Array<TaskEvent>,
  */
 plan: Array<PlanStep>, 
 /**
- * Messages sent to the task that it has not taken yet.
+ * Messages sent to the job that it has not taken yet.
  */
 queued: Array<QueuedMessage>, };
+
+export type Speaker = "owner" | "desk" | "job" | "host";
+
+export type ThreadEntry = { seq: number, 
+/**
+ * RFC 3339 with the local offset.
+ */
+at: string, from: Speaker, 
+/**
+ * The job an entry is from or about.
+ */
+job?: string | null, event: TaskEvent, };
+
+export type ThreadWindow = { entries: Array<ThreadEntry>, 
+/**
+ * Older entries remain before the first one.
+ */
+has_more: boolean, };
+
+export type StepView = { name: string, summary: string, };
+
+export type DeskView = { 
+/**
+ * The desk is answering.
+ */
+busy: boolean, 
+/**
+ * Wakes waiting for the desk, the one it handles included.
+ */
+waiting: number, 
+/**
+ * The tool it is using, if any.
+ */
+step?: StepView | null, };
+
+export type JobView = { id: string, title: string, goal: string, status: Status, created_at: string, started_at?: string | null, plan: Array<PlanStep>, step?: StepView | null, 
+/**
+ * The newest screenshot, a file name in its screens folder.
+ */
+screen?: string | null, cost_usd: number, 
+/**
+ * Words of the owner waiting to reach it.
+ */
+queued: Array<QueuedMessage>, };
+
+export type PendingView = { id: number, 
+/**
+ * `A-7` or `Q-3`.
+ */
+label: string, 
+/**
+ * `approval`, `question` or `checkpoint`.
+ */
+kind: string, 
+/**
+ * The action, the question, or the checkpoint sentence.
+ */
+text: string, 
+/**
+ * The job it belongs to; none for the desk's own.
+ */
+job?: string | null, job_title?: string | null, created_at: string, };
+
+export type ThreadState = { desk: DeskView, 
+/**
+ * The job at work first, then the ones parked on the owner, then the line.
+ */
+jobs: Array<JobView>, 
+/**
+ * Cards waiting for the owner, oldest first.
+ */
+pending: Array<PendingView>, };
+
+export type ThreadSnapshot = { entries: Array<ThreadEntry>, has_more: boolean, state: ThreadState, };
+
+export type Posted = { 
+/**
+ * The message's number in the thread.
+ */
+seq: number, };
 
 export type McpInfo = { name: string, 
 /**
@@ -305,34 +366,6 @@ language: string,
  */
 windows: boolean, };
 
-export type UpdateOffer = { version: string, 
-/**
- * Plain text; never markup.
- */
-notes: string, 
-/**
- * An `https://` address, opened in the system browser on request.
- */
-download_url: string, };
-
-export type UpdateStatus = { 
-/**
- * `app.update_url` is set.
- */
-configured: boolean, 
-/**
- * `off` (no address), `unchecked`, `current`, `available` or `failed`.
- */
-state: "off" | "unchecked" | "current" | "available" | "failed", 
-/**
- * The running version.
- */
-current: string, 
-/**
- * RFC 3339, when the last check ended.
- */
-checked_at?: string | null, latest?: UpdateOffer | null, error?: string | null, };
-
 export type Notable = { task_id: string, 
 /**
  * The conversation's title.
@@ -363,11 +396,7 @@ commit: string,
 /**
  * UTC build date, `YYYY-MM-DD`.
  */
-build_date: string, 
-/**
- * A newer version named by the update manifest, when `app.update_url` is set.
- */
-update_available?: string | null, model: string, effort: string, default_workdir: string, data_dir: string, api_key: boolean, 
+build_date: string, model: string, effort: string, default_workdir: string, data_dir: string, api_key: boolean, 
 /**
  * `"env"` or `"store"`; the environment variable wins over the store.
  */
@@ -379,7 +408,11 @@ can_save_key: boolean,
 /**
  * Whether the server can open the native folder dialog.
  */
-folder_dialog: boolean, per_task_usd: number, daily_usd: number, max_running_tasks: number, 
+folder_dialog: boolean, per_task_usd: number, daily_usd: number, 
+/**
+ * Won per US dollar, for the amounts shown in won.
+ */
+won_per_usd: number, 
 /**
  * Screen control is on and available.
  */
@@ -405,15 +438,7 @@ app: AppInfo,
  */
 voice: VoiceInfo, 
 /**
- * Suggestions, questions and notes waiting for the user (the 할 일 badge).
- */
-backlog_suggested: number, 
-/**
- * `off`, `suggest` or `act`.
- */
-proactive_mode: "off" | "suggest" | "act", 
-/**
- * What protects Kairos itself: isolation, token handling, command review, tamper checks.
+ * What protects Kairos itself: token handling, command review, tamper checks.
  */
 security: SecurityInfo, };
 
@@ -425,21 +450,7 @@ updated: string, };
 
 export type SaveKeyBody = { key: string, };
 
-export type CreateTaskBody = { prompt: string, workdir?: string | null, ask_every_command: boolean, 
-/**
- * Ids returned by `POST /api/uploads`.
- */
-uploads: Array<string>, 
-/**
- * The project the conversation belongs to; its folder is used when `workdir` is empty.
- */
-project_id?: string | null, 
-/**
- * Model, effort and tools for this conversation only.
- */
-options?: TaskOptions | null, };
-
-export type MessageBody = { text: string, 
+export type ThreadMessageBody = { text: string, 
 /**
  * Ids returned by `POST /api/uploads`.
  */
@@ -447,11 +458,15 @@ uploads: Array<string>, };
 
 export type ApprovalBody = { approved: boolean, 
 /**
- * With an approval: remember it for this conversation or as a rule.
+ * With an approval: remember it for this job or as a rule.
  */
 remember?: Remember | null, };
 
-export type AnswerBody = { answer: string, };
+export type AnswerBody = { 
+/**
+ * Empty skips the question.
+ */
+answer: string, };
 
 export type OpenBody = { 
 /**
@@ -475,147 +490,21 @@ export type FolderDialogResult = {
  */
 path: string | null, };
 
-export type TaskPatch = { 
+export type ScheduleView = { id: string, name: string, prompt: string, 
 /**
- * An empty title goes back to the default.
+ * The rule in words.
  */
-title?: string | null, starred?: boolean | null, 
+rule: string, enabled: boolean, 
 /**
- * A project id; an empty string removes the task from its project.
- */
-project_id?: string | null, 
-/**
- * Replaces the conversation's options (used from its next run on).
- */
-options?: TaskOptions | null, };
-
-export type EditBody = { 
-/**
- * The new text of the user's last message.
- */
-text: string, };
-
-export type Field = "title" | "prompt" | "user" | "assistant";
-
-export type Hit = { task_id: string, title: string, field: Field, 
-/**
- * A short stretch of text around the first match, on one line.
- */
-snippet: string, };
-
-export type TaskOrigin = "user" | "scheduled" | "self_started" | "watcher";
-
-export type LastTask = { id: string, title: string, status: Status, };
-
-export type RuleBody = { "kind": "once", at: string, } | { "kind": "daily", time: string, } | { "kind": "weekly", days: Array<number>, time: string, } | { "kind": "interval", minutes: number, };
-
-export type ScheduleView = { id: string, name: string, prompt: string, project_id: string | null, workdir: string | null, options: TaskOptions, rule: RuleBody, enabled: boolean, catch_up: boolean, briefing: boolean, created_at: string, 
-/**
- * When it fires next (RFC 3339), if it is on and has a next time.
+ * When it comes due next (RFC 3339), if it is on and has a next time.
  */
 next_run: string | null, last_fired_at: string | null, 
 /**
- * The conversation of the last run, if it still exists.
- */
-last_task: LastTask | null, 
-/**
- * A short description of the last result.
- */
-last_result: string, last_error: string | null, 
-/**
- * A missed firing was skipped (catch-up is off).
- */
-last_skipped_at: string | null, 
-/**
- * A firing waits for a free place among the running tasks.
+ * A firing waits to be handled.
  */
 pending: boolean, };
 
-export type ScheduleBody = { name?: string | null, prompt?: string | null, project_id?: string | null, workdir?: string | null, options?: TaskOptions | null, rule?: RuleBody | null, enabled?: boolean | null, catch_up?: boolean | null, };
-
-export type BacklogItem = { id: string, title: string, detail: string, source: "user" | "claude" | "heartbeat" | "watcher", kind: "task" | "question" | "note", status: "suggested" | "todo" | "in_progress" | "done" | "dismissed", task_id: string | null, answer: string | null, created_at: string, updated_at: string, };
-
-export type BacklogBody = { title?: string | null, detail?: string | null, status?: string | null, };
-
-export type MoveBody = { 
-/**
- * Put the item just before this one; null puts it last.
- */
-before?: string | null, };
-
-export type AnswerItemBody = { answer: string, };
-
-export type WatcherView = { id: string, name: string, enabled: boolean, kind: "folder" | "check", path: string | null, glob: string | null, prompt: string | null, every_minutes: number | null, keep_runs: number, next_run: string | null, last_run_at: string | null, last_scan_at: string | null, last_error: string | null, 
-/**
- * The last folder scan saw only part of the folder.
- */
-partial: boolean, last_task: LastTask | null, 
-/**
- * Quiet runs kept in the watcher's history.
- */
-quiet_runs: number, 
-/**
- * Runs that said something and so appear in the conversation list.
- */
-loud_runs: number, };
-
-export type WatcherBody = { name?: string | null, enabled?: boolean | null, 
-/**
- * `folder` or `check` (required to create).
- */
-kind?: string | null, path?: string | null, glob?: string | null, prompt?: string | null, every_minutes?: number | null, keep_runs?: number | null, };
-
-export type TickView = { at: string, outcome: "nothing" | "suggested" | "asked" | "started" | "skipped" | "failed", reason: string | null, suggestions: number, message: string | null, started_task: string | null, cost_usd: number, model_called: boolean, manual: boolean, };
-
-export type ProactiveStatus = { mode: "off" | "suggest" | "act", interval_minutes: number, last_tick: TickView | null, 
-/**
- * When the next check is due (RFC 3339); null when it is off.
- */
-next_tick_at: string | null, 
-/**
- * What the heartbeat spent today, in dollars.
- */
-spent_today_usd: number, daily_cap_usd: number, proposals_today: number, max_per_day: number, starts_today: number, act_max_per_day: number, suggested: number, open: number, 
-/**
- * Quiet hours are on right now.
- */
-quiet_now: boolean, 
-/**
- * `""` not offered yet, `declined` or `accepted`.
- */
-briefing_offer: string, 
-/**
- * The id of the briefing schedule, if one exists.
- */
-briefing_schedule: string | null, };
-
-export type BriefingBody = { 
-/**
- * Turn the morning briefing on (true) or decline the offer (false).
- */
-accept: boolean, };
-
-export type Project = { id: string, name: string, 
-/**
- * Folder new conversations in this project start in.
- */
-workdir: string | null, 
-/**
- * Written by the user; added to the system prompt of tasks started in the project.
- */
-instructions: string, created_at: string, };
-
-export type ProjectBody = { name?: string | null, workdir?: string | null, instructions?: string | null, };
-
-export type TaskOptions = { model?: string | null, 
-/**
- * `low`, `medium`, `high`, `xhigh` or `max`.
- */
-effort?: string | null, web?: boolean | null, 
-/**
- * Screen control.
- */
-desktop?: boolean | null, memory?: boolean | null, skills?: boolean | null, };
+export type ScheduleBody = { enabled?: boolean | null, };
 
 export type RuleSpec = { "kind": "shell", words: Array<string>, reason: string, } | { "kind": "wsl_shell", words: Array<string>, reason: string, } | { "kind": "mcp", server: string, tool: string, } | { "kind": "folder", path: string, } | { "kind": "screen" } | { "kind": "memory" };
 
@@ -641,7 +530,7 @@ export type ConfigField = {
  */
 key: string, 
 /**
- * `model`, `budget`, `tools`, `policy`, `security`, `advanced`, `app`, `voice`, `notifications` or `proactive`.
+ * `model`, `budget`, `tools`, `policy`, `security`, `advanced`, `app`, `voice` or `notifications`.
  */
 group: string, 
 /**
@@ -749,11 +638,7 @@ date: string, cost_usd: number,
 /**
  * Per model, for the part of the day's spend that recorded one.
  */
-models: Array<ModelCost>, 
-/**
- * The part of `cost_usd` the heartbeat spent.
- */
-heartbeat_usd: number, };
+models: Array<ModelCost>, };
 
 export type UsageTask = { id: string, title: string, cost_usd: number, created_at: string, turns: number, };
 
@@ -763,99 +648,17 @@ export type Usage = { today_usd: number, daily_limit_usd: number, per_task_usd: 
  */
 days: Array<UsageDay>, total_usd: number, 
 /**
- * The most expensive conversations that began in that period.
+ * The most expensive jobs (and old conversations) that began in that period.
  */
 top_tasks: Array<UsageTask>, 
 /**
- * What the heartbeat spent today and in the period, and its own daily cap.
+ * This calendar month so far.
  */
-heartbeat_today_usd: number, heartbeat_total_usd: number, heartbeat_daily_cap_usd: number, };
-
-export type ImportFile = { path: string, size: number, 
+month_usd: number, 
 /**
- * The file's text, in full.
+ * The rate the amounts in won use.
  */
-text: string, };
-
-export type ImportSkill = { name: string, description: string, 
-/**
- * The Markdown instructions, in full.
- */
-content: string, files: Array<ImportFile>, 
-/**
- * Things that were changed or left out of this skill (shown, not blocking).
- */
-warnings: Array<string>, 
-/**
- * Why this skill cannot be imported; empty when it can.
- */
-error: string | null, 
-/**
- * A skill of this name exists already.
- */
-conflict: boolean, };
-
-export type Skipped = { path: string, reason: string, };
-
-export type ImportPreview = { 
-/**
- * Hand this back to import.
- */
-id: string, 
-/**
- * The uploaded file's name.
- */
-source: string, skills: Array<ImportSkill>, skipped: Array<Skipped>, };
-
-export type ImportDecision = { 
-/**
- * The skill's name as the preview showed it.
- */
-name: string, 
-/**
- * `import` (no conflict), `skip`, `overwrite` or `rename`.
- */
-action: string, 
-/**
- * The new name, for `rename`.
- */
-new_name?: string | null, };
-
-export type ImportBody = { id: string, decisions: Array<ImportDecision>, };
-
-export type ImportOutcome = { name: string, 
-/**
- * `imported`, `overwritten`, `renamed`, `skipped` or `failed`.
- */
-result: string, 
-/**
- * The name it was saved under, or why it failed.
- */
-detail: string, };
-
-export type ImportResult = { outcomes: Array<ImportOutcome>, };
-
-export type IsolationInfo = { 
-/**
- * `auto` or `off` (the setting).
- */
-mode: "auto" | "off", 
-/**
- * Commands run isolated right now.
- */
-active: boolean, 
-/**
- * `available`, `unavailable`, `timed_out` or `off`.
- */
-status: "available" | "unavailable" | "timed_out" | "off", 
-/**
- * Why, in plain Korean.
- */
-detail: string, 
-/**
- * `allow`, `listed` or `deny`.
- */
-network: "allow" | "listed" | "deny", hosts: Array<string>, };
+won_per_usd: number, };
 
 export type TokenInfo = { 
 /**
@@ -871,7 +674,7 @@ guard: boolean,
  */
 env_override: boolean, };
 
-export type SecurityInfo = { isolation: IsolationInfo, token: TokenInfo, 
+export type SecurityInfo = { token: TokenInfo, 
 /**
  * `extended` or `basic`.
  */
@@ -902,93 +705,3 @@ export type ResolveBody = {
  * `keep` or `restore`.
  */
 action: string, };
-
-export type DeviceView = { id: string, name: string, 
-/**
- * RFC 3339.
- */
-created: string, 
-/**
- * RFC 3339.
- */
-last_seen?: string | null, last_addr?: string | null, };
-
-export type PairingView = { 
-/**
- * Eight digits.
- */
-code: string, expires_in_secs: number, 
-/**
- * The address the QR code points at.
- */
-url: string, 
-/**
- * The QR code, as an SVG document.
- */
-qr_svg: string, };
-
-export type AuditEntry = { 
-/**
- * RFC 3339.
- */
-time: string, device_id: string, device: string, 
-/**
- * What it did, as a short code such as `approve`, `deny` or `task_start`.
- */
-action: string, 
-/**
- * Which conversation or item, when there is one.
- */
-detail: string, addr: string, };
-
-export type AddressChoice = { host: string, 
-/**
- * `ip`, `name` or `custom`.
- */
-kind: string, 
-/**
- * The address without a path, e.g. `https://192.168.0.5:7879`.
- */
-base: string, };
-
-export type RemoteView = { enabled: boolean, bind: string, 
-/**
- * `self_signed`, `files` or `off`.
- */
-tls: "self_signed" | "files" | "off", cert_file: string, key_file: string, hosts: Array<string>, 
-/**
- * The address in use, while the listener runs.
- */
-listening?: string | null, 
-/**
- * Why the listener could not start, in Korean.
- */
-error?: string | null, 
-/**
- * SHA-256 of the certificate, `AB:CD:...`, while the listener uses TLS.
- */
-fingerprint?: string | null, addresses: Array<AddressChoice>, computer?: string | null, devices: Array<DeviceView>, audit: Array<AuditEntry>, pairing?: PairingView | null, 
-/**
- * The config file can be written (settings can change).
- */
-can_edit: boolean, };
-
-export type RemoteSettingsBody = { enabled?: boolean | null, bind?: string | null, 
-/**
- * `self_signed`, `files` or `off`.
- */
-tls?: string | null, cert_file?: string | null, key_file?: string | null, hosts?: Array<string> | null, };
-
-export type PairingBody = { 
-/**
- * The host the phone should open (an address or a name); the first found address when absent.
- */
-host?: string | null, };
-
-export type DevicePatch = { name: string, };
-
-export type SessionView = { paired: boolean, name?: string | null, 
-/**
- * Sent back in `X-Kairos-CSRF` with every request that changes something.
- */
-csrf?: string | null, };

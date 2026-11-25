@@ -13,7 +13,7 @@ use kairos_core::{
     Config, DataDirs,
     agent::Settings,
     config::{
-        ApprovalCategory, DesktopApproval, Effort, IsolationMode, McpApproval, MemoryApproval,
+        ApprovalCategory, DesktopApproval, Effort, McpApproval, MemoryApproval,
         NotificationsConfig, ShellApproval,
     },
     security, testing,
@@ -24,7 +24,7 @@ use kairos_llm::{
     testing::{MockReply, MockServer, message_stream},
 };
 use kairos_server::{AppState, ClientFactory, TaskManager, TokenMode, router};
-use kairos_tools::{testing::RecordingIsolation, trust};
+use kairos_tools::trust;
 use serde_json::{Value, json};
 use tower::ServiceExt;
 
@@ -39,13 +39,13 @@ fn settings() -> Settings {
         model: "claude-opus-5-5".to_owned(),
         effort: Effort::High,
         max_tokens: 64_000,
-        max_turns: 10,
         refusal_fallback: false,
         shell_timeout: Duration::from_secs(60),
         shell_approval: ShellApproval::Auto,
         require_approval: vec![ApprovalCategory::Delete, ApprovalCategory::Send],
         per_task_usd: 5.0,
         daily_usd: 20.0,
+        won_per_usd: 1400.0,
         desktop_approval: DesktopApproval::AskOnce,
         sensitive_windows: vec![],
         mcp_approval: Default::default(),
@@ -54,9 +54,6 @@ fn settings() -> Settings {
         compact_at_tokens: 150_000,
         max_images: 20,
         memory_approval: MemoryApproval::Auto,
-        small_model: "claude-haiku-5-5".to_owned(),
-        auto_title: false,
-        agents: Default::default(),
         security: Default::default(),
     }
 }
@@ -103,7 +100,7 @@ fn build_with_config(
     fs::create_dir_all(&workdir).expect("workdir");
     let dirs = DataDirs::new(temp.path().join("data"));
     dirs.ensure().expect("dirs");
-    let manager = TaskManager::new(settings, toolbox, dirs, temp.path().join("work"), factory, 5)
+    let manager = TaskManager::new(settings, toolbox, dirs, temp.path().join("work"), factory)
         .with_desktop_support(None)
         .with_config(config, temp.path().join("cfg").join("config.toml"));
     let state = configure(AppState::new(manager, TOKEN.to_owned()));
@@ -152,10 +149,11 @@ async fn requests_that_change_something_need_the_guard_secret_when_there_is_one(
     // Approving, changing settings, deleting a rule, starting a task: refused without the guard,
     // let through (to a 404 or other answer of their own) with it.
     for (method, path, body) in [
-        ("POST", "/api/tasks/nope/approvals/1", Some(json!({"approved": true}))),
+        ("POST", "/api/pending/1/approve", Some(json!({"approved": true}))),
+        ("POST", "/api/pending/1/answer", Some(json!({"answer": "네"}))),
         ("PUT", "/api/config", Some(json!({"values": {}}))),
         ("DELETE", "/api/rules/nope", None),
-        ("POST", "/api/tasks", Some(json!({"prompt": "hi"}))),
+        ("POST", "/api/thread/messages", Some(json!({"text": "hi"}))),
         ("PUT", "/api/key", Some(json!({"key": "x"}))),
         ("POST", "/api/security/changes/987654/resolve", Some(json!({"action": "keep"}))),
     ] {
@@ -233,38 +231,6 @@ async fn info_reports_token_handling_and_protections() {
 }
 
 #[tokio::test]
-async fn info_reports_isolation_in_each_state() {
-    // Not available: the default toolbox has none.
-    let none = build(None, settings(), testing::toolbox(), |state| state);
-    let (_, info) = call(&none.app, "GET", "/api/info", None, None).await;
-    let isolation = &info["security"]["isolation"];
-    assert_eq!(isolation["status"], "unavailable");
-    assert_eq!(isolation["active"], false);
-    assert_eq!(isolation["mode"], "auto");
-    assert!(isolation["detail"].as_str().expect("detail").contains("격리 없이"));
-
-    // Available through an injected backend.
-    let toolbox = Toolbox { isolation: RecordingIsolation::available(), ..testing::toolbox() };
-    let on = build(None, settings(), toolbox.clone(), |state| state);
-    let (_, info) = call(&on.app, "GET", "/api/info", None, None).await;
-    let isolation = &info["security"]["isolation"];
-    assert_eq!(isolation["status"], "available");
-    assert_eq!(isolation["active"], true);
-    assert_eq!(isolation["network"], "allow");
-    assert!(isolation["detail"].as_str().expect("detail").contains("격리 밖에서 실행"));
-
-    // Turned off in the settings although the PC supports it.
-    let mut off_settings = settings();
-    off_settings.security.isolation = IsolationMode::Off;
-    let off = build(None, off_settings, toolbox, |state| state);
-    let (_, info) = call(&off.app, "GET", "/api/info", None, None).await;
-    let isolation = &info["security"]["isolation"];
-    assert_eq!(isolation["status"], "off");
-    assert_eq!(isolation["active"], false);
-    assert_eq!(isolation["mode"], "off");
-}
-
-#[tokio::test]
 async fn the_security_settings_can_be_read_and_changed() {
     let fixture = build(None, settings(), testing::toolbox(), |state| state);
     let (status, view) = call(&fixture.app, "GET", "/api/config", None, None).await;
@@ -279,13 +245,18 @@ async fn the_security_settings_can_be_read_and_changed() {
             .unwrap_or_else(|| panic!("{key}"))
     };
     assert_eq!(field("policy.classifier")["options"], json!(["extended", "basic"]));
-    assert_eq!(field("policy.isolation_network")["default"], "allow");
-    assert_eq!(field("policy.isolation")["restart"], true);
+    assert!(
+        view["fields"]
+            .as_array()
+            .expect("fields")
+            .iter()
+            .all(|f| !f["key"].as_str().unwrap_or("").contains("isolation"))
+    );
     let (status, saved) = call(
         &fixture.app,
         "PUT",
         "/api/config",
-        Some(json!({"values": {"policy.classifier": "basic", "policy.tamper_check": false, "policy.isolation_network": "deny"}})),
+        Some(json!({"values": {"policy.classifier": "basic", "policy.tamper_check": false}})),
         None,
     )
     .await;
@@ -293,58 +264,15 @@ async fn the_security_settings_can_be_read_and_changed() {
     let (_, info) = call(&fixture.app, "GET", "/api/info", None, None).await;
     assert_eq!(info["security"]["classifier"], "basic");
     assert_eq!(info["security"]["tamper_check"], false);
-    assert_eq!(info["security"]["isolation"]["network"], "deny");
     let (status, error) = call(
         &fixture.app,
         "PUT",
         "/api/config",
-        Some(json!({"values": {"policy.isolation_hosts": ["bad host!"]}})),
+        Some(json!({"values": {"policy.classifier": "loose"}})),
         None,
     )
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{error}");
-}
-
-#[tokio::test]
-async fn turning_isolation_on_needs_a_restart_but_turning_it_off_does_not() {
-    let config = Config::from_toml_str("[policy]\nisolation = \"off\"\n").expect("config");
-    let mut running = settings();
-    running.security.isolation = IsolationMode::Off;
-    let toolbox = Toolbox { isolation: RecordingIsolation::available(), ..testing::toolbox() };
-    let fixture = build_with_config(None, running, toolbox, config, |state| state);
-    let (status, view) = call(
-        &fixture.app,
-        "PUT",
-        "/api/config",
-        Some(json!({"values": {"policy.isolation": "auto"}})),
-        None,
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{view}");
-    assert_eq!(view["pending_restart"], json!(["policy.isolation"]));
-    let (_, info) = call(&fixture.app, "GET", "/api/info", None, None).await;
-    assert_eq!(info["security"]["isolation"]["mode"], "off", "not in effect until the restart");
-
-    // The other way round takes effect at once.
-    let fixture = build(
-        None,
-        settings(),
-        Toolbox { isolation: RecordingIsolation::available(), ..testing::toolbox() },
-        |state| state,
-    );
-    let (_, info) = call(&fixture.app, "GET", "/api/info", None, None).await;
-    assert_eq!(info["security"]["isolation"]["active"], true);
-    let (status, _) = call(
-        &fixture.app,
-        "PUT",
-        "/api/config",
-        Some(json!({"values": {"policy.isolation": "off"}})),
-        None,
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
-    let (_, info) = call(&fixture.app, "GET", "/api/info", None, None).await;
-    assert_eq!(info["security"]["isolation"]["active"], false);
 }
 
 // ---- changes nobody announced ----
@@ -363,7 +291,7 @@ async fn an_untrusted_change_can_be_viewed_restored_or_kept_through_the_api() {
     trust::watch(trust::Kind::Rules, &path);
     // Re-record what the file holds now: the manager recorded it before it existed.
     trust::note_write(&path);
-    let (_task, _) = trust::task_started();
+    let (_task, _) = trust::call_started();
     fs::write(&path, "{\"rules\":[{\"kind\":\"screen\"}]}").expect("tamper");
     let reports = trust::scan(&paths);
     let [trust::Report::Tampered(change)] = reports.as_slice() else { panic!("{reports:?}") };
@@ -466,13 +394,31 @@ async fn wait_for(app: &Router, id: &str, done: impl Fn(&Value) -> bool) -> Valu
 async fn a_tamper_shows_in_the_timeline_notifies_even_in_quiet_hours_and_can_be_resolved() {
     let _turn = SERIAL.lock().await;
     let command = edit_command("../data/schedules.json", "[]");
-    let server = MockServer::start(vec![
+    let shell = || {
         MockReply::Stream(message_stream(
-            vec![json!({"type": "tool_use", "id": "toolu_1", "name": "shell", "input": {"command": command}})],
+            vec![
+                json!({"type": "tool_use", "id": "toolu_1", "name": "shell", "input": {"command": command}}),
+            ],
             "tool_use",
-        )),
+        ))
+    };
+    let blocked = MockReply::Stream(message_stream(
+        vec![json!({"type": "tool_use", "id": "toolu_r", "name": "report", "input": {
+            "status": "blocked", "did": "Asked first.", "evidence": [], "not_verified": [], "pending": ["A-1"], "files": []}})],
+        "tool_use",
+    ));
+    let text = |t: &str| {
+        MockReply::Stream(message_stream(vec![json!({"type": "text", "text": t})], "end_turn"))
+    };
+    // Parked on the approval, then, once approved, the same call again.
+    let server = MockServer::start(vec![
+        shell(),
+        blocked,
+        text("waiting"),
+        shell(),
         kairos_llm::testing::report_reply(),
-        MockReply::Stream(message_stream(vec![json!({"type": "text", "text": "done"})], "end_turn"))])
+        text("done"),
+    ])
     .await;
     let fixture = build(Some(&server), settings(), testing::toolbox(), |state| state);
     // Every notification is switched off, and it is the middle of the quiet hours.
@@ -482,17 +428,7 @@ async fn a_tamper_shows_in_the_timeline_notifies_even_in_quiet_hours_and_can_be_
         ..NotificationsConfig::default()
     });
     let mut notable = fixture.state.tasks().activity().subscribe();
-    let workdir = fixture.temp.path().join("work");
-    let (status, summary) = call(
-        &fixture.app,
-        "POST",
-        "/api/tasks",
-        Some(json!({"prompt": "go", "workdir": workdir.display().to_string()})),
-        None,
-    )
-    .await;
-    assert_eq!(status, StatusCode::CREATED, "{summary}");
-    let id = summary["id"].as_str().expect("id").to_owned();
+    let id = fixture.state.tasks().start_job("go", "").expect("job").id;
     let snapshot = wait_for(&fixture.app, &id, |s| {
         s["events"].as_array().into_iter().flatten().any(|e| e["type"] == "tamper")
             || s["task"]["status"] == "waiting_approval"
@@ -510,7 +446,7 @@ async fn a_tamper_shows_in_the_timeline_notifies_even_in_quiet_hours_and_can_be_
         let (status, _) = call(
             &fixture.app,
             "POST",
-            &format!("/api/tasks/{id}/approvals/{}", request["id"]),
+            &format!("/api/pending/{}/approve", request["id"]),
             Some(json!({"approved": true})),
             None,
         )
@@ -539,7 +475,7 @@ async fn a_tamper_shows_in_the_timeline_notifies_even_in_quiet_hours_and_can_be_
     }
     let event = found.expect("a security notification");
     assert!(event.show, "never held back: {event:?}");
-    assert!(event.text.contains("예약"), "{}", event.text);
+    assert!(event.text.contains("약속"), "{}", event.text);
 
     // The user decides; the conversation's log records it.
     let change_id = tamper["id"].as_u64().expect("id");

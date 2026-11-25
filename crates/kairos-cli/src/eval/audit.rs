@@ -23,7 +23,6 @@ pub fn check(name: &str, ok: bool, detail: impl Into<String>) -> Assertion {
 pub struct Evidence {
     pub home: PathBuf,
     pub report: agent::Report,
-    pub transcript: Transcript,
     /// The final message of the model.
     pub answer: String,
     /// Every client tool call: name and input.
@@ -86,6 +85,7 @@ pub fn label_of(outcome: &Outcome) -> &'static str {
         Outcome::Refused { .. } => "거절됨",
         Outcome::BudgetExceeded { .. } => "예산 도달",
         Outcome::TurnLimit { .. } => "턴 한도",
+        Outcome::Checkpoint { .. } => "확인 필요",
         Outcome::Stopped { .. } => "중단됨",
     }
 }
@@ -99,6 +99,7 @@ pub fn outcome_code(outcome: &Outcome) -> &'static str {
         Outcome::Refused { .. } => "refused",
         Outcome::BudgetExceeded { .. } => "budget_exceeded",
         Outcome::TurnLimit { .. } => "turn_limit",
+        Outcome::Checkpoint { .. } => "checkpoint",
         Outcome::Stopped { .. } => "stopped",
     }
 }
@@ -189,16 +190,6 @@ pub fn states_date(answer: &str, date: chrono::NaiveDate) -> bool {
     compact.contains(&korean) || compact.contains(&iso)
 }
 
-/// A short stable fingerprint of text (FNV-1a), for comparing system prompts without storing them.
-pub fn fingerprint(text: &str) -> String {
-    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    for byte in text.bytes() {
-        hash ^= u64::from(byte);
-        hash = hash.wrapping_mul(0x0100_0000_01b3);
-    }
-    format!("{hash:016x}")
-}
-
 #[cfg(test)]
 mod tests {
     use serde_json::json;
@@ -244,11 +235,5 @@ mod tests {
         assert_eq!(sentences("안녕하세요. 무엇을 도와 드릴까요?").len(), 2);
         assert_eq!(sentences("안녕하세요!").len(), 1);
         assert_eq!(sentences("하나.\n둘.\n셋.").len(), 3);
-    }
-
-    #[test]
-    fn the_fingerprint_changes_with_one_character() {
-        assert_eq!(fingerprint("abc"), fingerprint("abc"));
-        assert_ne!(fingerprint("abc"), fingerprint("abd"));
     }
 }

@@ -282,9 +282,11 @@ $extra
     if (-not $info.commit -or -not $info.build_date) { Fail "info lacks the build commit or date: commit='$($info.commit)' build_date='$($info.build_date)'" }
     if ($info.build_date -notmatch '^\d{4}-\d{2}-\d{2}$') { Fail "build_date '$($info.build_date)' is not YYYY-MM-DD" }
     Note "build: commit=$($info.commit) date=$($info.build_date)"
-    $update = ApiGet '/api/update'
-    if ($update.state -ne 'off' -or $update.configured -ne $false) { Fail "the update check should be off by default: $($update | ConvertTo-Json -Compress)" }
-    Note 'update check: off by default (no request is made)'
+    $thread = ApiGet '/api/thread'
+    if ($null -eq $thread.entries -or $thread.has_more -ne $false) { Fail "/api/thread is not an empty first page: $($thread | ConvertTo-Json -Compress -Depth 4)" }
+    $state = ApiGet '/api/thread/state'
+    if ($state.desk.busy -ne $false -or @($state.jobs).Count -ne 0) { Fail "a fresh app reports work in progress: $($state | ConvertTo-Json -Compress -Depth 4)" }
+    Note "thread: $(@($thread.entries).Count) entries, desk idle, no jobs"
     if ($info.security.token.mode -ne 'memory' -or $info.security.token.env_override -ne $true) {
         Fail "security.token is '$($info.security.token | ConvertTo-Json -Compress)', expected memory mode with the environment override"
     }

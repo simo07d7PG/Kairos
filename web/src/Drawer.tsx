@@ -1,21 +1,20 @@
 // 서랍: everything that is not the day's work. 권한 and 연결 up front; 고급 holds the API key,
-// spending, older conversations (기록) and the full settings, reusing the existing screens.
+// the month's spending in won, 기록 (old conversations and ended jobs), the editors for notes
+// and procedures, the app's own options, protection and version.
 
 import { useEffect, useRef, useState, type ReactNode } from "react";
+import { About } from "./About";
+import { AppOptions } from "./AppOptions";
+import { Connections } from "./Connections";
 import { DATE_GROUPS, dateGroup, displayTitle, formatDateTime } from "./format";
 import { Icon, type IconName } from "./icons";
 import { KeyForm } from "./KeyForm";
-import { About } from "./SettingsAbout";
-import { SettingsApp } from "./SettingsApp";
-import { SettingsConnections } from "./SettingsConnections";
-import { SettingsGeneral } from "./SettingsGeneral";
-import { SettingsMemory } from "./SettingsMemory";
-import { SettingsRemote } from "./SettingsRemote";
-import { SettingsRules } from "./SettingsRules";
-import { SettingsSecurity } from "./SettingsSecurity";
-import { SettingsSkills } from "./SettingsSkills";
-import { SettingsUsage } from "./SettingsUsage";
-import { outcomeLabel } from "./conversation";
+import { NotesEditor } from "./NotesEditor";
+import { Permissions } from "./Permissions";
+import { Protection } from "./Protection";
+import { SkillsEditor } from "./SkillsEditor";
+import { Spend } from "./Spend";
+import { outcomeLabel } from "./threadView";
 import type { Info, TaskSummary } from "./types";
 import pretendardLicense from "./fonts/Pretendard-OFL.txt?url";
 import gowunLicense from "./fonts/GowunDodum-OFL.txt?url";
@@ -29,9 +28,7 @@ export type DrawerPage =
   | "records"
   | "memory"
   | "skills"
-  | "settings"
   | "app"
-  | "remote"
   | "security"
   | "about";
 
@@ -50,29 +47,23 @@ const TITLE: Record<DrawerPage, string> = {
   records: "기록",
   memory: "메모 고치기",
   skills: "배운 방법 고치기",
-  settings: "설정",
   app: "앱",
-  remote: "휴대폰 연결",
-  security: "보안",
+  security: "보호",
   about: "정보",
 };
 
 interface Props {
   info: Info | null;
-  remote: boolean;
   records: TaskSummary[];
   initial: DrawerPage;
   onClose: () => void;
   onChanged: () => void;
   onAuthError: () => void;
   onOpenRecord: (id: string) => void;
-  onClassic: () => void;
-  /** A paired phone: shows the device sheet instead of the PC's settings. */
-  onDevice: () => void;
 }
 
-export function Drawer({ info, remote, records, initial, onClose, onChanged, onAuthError, onOpenRecord, onClassic, onDevice }: Props) {
-  const [page, setPage] = useState<DrawerPage>(remote && (initial === "permissions" || initial === "connections") ? "advanced" : initial);
+export function Drawer({ info, records, initial, onClose, onChanged, onAuthError, onOpenRecord }: Props) {
+  const [page, setPage] = useState<DrawerPage>(initial);
   const panel = useRef<HTMLElement>(null);
   const top = TOP.some((entry) => entry.id === page);
 
@@ -106,30 +97,16 @@ export function Drawer({ info, remote, records, initial, onClose, onChanged, onA
     body = (
       <>
         <ul className="k-drawer-rows">
-          {!remote && row("key", "key", info ? (info.api_key ? "있어요" : "없어요") : undefined)}
-          {!remote && row("usage", "chart")}
+          {row("key", "key", info ? (info.api_key ? "있어요" : "없어요") : undefined)}
+          {row("usage", "chart")}
           {row("records", "list", `${records.length}개`)}
-          {!remote && row("memory", "bookmark")}
-          {!remote && row("skills", "book")}
-          {!remote && row("settings", "sliders")}
-          {!remote && row("app", "bell")}
-          {!remote && row("remote", "phone")}
-          {!remote && row("security", "shield")}
-          {!remote && row("about", "info")}
-          {remote && (
-            <li>
-              <button type="button" className="k-drawer-row" onClick={onDevice}>
-                <Icon name="phone" size={18} />
-                <span>이 기기</span>
-                <Icon name="chevron" size={16} />
-              </button>
-            </li>
-          )}
+          {row("memory", "bookmark")}
+          {row("skills", "book")}
+          {row("app", "bell")}
+          {row("security", "shield")}
+          {row("about", "info")}
         </ul>
         <div className="k-drawer-foot">
-          <button type="button" className="k-link" onClick={onClassic}>
-            예전 화면으로 보기
-          </button>
           <span>
             글꼴: <a href={pretendardLicense} target="_blank" rel="noreferrer">Pretendard</a>,{" "}
             <a href={gowunLicense} target="_blank" rel="noreferrer">고운돋움</a> (SIL OFL 1.1)
@@ -140,11 +117,11 @@ export function Drawer({ info, remote, records, initial, onClose, onChanged, onA
   } else if (!info) {
     body = <p className="hint">불러오는 중…</p>;
   } else if (page === "permissions") {
-    body = <SettingsRules onAuthError={onAuthError} />;
+    body = <Permissions onAuthError={onAuthError} />;
   } else if (page === "security") {
-    body = <SettingsSecurity info={info} onChanged={onChanged} onAuthError={onAuthError} />;
+    body = <Protection info={info} onChanged={onChanged} onAuthError={onAuthError} />;
   } else if (page === "connections") {
-    body = <SettingsConnections info={info} onChanged={onChanged} onAuthError={onAuthError} />;
+    body = <Connections info={info} onChanged={onChanged} onAuthError={onAuthError} />;
   } else if (page === "key") {
     body = (
       <section>
@@ -154,19 +131,15 @@ export function Drawer({ info, remote, records, initial, onClose, onChanged, onA
       </section>
     );
   } else if (page === "usage") {
-    body = <SettingsUsage onAuthError={onAuthError} onOpenTask={onOpenRecord} />;
+    body = <Spend info={info} onAuthError={onAuthError} onOpenTask={onOpenRecord} />;
   } else if (page === "memory") {
-    body = <SettingsMemory info={info} onAuthError={onAuthError} />;
+    body = <NotesEditor info={info} onAuthError={onAuthError} />;
   } else if (page === "skills") {
-    body = <SettingsSkills info={info} onAuthError={onAuthError} />;
-  } else if (page === "settings") {
-    body = <SettingsGeneral info={info} onChanged={onChanged} onAuthError={onAuthError} />;
+    body = <SkillsEditor info={info} onAuthError={onAuthError} />;
   } else if (page === "app") {
-    body = <SettingsApp info={info} onChanged={onChanged} onAuthError={onAuthError} />;
-  } else if (page === "remote") {
-    body = <SettingsRemote onAuthError={onAuthError} />;
+    body = <AppOptions info={info} onChanged={onChanged} onAuthError={onAuthError} />;
   } else if (page === "about") {
-    body = <About info={info} onChanged={onChanged} onAuthError={onAuthError} />;
+    body = <About info={info} />;
   }
 
   return (
@@ -185,7 +158,7 @@ export function Drawer({ info, remote, records, initial, onClose, onChanged, onA
         </header>
         {top && (
           <nav className="k-tabs is-drawer" role="tablist" aria-label="서랍">
-            {TOP.filter((entry) => !remote || entry.id === "advanced").map((entry) => (
+            {TOP.map((entry) => (
               <button key={entry.id} type="button" role="tab" aria-selected={page === entry.id} onClick={() => setPage(entry.id)}>
                 {entry.label}
               </button>
@@ -199,7 +172,7 @@ export function Drawer({ info, remote, records, initial, onClose, onChanged, onA
 }
 
 function Records({ records, onOpen }: { records: TaskSummary[]; onOpen: (id: string) => void }) {
-  if (records.length === 0) return <p className="k-empty">예전 대화가 없어요.</p>;
+  if (records.length === 0) return <p className="k-empty">예전 대화도, 끝난 일도 아직 없어요.</p>;
   const now = new Date();
   return (
     <div className="k-records">
@@ -215,7 +188,8 @@ function Records({ records, onOpen }: { records: TaskSummary[]; onOpen: (id: str
                   <button type="button" className="k-record" onClick={() => onOpen(task.id)}>
                     <span className="k-record-title">{displayTitle(task)}</span>
                     <small>
-                      <span className="num">{formatDateTime(task.created_at)}</span> · {outcomeLabel(task.status)}
+                      <span className="num">{formatDateTime(task.created_at)}</span> · {task.kind === "job" ? "맡은 일" : "예전 대화"} ·{" "}
+                      {outcomeLabel(task.status)}
                     </small>
                   </button>
                 </li>

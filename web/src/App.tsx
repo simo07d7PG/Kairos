@@ -1,12 +1,12 @@
-// The new shell: one conversation with Kairos. On a wide screen Kairos's desk (who it is,
-// what it is doing) sits left, the conversation in the middle and what needs the owner on
-// the right; in between, the desk and the needs share one column; on a phone they become
-// two pills that open sheets.
+// The shell: one thread with Kairos. On a wide screen Kairos's desk (who it is, what it is
+// doing) sits left, the thread in the middle and what needs the owner on the right; in
+// between, the desk and the needs share one column; on a phone they become two pills that
+// open sheets. Everything shown comes from the server's thread and state.
 
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { AuthError, api, clearToken, detectSession, forgetDevice, initToken } from "./api";
+import { AuthError, api, clearToken, initToken } from "./api";
 import { useBlockStrayDrops } from "./Attachments";
-import { Composer, type SendMode } from "./Composer";
+import { Composer } from "./Composer";
 import { Drawer, type DrawerPage } from "./Drawer";
 import { Icon } from "./icons";
 import { KeyForm } from "./KeyForm";
@@ -15,37 +15,27 @@ import { Memory } from "./Memory";
 import { NeedsPanel, NowPanel, Presence, Saying, presenceOf } from "./Panels";
 import { PreviewPanel } from "./Preview";
 import type { PreviewTarget } from "./previewKind";
-import { DeviceSheet, PairingPage } from "./RemoteScreens";
+import { Record } from "./Record";
 import { ScreenViewer } from "./Screens";
-import { effectiveTheme, switchShell, toggleTheme, type Theme } from "./shell";
-import { KEYS, readStored, writeStored } from "./storage";
+import { effectiveTheme, toggleTheme, type Theme } from "./shell";
 import { Thread, type ThreadActions } from "./Thread";
 import {
-  THREAD_TITLE,
-  anchorId,
   appointments,
-  currentJob,
+  cardAnchor,
   dayLabel,
   doneToday,
-  findThread,
-  itemTimes,
-  lastJob,
-  latestResult,
-  needsElsewhere,
+  jobAnchor,
+  jobLines,
+  messagesOf,
   needsOf,
-  outcomeOf,
-  records as recordsOf,
   type Appointment,
-  type DoneEntry,
   type Need,
-  type QuestionItem,
-} from "./conversation";
+} from "./threadView";
 import { Today } from "./Today";
-import { ACTIVE, type Info, type ScheduleView, type TaskSummary } from "./types";
+import type { Info, ScheduleView, TaskSummary } from "./types";
 import { useHashCommands, usePresence, useViewportFit, useWebNotifications } from "./useAppBridge";
-import { useTask, type TaskState } from "./useTask";
+import { useThread } from "./useThread";
 import { approvalTitle } from "./words";
-import { displayTitle, formatDateTime } from "./format";
 
 type Layout = "wide" | "medium" | "phone";
 type View = "talk" | "today" | "memory";
@@ -67,44 +57,14 @@ function useLayout(): Layout {
   return layout;
 }
 
-function loadAcknowledged(): Set<string> {
-  try {
-    const parsed: unknown = JSON.parse(readStored(KEYS.acknowledged) ?? "[]");
-    return new Set(Array.isArray(parsed) ? parsed.filter((item): item is string => typeof item === "string") : []);
-  } catch {
-    return new Set();
-  }
-}
-
-/** Boot: the access token on the PC, or pairing on a phone; then the shell. */
+/** Boot: the access token from the link, then the shell. */
 export function App() {
   const [token, setToken] = useState<string | null>(() => initToken());
-  const [boot, setBoot] = useState<"loading" | "pc" | "remote" | "pair" | "gate">(() => (token ? "pc" : "loading"));
-  const remote = boot === "remote";
-  useEffect(() => {
-    if (boot !== "loading") return;
-    void detectSession().then((session) => setBoot(session?.paired ? "remote" : session ? "pair" : "gate"));
-  }, [boot]);
   const onAuthError = useCallback(() => {
-    if (remote) {
-      forgetDevice();
-      setBoot("pair");
-      return;
-    }
     clearToken();
     setToken(null);
-  }, [remote]);
-
-  if (boot === "loading") {
-    return (
-      <main className="k-gate" aria-busy="true">
-        <Mark size={56} />
-        <p>연결하는 중…</p>
-      </main>
-    );
-  }
-  if (boot === "pair") return <PairingPage onPaired={() => setBoot("remote")} />;
-  if (!token && !remote) {
+  }, []);
+  if (!token) {
     return (
       <main className="k-gate">
         <Mark size={56} />
@@ -113,30 +73,25 @@ export function App() {
       </main>
     );
   }
-  return <Shell remote={remote} onAuthError={onAuthError} onSignedOut={() => setBoot("pair")} />;
+  return <Shell onAuthError={onAuthError} />;
 }
 
-function Shell({ remote, onAuthError, onSignedOut }: { remote: boolean; onAuthError: () => void; onSignedOut: () => void }) {
+function Shell({ onAuthError }: { onAuthError: () => void }) {
   const layout = useLayout();
   useBlockStrayDrops();
   useViewportFit();
 
+  const thread = useThread(onAuthError);
   const [info, setInfo] = useState<Info | null>(null);
-  const [tasks, setTasks] = useState<TaskSummary[]>([]);
-  const [loaded, setLoaded] = useState(false);
-  const [offline, setOffline] = useState(false);
-  const [cachedThread, setCachedThread] = useState<string | null>(() => readStored(KEYS.thread));
-  const [recordId, setRecordId] = useState<string | null>(null);
+  const [records, setRecords] = useState<TaskSummary[]>([]);
+  const [infoFailed, setInfoFailed] = useState(false);
+  const [open, setOpen] = useState<string | null>(null);
   const [view, setView] = useState<View>("talk");
-  const [acknowledged, setAcknowledged] = useState<Set<string>>(loadAcknowledged);
-  const [reply, setReply] = useState<{ taskId: string; id: number } | null>(null);
-  const [plain, setPlain] = useState<string | null>(null);
+  const [reply, setReply] = useState<{ id: number; question: string } | null>(null);
   const [focusSignal, setFocusSignal] = useState(0);
   const [jump, setJump] = useState<{ anchor: string; nonce: number } | null>(null);
-  const [jumpTask, setJumpTask] = useState<string | null>(null);
   const [sheet, setSheet] = useState<"now" | "needs" | null>(null);
   const [drawer, setDrawer] = useState<DrawerPage | null>(null);
-  const [device, setDevice] = useState(false);
   const [preview, setPreview] = useState<{ taskId: string; target: PreviewTarget } | null>(null);
   const [viewer, setViewer] = useState<{ taskId: string; files: string[]; start: string } | null>(null);
   const [sendError, setSendError] = useState<string | null>(null);
@@ -146,20 +101,19 @@ function Shell({ remote, onAuthError, onSignedOut }: { remote: boolean; onAuthEr
 
   const refresh = useCallback(async () => {
     try {
-      const [nextInfo, nextTasks] = await Promise.all([api.info(), api.tasks()]);
+      const [nextInfo, nextRecords] = await Promise.all([api.info(), api.records()]);
       setInfo(nextInfo);
-      setTasks(nextTasks);
-      setOffline(false);
-      setLoaded(true);
+      setRecords(nextRecords);
+      setInfoFailed(false);
     } catch (error) {
       if (error instanceof AuthError) onAuthError();
-      else setOffline(true);
+      else setInfoFailed(true);
     }
   }, [onAuthError]);
 
   useEffect(() => {
     void refresh();
-    const timer = setInterval(() => void refresh(), 3000);
+    const timer = setInterval(() => void refresh(), 15_000);
     const onVisible = () => document.visibilityState === "visible" && void refresh();
     document.addEventListener("visibilitychange", onVisible);
     return () => {
@@ -168,7 +122,6 @@ function Shell({ remote, onAuthError, onSignedOut }: { remote: boolean; onAuthEr
     };
   }, [refresh]);
 
-  // 약속 come from the schedules; a paired phone may not read them.
   const loadSchedules = useCallback(async () => {
     try {
       setSchedules(await api.schedules());
@@ -184,92 +137,50 @@ function Shell({ remote, onAuthError, onSignedOut }: { remote: boolean; onAuthEr
     return () => clearInterval(timer);
   }, [loadSchedules]);
 
-  const threadId = loaded ? findThread(tasks, cachedThread) : null;
-  const thread = useTask(threadId, onAuthError);
-  const record = useTask(recordId, onAuthError);
-  const openId = recordId ?? threadId;
-  const open: TaskState = recordId ? record : thread;
-
-  // A 기록 that no longer exists closes, and the thread itself is never shown as one
-  // (a toast can name it before the task list has loaded).
+  // A job that ends shows up in 기록 without waiting for the next refresh.
+  const finished = thread.entries.filter((entry) => entry.from === "job" && entry.event.type === "finished").length;
+  const seenFinished = useRef(finished);
   useEffect(() => {
-    if (!loaded || !recordId) return;
-    if (recordId === threadId || !tasks.some((task) => task.id === recordId)) setRecordId(null);
-  }, [loaded, tasks, recordId, threadId]);
-
-  const now = Date.now();
-  const threadItems = thread.timeline.items;
-  const threadActive = thread.summary ? ACTIVE.has(thread.summary.status) : false;
-  const threadTimes = useMemo(
-    () => itemTimes(threadItems.length, thread.stamps, thread.summary ? Date.parse(thread.summary.created_at) || 0 : 0, Date.now()),
-    [threadItems.length, thread.stamps, thread.summary],
-  );
-  const recordTimes = useMemo(
-    () => itemTimes(record.timeline.items.length, record.stamps, record.summary ? Date.parse(record.summary.created_at) || 0 : 0, Date.now()),
-    [record.timeline.items.length, record.stamps, record.summary],
-  );
-
-  const needs: Need[] = useMemo(() => {
-    const list: Need[] = [];
-    const describe = (item: Parameters<typeof approvalTitle>[0]) => approvalTitle(item);
-    if (threadId && thread.summary) list.push(...needsOf(threadId, threadItems, threadActive, threadTimes, acknowledged, describe));
-    if (recordId && record.summary) {
-      const active = ACTIVE.has(record.summary.status);
-      list.push(...needsOf(recordId, record.timeline.items, active, recordTimes, acknowledged, describe).filter((need) => need.kind !== "review"));
+    if (finished !== seenFinished.current) {
+      seenFinished.current = finished;
+      void refresh();
     }
-    const shown = new Set(list.map((need) => need.taskId));
-    list.push(...needsElsewhere(tasks, threadId).filter((need) => !shown.has(need.taskId)));
-    return list;
-  }, [threadId, thread.summary, threadItems, threadActive, threadTimes, acknowledged, recordId, record.summary, record.timeline.items, recordTimes, tasks]);
+  }, [finished, refresh]);
 
-  const job = useMemo(
-    () => (thread.summary && threadActive ? currentJob(thread.summary, threadItems, thread.plan, thread.stamps) : null),
-    [thread.summary, threadActive, threadItems, thread.plan, thread.stamps],
+  const state = thread.state;
+  const messages = useMemo(() => messagesOf(thread.entries), [thread.entries]);
+  const needs: Need[] = useMemo(
+    () => needsOf(state, messages, (reasons, action) => approvalTitle({ reasons, action })),
+    [state, messages],
   );
-  const others = useMemo(() => tasks.filter((task) => task.id !== threadId && ACTIVE.has(task.status)), [tasks, threadId]);
-  const last = useMemo(() => {
-    const result = latestResult(threadItems);
-    if (!result || (result.item.status === "completed" && !result.item.report)) return null;
-    return outcomeOf(result.item.status);
-  }, [threadItems]);
-  const presence = presenceOf({
-    loading: !loaded && !offline,
-    offline,
-    hasKey: info?.api_key ?? true,
-    job,
-    others,
-    needs: needs.length,
-    last,
-    hasThread: threadId !== null,
-  });
-
-  const records = useMemo(() => recordsOf(tasks, threadId), [tasks, threadId]);
-  const done: DoneEntry[] = useMemo(
-    () => doneToday(threadId, thread.summary ? { summary: thread.summary, items: threadItems, times: threadTimes } : null, tasks),
-    [threadId, thread.summary, threadItems, threadTimes, tasks],
-  );
+  const jobs = useMemo(() => jobLines(state), [state]);
+  const done = useMemo(() => doneToday(messages), [messages]);
   const ahead: Appointment[] | null = useMemo(() => (schedules ? appointments(schedules) : null), [schedules]);
   const upcoming = useMemo(
     () => (schedules ?? []).filter((schedule) => schedule.enabled && schedule.pending).map((schedule) => ({ name: schedule.name, pending: true })),
     [schedules],
   );
+  const presence = presenceOf({
+    loading: !thread.loaded && !thread.offline,
+    offline: thread.offline || (infoFailed && !thread.loaded),
+    hasKey: info?.api_key ?? true,
+    answering: state?.desk.busy ?? false,
+    jobs,
+    needs,
+    empty: messages.length === 0,
+  });
 
-  // The question the composer answers: the one the owner chose, else the latest pending one.
-  const openActive = open.summary ? ACTIVE.has(open.summary.status) : false;
-  const pendingQuestions = useMemo(
-    () => open.timeline.items.filter((item): item is QuestionItem => item.kind === "question" && !item.answered && openActive),
-    [open.timeline.items, openActive],
-  );
-  const chosen = reply && reply.taskId === openId ? pendingQuestions.find((item) => item.id === reply.id) : undefined;
-  const latestQuestion = pendingQuestions[pendingQuestions.length - 1];
-  const replyQuestion = chosen ?? (latestQuestion && plain !== `${openId}:${latestQuestion.id}` ? latestQuestion : undefined);
+  // A card answered elsewhere ends the reply mode here.
+  useEffect(() => {
+    if (reply && state && !state.pending.some((card) => card.id === reply.id)) setReply(null);
+  }, [reply, state]);
 
   useEffect(() => {
     document.title = needs.length > 0 ? `● 확인 ${needs.length} - Kairos` : "Kairos";
   }, [needs.length]);
 
-  usePresence(!remote && !!info, openId);
-  useWebNotifications(!remote && info?.app.host === "browser", (id) => void refresh().then(() => openTask(id)));
+  usePresence(!!info, open);
+  useWebNotifications(info?.app.host === "browser", (id) => openTask(id));
 
   const fail = useCallback(
     (error: unknown) => {
@@ -279,81 +190,42 @@ function Shell({ remote, onAuthError, onSignedOut }: { remote: boolean; onAuthEr
     [onAuthError],
   );
 
-  const openTask = useCallback(
-    (id: string) => {
-      setView("talk");
-      setSheet(null);
-      setDrawer(null);
-      setRecordId(id === threadId ? null : id);
-    },
-    [threadId],
-  );
+  const openTask = useCallback((id: string) => {
+    setSheet(null);
+    setDrawer(null);
+    setView("talk");
+    // Notifications about the desk's own cards name the thread.
+    setOpen(id === "~thread" || id === "thread" ? null : id);
+  }, []);
 
   useHashCommands((command) => {
-    if (command.kind === "new") {
-      setRecordId(null);
-      setView("talk");
+    if (command.kind === "new" || command.id.startsWith("~")) {
+      setOpen(null);
+      setView(command.kind === "new" ? "talk" : "today");
       setFocusSignal((value) => value + 1);
       return;
     }
-    if (command.id.startsWith("~")) {
-      setView("today");
-      return;
-    }
-    void refresh().then(() => openTask(command.id));
+    openTask(command.id);
   });
-
-  // Opening another conversation from the needs index: once it loads, go to its first card.
-  useEffect(() => {
-    if (!jumpTask || recordId !== jumpTask || !record.summary) return;
-    const active = ACTIVE.has(record.summary.status);
-    const pending = record.timeline.items.findIndex(
-      (item) => (item.kind === "approval" && item.approved === null && active) || (item.kind === "question" && !item.answered && active),
-    );
-    setJumpTask(null);
-    if (pending >= 0) setJump({ anchor: anchorId(jumpTask, pending), nonce: Date.now() });
-  }, [jumpTask, recordId, record.summary, record.timeline.items]);
 
   function jumpTo(need: Need) {
     setSheet(null);
     setView("talk");
-    setRecordId(need.taskId === threadId ? null : need.taskId);
-    if (need.anchor) setJump({ anchor: need.anchor, nonce: Date.now() });
-    else setJumpTask(need.taskId);
-    if (need.kind === "question") {
-      const [, id] = need.key.split(":q");
-      if (id) setReply({ taskId: need.taskId, id: Number(id) });
-    }
+    setOpen(null);
+    setJump({ anchor: cardAnchor(need.id), nonce: Date.now() });
+    if (need.kind === "question") setReply({ id: need.id, question: need.title });
   }
 
-  function showJob() {
-    setSheet(null);
-    setView("talk");
-    setRecordId(null);
-    setJump({ anchor: "k-live", nonce: Date.now() });
-  }
-
-  async function send(text: string, uploads: string[], mode: SendMode): Promise<boolean> {
+  async function send(text: string, uploads: string[], answering: boolean): Promise<boolean> {
     setSendError(null);
-    if (!loaded) {
-      // Until the task list is in, a send could start a second thread.
-      setSendError("아직 불러오는 중이에요. 잠시 뒤에 다시 보내 주세요.");
-      return false;
-    }
     try {
-      if (mode === "answer" && replyQuestion && openId) {
-        await api.answer(openId, replyQuestion.id, text);
+      if (answering && reply) {
+        await api.answer(reply.id, text);
         setReply(null);
-      } else if (openId) {
-        await api.sendMessage(openId, text, uploads);
       } else {
-        const task = await api.start(text, "", false, uploads, null, null);
-        writeStored(KEYS.thread, task.id);
-        setCachedThread(task.id);
-        // A paired phone may not rename; the id kept above still finds it on this device.
-        await api.update(task.id, { title: THREAD_TITLE }).catch(() => undefined);
-        await refresh();
+        await api.post(text, uploads);
       }
+      setOpen(null);
       setView("talk");
       return true;
     } catch (error) {
@@ -368,87 +240,65 @@ function Shell({ remote, onAuthError, onSignedOut }: { remote: boolean; onAuthEr
   };
 
   const actions: ThreadActions = {
-    approve: (taskId, id, approved, remember) => run(() => api.approve(taskId, id, approved, remember ?? null)),
-    reply: (taskId, question) => {
-      setReply({ taskId, id: question.id });
-      setPlain(null);
+    approve: (id, approved, remember) => run(() => api.approve(id, approved, remember ?? null)),
+    reply: (id, question) => {
+      setReply({ id, question });
       setFocusSignal((value) => value + 1);
     },
-    skip: (taskId, id) => run(() => api.answer(taskId, id, "")),
-    resume: (taskId) => run(() => api.resume(taskId)),
-    cancelQueued: (taskId, id) => run(() => api.cancelQueued(taskId, id)),
-    acknowledge: (key) =>
-      setAcknowledged((current) => {
-        const next = new Set(current);
-        next.add(key);
-        writeStored(KEYS.acknowledged, JSON.stringify([...next].slice(-200)));
-        return next;
-      }),
+    skip: (id) => run(() => api.answer(id, "")),
+    openJob: (job) => openTask(job),
+    stop: (job) => run(() => api.stop(job)),
+    resume: (job) => run(() => api.resume(job)),
     preview: (taskId, target) => setPreview({ taskId, target }),
     openScreen: (taskId, file, files) => setViewer({ taskId, files, start: file }),
   };
 
-  const stop = (taskId: string) => run(() => api.stop(taskId));
   const onTheme = () => setTheme(toggleTheme());
   const openDrawer = (page: DrawerPage) => {
     setSheet(null);
     setDrawer(page);
   };
+  const showJob = (job: string) => {
+    setSheet(null);
+    setView("talk");
+    setOpen(null);
+    setJump({ anchor: jobAnchor(job), nonce: Date.now() });
+  };
 
-  const recordSummary = recordId ? tasks.find((task) => task.id === recordId) ?? record.summary : null;
-  const recordHeader = recordSummary ? (
-    <div className="k-record-bar">
-      <div>
-        <p className="k-label">기록</p>
-        <p className="k-record-bar-title">{displayTitle(recordSummary)}</p>
-        <p className="k-meta num">{formatDateTime(recordSummary.created_at)}</p>
-      </div>
-      <button type="button" className="k-btn is-small" onClick={() => setRecordId(null)}>
-        <Icon name="arrowLeft" size={14} />
-        대화로 돌아가기
-      </button>
-    </div>
-  ) : null;
-
-  const talk = openId ? (
-    <Thread
-      key={openId}
-      taskId={openId}
-      state={open}
+  const empty = <Hello info={info} records={records.length} onRecords={() => openDrawer("records")} onChanged={() => void refresh()} />;
+  const talk = open ? (
+    <Record
+      key={open}
+      id={open}
       dataDir={info?.data_dir ?? null}
-      remote={remote}
-      acknowledged={acknowledged}
+      onClose={() => setOpen(null)}
+      onStop={(id) => run(() => api.stop(id))}
+      onAuthError={onAuthError}
+      onPreview={(taskId, target) => setPreview({ taskId, target })}
+      onOpenScreen={(taskId, file, files) => setViewer({ taskId, files, start: file })}
+    />
+  ) : !thread.loaded ? (
+    <div className="k-thread is-loading" aria-busy="true">
+      <p className="k-quiet">{thread.offline ? "서버와 연결이 끊겼어요. 다시 잇는 중이에요." : "불러오는 중…"}</p>
+    </div>
+  ) : (
+    <Thread
+      messages={messages}
+      state={state}
+      hasMore={thread.hasMore}
+      loadingOlder={thread.loadingOlder}
+      onLoadOlder={thread.loadOlder}
+      dataDir={info?.data_dir ?? null}
       actions={actions}
-      replying={replyQuestion?.id ?? null}
+      replying={reply?.id ?? null}
       focus={jump}
       onFocused={() => setJump(null)}
-      header={recordHeader}
+      empty={empty}
     />
-  ) : (
-    <Hello info={info} remote={remote} loaded={loaded} records={records.length} onRecords={() => openDrawer("records")} onChanged={() => void refresh()} />
   );
 
   const needsPanel = <NeedsPanel needs={needs} onJump={jumpTo} />;
-  const nowPanel = (
-    <NowPanel
-      threadId={threadId}
-      job={job}
-      last={threadId && thread.summary && !threadActive ? lastJob(threadId, thread.summary, threadItems) : null}
-      others={others}
-      queued={thread.queued.length}
-      upcoming={upcoming}
-      onStop={stop}
-      onShow={showJob}
-      onShowLast={(anchor) => {
-        setSheet(null);
-        setView("talk");
-        setRecordId(null);
-        setJump({ anchor, nonce: Date.now() });
-      }}
-      onOpenTask={openTask}
-      onPreview={(taskId, target) => setPreview({ taskId, target })}
-    />
-  );
+  const nowPanel = <NowPanel jobs={jobs} upcoming={upcoming} onStop={(job) => run(() => api.stop(job))} onOpen={openTask} />;
   const glance = (
     <button type="button" className="k-glance" onClick={() => setView("today")}>
       오늘 한 일 <span className="num">{done.length}</span> · 약속 <span className="num">{(ahead ?? []).filter((item) => item.today).length}</span>
@@ -486,28 +336,31 @@ function Shell({ remote, onAuthError, onSignedOut }: { remote: boolean; onAuthEr
   const composer = (
     <Composer
       info={info}
-      reply={replyQuestion ? { question: replyQuestion.question } : null}
-      onPlainMessage={() => {
-        if (replyQuestion && openId) setPlain(`${openId}:${replyQuestion.id}`);
-        setReply(null);
-      }}
-      waitingApproval={open.summary?.status === "waiting_approval"}
-      placeholder={recordId ? "이 기록에 이어서 말하기" : "Kairos에게 말하기"}
+      reply={reply ? { question: reply.question } : null}
+      onPlainMessage={() => setReply(null)}
+      jobRunning={jobs.some((line) => line.view.status === "running")}
+      placeholder={open ? "대화에 이어서 말하기" : "Kairos에게 말하기"}
       focusSignal={focusSignal}
       error={sendError}
       onSend={send}
     />
   );
 
-  const progressPct = job?.progress && job.progress.total > 0 ? Math.round((job.progress.finished / job.progress.total) * 100) : null;
+  const working = jobs.find((line) => line.view.status !== "queued") ?? null;
+  const progressPct = working?.progress && working.progress.total > 0 ? Math.round((working.progress.finished / working.progress.total) * 100) : null;
 
   return (
     <div className={`k-app is-${layout}`}>
       {layout === "phone" && (
         <header className="k-phead">
           <Presence presence={presence} compact />
-          <button type="button" className={`k-pill ${job ? (job.waiting ? "is-waiting" : "is-working") : ""}`} onClick={() => setSheet("now")} aria-label="지금 하는 일 보기">
-            {job ? (
+          <button
+            type="button"
+            className={`k-pill ${working ? (working.waiting ? "is-waiting" : "is-working") : ""}`}
+            onClick={() => setSheet("now")}
+            aria-label="지금 하는 일 보기"
+          >
+            {working ? (
               progressPct !== null ? (
                 <svg className="k-ring" viewBox="0 0 32 32" aria-hidden="true">
                   <circle className="t" cx="16" cy="16" r="13" />
@@ -520,7 +373,17 @@ function Shell({ remote, onAuthError, onSignedOut }: { remote: boolean; onAuthEr
               <Icon name="clock" size={17} />
             )}
             <b className="num">
-              {job ? (job.waiting === "approval" ? "허락 대기" : job.waiting === "question" ? "답 대기" : progressPct !== null ? `${progressPct}%` : "일하는 중") : "지금"}
+              {working
+                ? working.waiting === "approval"
+                  ? "허락 대기"
+                  : working.waiting === "question"
+                    ? "답 대기"
+                    : progressPct !== null
+                      ? `${progressPct}%`
+                      : "일하는 중"
+                : jobs.length > 0
+                  ? `대기 ${jobs.length}`
+                  : "지금"}
             </b>
           </button>
           <button
@@ -554,7 +417,7 @@ function Shell({ remote, onAuthError, onSignedOut }: { remote: boolean; onAuthEr
           {layout !== "phone" && (
             <header className="k-sheet-head">
               {tabs}
-              <p className="k-date num">{dayLabel(now)}</p>
+              <p className="k-date num">{dayLabel(Date.now())}</p>
               {drawerButton}
             </header>
           )}
@@ -565,19 +428,13 @@ function Shell({ remote, onAuthError, onSignedOut }: { remote: boolean; onAuthEr
                 done={done}
                 appointments={ahead}
                 appointmentsError={schedulesError}
-                job={job}
+                job={working}
                 needs={needs.length}
-                onOpen={(entry) => {
-                  if (entry.anchor) {
-                    setView("talk");
-                    setRecordId(entry.taskId === threadId ? null : entry.taskId);
-                    setJump({ anchor: entry.anchor, nonce: Date.now() });
-                  } else openTask(entry.taskId);
-                }}
+                onOpen={(entry) => openTask(entry.job)}
                 onShowJob={showJob}
               />
             )}
-            {view === "memory" && <Memory info={info} onAuthError={onAuthError} onEdit={(what) => openDrawer(remote ? "advanced" : what)} />}
+            {view === "memory" && <Memory info={info} onAuthError={onAuthError} onEdit={(what) => openDrawer(what)} />}
           </div>
           {composer}
           {layout === "phone" && tabs}
@@ -606,27 +463,12 @@ function Shell({ remote, onAuthError, onSignedOut }: { remote: boolean; onAuthEr
       {drawer && (
         <Drawer
           info={info}
-          remote={remote}
           records={records}
           initial={drawer}
           onClose={() => setDrawer(null)}
           onChanged={() => void refresh()}
           onAuthError={onAuthError}
           onOpenRecord={openTask}
-          onClassic={() => switchShell("classic")}
-          onDevice={() => {
-            setDrawer(null);
-            setDevice(true);
-          }}
-        />
-      )}
-      {device && remote && (
-        <DeviceSheet
-          onClose={() => setDevice(false)}
-          onSignedOut={() => {
-            setDevice(false);
-            onSignedOut();
-          }}
         />
       )}
       {preview && (
@@ -659,71 +501,36 @@ function BottomSheet({ label, onClose, children }: { label: string; onClose: () 
   );
 }
 
-function Hello({
-  info,
-  remote,
-  loaded,
-  records,
-  onRecords,
-  onChanged,
-}: {
-  info: Info | null;
-  remote: boolean;
-  loaded: boolean;
-  records: number;
-  onRecords: () => void;
-  onChanged: () => void;
-}) {
-  if (!loaded) {
-    return (
-      <div className="k-thread is-loading" aria-busy="true">
-        <p className="k-quiet">불러오는 중…</p>
-      </div>
-    );
-  }
+/** The empty thread: a first word, and the API key when there is none. */
+function Hello({ info, records, onRecords, onChanged }: { info: Info | null; records: number; onRecords: () => void; onChanged: () => void }) {
   const noKey = info !== null && !info.api_key;
   return (
-    <div className="k-thread-wrap">
-      <div className="k-thread">
-        <div className="k-thread-col is-hello">
-          <article className="k-turn">
-            <Mark size={32} className="k-turn-mark" />
-            <div className="k-turn-body">
-              <p className="k-by">Kairos</p>
-              <div className="k-say">
-                <p>안녕하세요, Kairos예요. 맡기실 일이나 궁금한 걸 아래에 적어 주세요. 파일은 끌어다 놓으시면 돼요.</p>
-              </div>
-              {noKey && (
-                <div className="k-ask is-open k-key">
-                  <p className="k-kind">
-                    <Icon name="key" size={16} />
-                    먼저 필요한 것
-                  </p>
-                  {remote ? (
-                    <p className="k-ask-text">일을 시작하려면 PC에서 Claude API 키를 넣어 주세요. 휴대폰에서는 키를 다루지 않아요.</p>
-                  ) : (
-                    <>
-                      <p className="k-ask-text">
-                        일을 시작하려면 Claude API 키가 필요해요.{info?.can_save_key ? " 키는 이 PC의 자격 증명 관리자에만 저장돼요." : ""}
-                      </p>
-                      {info && <KeyForm info={info} onChanged={onChanged} />}
-                    </>
-                  )}
-                </div>
-              )}
-              {records > 0 && (
-                <p className="k-quiet">
-                  예전 대화 {records}개는 서랍의 기록에 있어요.{" "}
-                  <button type="button" className="k-link" onClick={onRecords}>
-                    기록 열기
-                  </button>
-                </p>
-              )}
-            </div>
-          </article>
+    <article className="k-turn">
+      <Mark size={32} className="k-turn-mark" />
+      <div className="k-turn-body">
+        <p className="k-by">Kairos</p>
+        <div className="k-say">
+          <p>안녕하세요, Kairos예요. 맡기실 일이나 궁금한 걸 아래에 적어 주세요. 파일은 끌어다 놓으시면 돼요.</p>
         </div>
+        {noKey && info && (
+          <div className="k-ask is-open k-key">
+            <p className="k-kind">
+              <Icon name="key" size={16} />
+              먼저 필요한 것
+            </p>
+            <p className="k-ask-text">일을 시작하려면 Claude API 키가 필요해요.{info.can_save_key ? " 키는 이 PC의 자격 증명 관리자에만 저장돼요." : ""}</p>
+            <KeyForm info={info} onChanged={onChanged} />
+          </div>
+        )}
+        {records > 0 && (
+          <p className="k-quiet">
+            예전 대화와 끝난 일 {records}개는 서랍의 기록에 있어요.{" "}
+            <button type="button" className="k-link" onClick={onRecords}>
+              기록 열기
+            </button>
+          </p>
+        )}
       </div>
-    </div>
+    </article>
   );
 }
-

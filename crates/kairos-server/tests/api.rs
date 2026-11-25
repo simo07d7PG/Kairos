@@ -92,7 +92,7 @@ impl Fixture {
     /// A fresh server over the same data directory, as after a restart.
     fn restart(&self) -> (Router, AppState) {
         let state =
-            AppState::new(manager(self.temp.path(), self.factory.clone(), 3), TOKEN.to_owned())
+            AppState::new(manager(self.temp.path(), self.factory.clone()), TOKEN.to_owned())
                 .with_key_store(self.keys.clone());
         (router(state.clone()), state)
     }
@@ -102,17 +102,10 @@ impl Fixture {
     }
 }
 
-fn manager(root: &std::path::Path, factory: ClientFactory, max_running: usize) -> TaskManager {
+fn manager(root: &std::path::Path, factory: ClientFactory) -> TaskManager {
     let dirs = DataDirs::new(root.join("data"));
     dirs.ensure().expect("dirs");
-    TaskManager::new(
-        settings(),
-        testing::toolbox(),
-        dirs,
-        root.join("default"),
-        factory,
-        max_running,
-    )
+    TaskManager::new(settings(), testing::toolbox(), dirs, root.join("work"), factory)
 }
 
 fn settings() -> Settings {
@@ -120,13 +113,13 @@ fn settings() -> Settings {
         model: "claude-opus-5-5".to_owned(),
         effort: Effort::High,
         max_tokens: 64_000,
-        max_turns: 10,
         refusal_fallback: false,
         shell_timeout: Duration::from_secs(60),
         shell_approval: ShellApproval::Auto,
         require_approval: vec![ApprovalCategory::Delete, ApprovalCategory::Send],
         per_task_usd: 5.0,
         daily_usd: 20.0,
+        won_per_usd: 1400.0,
         desktop_approval: DesktopApproval::AskOnce,
         sensitive_windows: Vec::new(),
         mcp_approval: Default::default(),
@@ -135,26 +128,19 @@ fn settings() -> Settings {
         compact_at_tokens: 150_000,
         max_images: 20,
         memory_approval: kairos_core::config::MemoryApproval::Guarded,
-        small_model: "claude-haiku-5-5".to_owned(),
-        auto_title: false,
-        agents: Default::default(),
         security: Default::default(),
     }
 }
 
 fn fixture_with(factory: ClientFactory) -> Fixture {
-    fixture_limited(factory, 3)
+    fixture_with_keys(factory, FakeKeys::new())
 }
 
-fn fixture_limited(factory: ClientFactory, max_running: usize) -> Fixture {
-    fixture_with_keys(factory, max_running, FakeKeys::new())
-}
-
-fn fixture_with_keys(factory: ClientFactory, max_running: usize, keys: Arc<FakeKeys>) -> Fixture {
+fn fixture_with_keys(factory: ClientFactory, keys: Arc<FakeKeys>) -> Fixture {
     let temp = tempfile::tempdir().expect("temp dir");
     let workdir = temp.path().join("work");
     fs::create_dir_all(&workdir).expect("workdir");
-    let state = AppState::new(manager(temp.path(), factory.clone(), max_running), TOKEN.to_owned())
+    let state = AppState::new(manager(temp.path(), factory.clone()), TOKEN.to_owned())
         .with_key_store(keys.clone());
     Fixture { temp, workdir, app: router(state.clone()), state, factory, keys }
 }
@@ -225,11 +211,9 @@ fn events_of(snapshot: &Value, kind: &str) -> Vec<Value> {
         .collect()
 }
 
-async fn start(fixture: &Fixture, prompt: &str) -> String {
-    let body = json!({"prompt": prompt, "workdir": fixture.workdir.display().to_string()});
-    let (status, summary) = api(&fixture.app, "POST", "/api/tasks", Some(body)).await;
-    assert_eq!(status, StatusCode::CREATED, "{summary}");
-    summary["id"].as_str().expect("id").to_owned()
+/// Opens a job the way the desk does, and returns its id.
+async fn start(fixture: &Fixture, goal: &str) -> String {
+    fixture.state.tasks().start_job(goal, "").expect("job").id
 }
 
 fn text(text: &str) -> Value {
@@ -280,10 +264,11 @@ async fn info_reports_settings_and_missing_key() {
     assert_eq!(info["api_key"], false);
     assert_eq!(info["desktop"], false);
     assert_eq!(info["mcp"], json!([]));
-    assert_eq!(info["max_running_tasks"], 3);
+    assert!(info.get("max_running_tasks").is_none(), "one job runs at a time");
+    assert_eq!(info["won_per_usd"], 1400.0);
 
     let (status, body) =
-        api(&fixture.app, "POST", "/api/tasks", Some(json!({"prompt": "hi"}))).await;
+        api(&fixture.app, "POST", "/api/thread/messages", Some(json!({"text": "hi"}))).await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(body["error"], "no API key");
 }
@@ -302,7 +287,7 @@ const SECRET: &str = "sk-ant-api03-very-secret-key";
 #[tokio::test]
 async fn saving_and_deleting_the_key_updates_info() {
     let keys = FakeKeys::new();
-    let fixture = fixture_with_keys(factory_for(&keys), 3, keys.clone());
+    let fixture = fixture_with_keys(factory_for(&keys), keys.clone());
     let (_, info) = api(&fixture.app, "GET", "/api/info", None).await;
     assert_eq!(info["api_key"], false);
     assert_eq!(info["key_source"], Value::Null);
@@ -332,7 +317,7 @@ async fn saving_and_deleting_the_key_updates_info() {
 #[tokio::test]
 async fn invalid_keys_are_rejected_without_echoing_them() {
     let keys = FakeKeys::new();
-    let fixture = fixture_with_keys(factory_for(&keys), 3, keys.clone());
+    let fixture = fixture_with_keys(factory_for(&keys), keys.clone());
     for bad in ["", "   ", "sk-ant with space"] {
         let (status, body) = api(&fixture.app, "PUT", "/api/key", Some(json!({"key": bad}))).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{bad:?}");
@@ -358,7 +343,7 @@ async fn key_endpoints_need_the_token() {
 #[tokio::test]
 async fn unsupported_store_points_to_the_environment_variable() {
     let keys = FakeKeys::with(false, false, false);
-    let fixture = fixture_with_keys(factory_for(&keys), 3, keys.clone());
+    let fixture = fixture_with_keys(factory_for(&keys), keys.clone());
     let (_, info) = api(&fixture.app, "GET", "/api/info", None).await;
     assert_eq!(info["can_save_key"], false);
     for (method, body) in [("PUT", Some(json!({"key": SECRET}))), ("DELETE", None)] {
@@ -374,7 +359,7 @@ async fn unsupported_store_points_to_the_environment_variable() {
 #[tokio::test]
 async fn store_failures_never_leak_the_key() {
     let keys = FakeKeys::with(true, false, true);
-    let fixture = fixture_with_keys(factory_for(&keys), 3, keys);
+    let fixture = fixture_with_keys(factory_for(&keys), keys);
     let (status, body) = api(&fixture.app, "PUT", "/api/key", Some(json!({"key": SECRET}))).await;
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
     assert!(!body.to_string().contains(SECRET));
@@ -383,108 +368,36 @@ async fn store_failures_never_leak_the_key() {
 #[tokio::test]
 async fn info_says_when_the_environment_variable_wins() {
     let keys = FakeKeys::with(true, true, false);
-    let fixture = fixture_with_keys(factory_for(&keys), 3, keys);
+    let fixture = fixture_with_keys(factory_for(&keys), keys);
     let (_, info) = api(&fixture.app, "GET", "/api/info", None).await;
     assert_eq!(info["key_source"], "env");
 }
 
 #[tokio::test]
 async fn bad_requests_are_rejected() {
-    let fixture = fixture_with(Arc::new(|| Err("unused".to_owned())));
+    let fixture = fixture_with(Arc::new(|| Err("no key".to_owned())));
     let (status, body) =
-        api(&fixture.app, "POST", "/api/tasks", Some(json!({"prompt": "   "}))).await;
+        api(&fixture.app, "POST", "/api/thread/messages", Some(json!({"text": "   "}))).await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
-    let (status, body) = api(
-        &fixture.app,
-        "POST",
-        "/api/tasks",
-        Some(json!({"prompt": "x", "workdir": "/no/such/dir"})),
-    )
-    .await;
-    assert_eq!(status, StatusCode::BAD_REQUEST);
-    assert!(body["error"].as_str().expect("message").contains("폴더가 없습니다"));
+    // Without a key the message is refused, not stored for nobody to answer.
+    let (status, body) =
+        api(&fixture.app, "POST", "/api/thread/messages", Some(json!({"text": "안녕"}))).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+    assert_eq!(api(&fixture.app, "GET", "/api/thread", None).await.1["entries"], json!([]));
+    assert_eq!(
+        api(&fixture.app, "POST", "/api/pending/99/answer", Some(json!({"answer": "x"}))).await.0,
+        StatusCode::NOT_FOUND
+    );
 
     // A cross-site form post cannot send JSON, so it is refused.
-    let request = Request::post("/api/tasks")
+    let request = Request::post("/api/thread/messages")
         .header(header::AUTHORIZATION, format!("Bearer {TOKEN}"))
         .header(header::CONTENT_TYPE, "text/plain")
-        .body(Body::from(r#"{"prompt":"x"}"#))
+        .body(Body::from(r#"{"text":"x"}"#))
         .expect("request");
     let response = fixture.app.clone().oneshot(request).await.expect("response");
     assert_eq!(response.status(), StatusCode::UNSUPPORTED_MEDIA_TYPE);
     assert_eq!(api(&fixture.app, "GET", "/api/tasks/missing", None).await.0, StatusCode::NOT_FOUND);
-}
-
-#[tokio::test]
-async fn approval_from_the_browser_controls_the_command() {
-    let server = MockServer::start(vec![
-        MockReply::Stream(message_stream(
-            vec![text("Deleting."), shell("rm keep.txt")],
-            "tool_use",
-        )),
-        kairos_llm::testing::report_reply(),
-        MockReply::Stream(message_stream(vec![text("The file was kept.")], "end_turn")),
-    ])
-    .await;
-    let fixture = fixture(&server);
-    fs::write(fixture.workdir.join("keep.txt"), "x").expect("write");
-    let id = start(&fixture, "delete keep.txt").await;
-
-    let waiting = wait_for(&fixture.app, &id, status_is("waiting_approval")).await;
-    let request = &events_of(&waiting, "approval_requested")[0];
-    assert_eq!(request["reasons"], json!(["delete"]));
-    assert!(request["action"].as_str().expect("action").ends_with("rm keep.txt"));
-    let request_id = request["id"].as_u64().expect("request id");
-
-    let path = format!("/api/tasks/{id}/approvals/{request_id}");
-    assert_eq!(
-        api(&fixture.app, "POST", &path, Some(json!({"approved": false}))).await.0,
-        StatusCode::NO_CONTENT
-    );
-    let done = wait_for(&fixture.app, &id, status_is("completed")).await;
-    assert_eq!(
-        api(&fixture.app, "POST", &path, Some(json!({"approved": true}))).await.0,
-        StatusCode::CONFLICT
-    );
-
-    assert!(fixture.workdir.join("keep.txt").exists());
-    assert_eq!(events_of(&done, "approval_resolved")[0]["approved"], false);
-    let finished = &events_of(&done, "finished")[0];
-    assert_eq!(finished["answer"], "The file was kept.");
-    assert!(finished["transcript"].as_str().expect("transcript").ends_with("transcript.json"));
-    // Streaming text is stored merged, one entry per block.
-    assert_eq!(events_of(&done, "text")[0]["text"], "Deleting.");
-
-    let (_, list) = api(&fixture.app, "GET", "/api/tasks", None).await;
-    assert_eq!(list[0]["id"], id.as_str());
-    assert_eq!(list[0]["status"], "completed");
-    assert_eq!(list[0]["turns"], 3, "the call, the report, the closing message");
-}
-
-#[tokio::test]
-async fn questions_are_answered_from_the_browser() {
-    let server = MockServer::start(vec![
-        MockReply::Stream(message_stream(
-            vec![json!({"type": "tool_use", "id": "toolu_q", "name": "ask_user", "input": {"question": "Which year?"}})],
-            "tool_use",
-        )),
-        MockReply::Stream(message_stream(vec![text("Using 2026.")], "end_turn"))])
-    .await;
-    let fixture = fixture(&server);
-    let id = start(&fixture, "make a report").await;
-
-    let waiting = wait_for(&fixture.app, &id, status_is("waiting_answer")).await;
-    let question = &events_of(&waiting, "question_asked")[0];
-    assert_eq!(question["question"], "Which year?");
-    let path = format!("/api/tasks/{id}/answers/{}", question["id"]);
-    assert_eq!(
-        api(&fixture.app, "POST", &path, Some(json!({"answer": "2026"}))).await.0,
-        StatusCode::NO_CONTENT
-    );
-    wait_for(&fixture.app, &id, status_is("completed")).await;
-
-    let results = &server.requests()[1].conversation()[2]["content"];
-    assert_eq!(results[0]["content"], "2026");
 }
 
 #[tokio::test]
@@ -563,155 +476,24 @@ fn token_is_created_once_and_reused() {
     assert_ne!(load_or_create_token(&path).expect("replace"), "short");
 }
 
-#[tokio::test]
-async fn tasks_survive_a_restart_and_can_be_resumed() {
-    let server = MockServer::start(vec![
-        MockReply::Stream(message_stream(
-            vec![json!({"type": "tool_use", "id": "toolu_q", "name": "ask_user", "input": {"question": "Which year?"}})],
-            "tool_use",
-        )),
-        MockReply::Stream(message_stream(vec![text("Finished anyway.")], "end_turn"))])
-    .await;
-    let fixture = fixture(&server);
-    let id = start(&fixture, "make a report").await;
-    wait_for(&fixture.app, &id, status_is("waiting_answer")).await;
-
-    // Shutting down keeps the task as interrupted.
-    fixture.state.tasks().stop_all();
-    let stopped = wait_for(&fixture.app, &id, status_is("interrupted")).await;
-    assert_eq!(events_of(&stopped, "finished").len(), 1);
-    assert!(fixture.task_dir(&id).join("task.json").exists());
-
-    let (app, _state) = fixture.restart();
-    let (_, list) = api(&app, "GET", "/api/tasks", None).await;
-    assert_eq!(list[0]["id"], id.as_str());
-    assert_eq!(list[0]["status"], "interrupted");
-    let (_, loaded) = api(&app, "GET", &format!("/api/tasks/{id}"), None).await;
-    assert_eq!(events_of(&loaded, "question_asked").len(), 1);
-    assert_eq!(events_of(&loaded, "finished").len(), 1);
-
-    let (status, summary) = api(&app, "POST", &format!("/api/tasks/{id}/resume"), None).await;
-    assert_eq!(status, StatusCode::OK, "{summary}");
-    let done = wait_for(&app, &id, status_is("completed")).await;
-    assert_eq!(events_of(&done, "resumed").len(), 1);
-    assert_eq!(done["task"]["turns"], 2);
-    assert_eq!(
-        events_of(&done, "finished").last().expect("finished")["answer"],
-        "Finished anyway."
-    );
-
-    // The unanswered question is closed off before continuing.
-    let messages = server.requests()[1].conversation();
-    assert_eq!(messages[2]["content"][0]["tool_use_id"], "toolu_q");
-    assert_eq!(messages[2]["content"][0]["is_error"], true);
-
-    let (status, _) = api(&app, "POST", &format!("/api/tasks/{id}/resume"), None).await;
-    assert_eq!(status, StatusCode::CONFLICT);
-    let (status, _) = api(&app, "POST", "/api/tasks/nope/resume", None).await;
-    assert_eq!(status, StatusCode::NOT_FOUND);
-}
-
-#[tokio::test]
-async fn tasks_running_when_the_server_died_come_back_interrupted() {
-    let fixture = fixture_with(Arc::new(|| Err("no key".to_owned())));
-    let dir = fixture.task_dir("20261118-090000-0001");
-    fs::create_dir_all(&dir).expect("task dir");
-    let snapshot = json!({
-        "task": {
-            "id": "20261118-090000-0001",
-            "prompt": "tidy up",
-            "workdir": fixture.workdir.display().to_string(),
-            "status": "running",
-            "created_at": "2026-11-18T09:00:00+09:00",
-            "turns": 2,
-            "cost_usd": 0.25,
-            "ask_every_command": false,
-        },
-        "events": [{"type": "turn_started", "turn": 2}],
-    });
-    fs::write(dir.join("task.json"), snapshot.to_string()).expect("write");
-    fs::create_dir_all(fixture.task_dir("broken")).expect("dir");
-    fs::write(fixture.task_dir("broken").join("task.json"), "{").expect("write");
-
-    let (app, _state) = fixture.restart();
-    let (_, list) = api(&app, "GET", "/api/tasks", None).await;
-    assert_eq!(list.as_array().expect("list").len(), 1);
-    assert_eq!(list[0]["status"], "interrupted");
-    let saved: Value =
-        serde_json::from_str(&fs::read_to_string(dir.join("task.json")).expect("read"))
-            .expect("json");
-    assert_eq!(saved["task"]["status"], "interrupted");
-    assert_eq!(events_of(&saved, "finished").len(), 1);
-
-    // Resuming needs an API key.
-    let (status, body) = api(&app, "POST", "/api/tasks/20261118-090000-0001/resume", None).await;
-    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
-    let (_, after) = api(&app, "GET", "/api/tasks/20261118-090000-0001", None).await;
-    assert_eq!(after["task"]["status"], "interrupted");
-}
-
-fn ask_user_reply() -> MockReply {
-    MockReply::Stream(message_stream(
-        vec![
-            json!({"type": "tool_use", "id": "toolu_q", "name": "ask_user", "input": {"question": "Which year?"}}),
-        ],
-        "tool_use",
-    ))
-}
-
-#[tokio::test]
-async fn too_many_active_tasks_are_refused() {
-    let server = MockServer::start(vec![ask_user_reply(), ask_user_reply()]).await;
-    let base_url = server.base_url.clone();
-    let fixture = fixture_limited(
-        Arc::new(move || {
-            let options = ClientOptions {
-                base_url: base_url.clone(),
-                max_retries: 0,
-                initial_backoff: Duration::ZERO,
-            };
-            Client::new("test-key", options).map_err(|e| e.to_string())
-        }),
-        1,
-    );
-    let first = start(&fixture, "first").await;
-    wait_for(&fixture.app, &first, status_is("waiting_answer")).await;
-
-    // A task waiting for an answer still counts as active.
-    let body = json!({"prompt": "second", "workdir": fixture.workdir.display().to_string()});
-    let (status, error) = api(&fixture.app, "POST", "/api/tasks", Some(body)).await;
-    assert_eq!(status, StatusCode::CONFLICT, "{error}");
-    assert!(error["error"].as_str().expect("message").contains("동시에"));
-    let (_, list) = api(&fixture.app, "GET", "/api/tasks", None).await;
-    assert_eq!(list.as_array().expect("list").len(), 1);
-
-    api(&fixture.app, "POST", &format!("/api/tasks/{first}/stop"), None).await;
-    let second = start(&fixture, "second").await;
-    wait_for(&fixture.app, &second, status_is("waiting_answer")).await;
-
-    let (status, _) = api(&fixture.app, "POST", &format!("/api/tasks/{first}/resume"), None).await;
-    assert_eq!(status, StatusCode::CONFLICT);
-    let (_, after) = api(&fixture.app, "GET", &format!("/api/tasks/{first}"), None).await;
-    assert_eq!(after["task"]["status"], "stopped");
-}
-
-fn write_task(fixture: &Fixture, id: &str, status: &str) {
+/// A job as a run of this version leaves it on disk.
+fn write_job(fixture: &Fixture, id: &str, status: &str) {
     let dir = fixture.task_dir(id);
-    fs::create_dir_all(&dir).expect("task dir");
-    let snapshot = json!({
+    fs::create_dir_all(&dir).expect("job dir");
+    let job = json!({
         "task": {
             "id": id,
+            "kind": "job",
             "prompt": "tidy up",
             "workdir": fixture.workdir.display().to_string(),
             "status": status,
             "created_at": "2026-11-18T09:00:00+09:00",
             "turns": 1,
             "cost_usd": 0.1,
-            "ask_every_command": false,
         },
-        "events": [],
+        "job": {"fresh": true},
     });
-    fs::write(dir.join("task.json"), snapshot.to_string()).expect("write");
+    fs::write(dir.join("job.json"), job.to_string()).expect("write");
 }
 
 #[tokio::test]
@@ -720,54 +502,37 @@ async fn resume_is_refused_while_another_run_holds_the_task() {
         Client::new("test-key", ClientOptions::default()).map_err(|e| e.to_string())
     }));
     let id = "20261118-090000-0001";
-    write_task(&fixture, id, "stopped");
+    write_job(&fixture, id, "stopped");
     let (app, _state) = fixture.restart();
 
     let lock = kairos_core::task_lock::TaskLock::try_acquire(&fixture.task_dir(id))
         .expect("io")
         .expect("free");
     let (status, body) = api(&app, "POST", &format!("/api/tasks/{id}/resume"), None).await;
-    assert_eq!(status, StatusCode::CONFLICT, "{body}");
-    let (_, after) = api(&app, "GET", &format!("/api/tasks/{id}"), None).await;
-    assert_eq!(after["task"]["status"], "stopped", "must not be left running");
-
-    // Held by someone else, it cannot be deleted either.
-    assert_eq!(
-        api(&app, "DELETE", &format!("/api/tasks/{id}"), None).await.0,
-        StatusCode::CONFLICT
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let after = wait_for(&app, id, |s| {
+        !s["task"]["status"].as_str().is_some_and(|st| st == "queued" || st == "running")
+    })
+    .await;
+    assert_eq!(after["task"]["status"], "failed", "must not be left running");
+    assert!(
+        events_of(&after, "finished")[0]["message"].as_str().expect("message").contains("다른 곳")
     );
     drop(lock);
-}
 
-#[tokio::test]
-async fn finished_tasks_can_be_deleted() {
-    let server = MockServer::start(vec![ask_user_reply()]).await;
-    let fixture = fixture(&server);
-    let running = start(&fixture, "wait for me").await;
-    wait_for(&fixture.app, &running, status_is("waiting_answer")).await;
-
-    let path = format!("/api/tasks/{running}");
-    let (status, body) = api(&fixture.app, "DELETE", &path, None).await;
-    assert_eq!(status, StatusCode::CONFLICT, "{body}");
-    assert!(fixture.task_dir(&running).exists());
-
-    api(&fixture.app, "POST", &format!("{path}/stop"), None).await;
-    wait_for(&fixture.app, &running, status_is("stopped")).await;
-    let (status, _) = api(&fixture.app, "DELETE", &path, None).await;
-    assert_eq!(status, StatusCode::NO_CONTENT);
-    assert!(!fixture.task_dir(&running).exists());
-    let (_, list) = api(&fixture.app, "GET", "/api/tasks", None).await;
-    assert_eq!(list, json!([]));
-    assert_eq!(api(&fixture.app, "GET", &path, None).await.0, StatusCode::NOT_FOUND);
-    assert_eq!(api(&fixture.app, "DELETE", &path, None).await.0, StatusCode::NOT_FOUND);
-
-    // Ids that are not in the list never reach the file system.
-    fs::create_dir_all(fixture.temp.path().join("data").join("keep")).expect("dir");
-    for id in ["keep", "..%2Fkeep", "..", "%2e%2e"] {
-        let (status, _) = api(&fixture.app, "DELETE", &format!("/api/tasks/{id}"), None).await;
-        assert_ne!(status, StatusCode::NO_CONTENT, "{id}");
-    }
-    assert!(fixture.temp.path().join("data").join("keep").exists());
+    // A job running when the server died comes back interrupted, and can be resumed.
+    write_job(&fixture, "20261118-090000-0002", "running");
+    let (app, _state) = fixture.restart();
+    let (_, snapshot) = api(&app, "GET", "/api/tasks/20261118-090000-0002", None).await;
+    assert_eq!(snapshot["task"]["status"], "interrupted");
+    let (_, window) = api(&app, "GET", "/api/thread", None).await;
+    assert!(
+        window["entries"]
+            .as_array()
+            .expect("entries")
+            .iter()
+            .any(|e| e["event"]["status"] == "interrupted")
+    );
 }
 
 #[tokio::test]
@@ -796,7 +561,6 @@ async fn skills_are_listed_newest_first() {
         dirs,
         temp.path().join("default"),
         Arc::new(|| Err("no key".to_owned())),
-        3,
     );
     let app = router(AppState::new(tasks, TOKEN.to_owned()));
 
@@ -816,159 +580,4 @@ async fn skills_list_is_empty_when_skills_are_off() {
     let (status, list) = api(&fixture.app, "GET", "/api/skills", None).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(list, json!([]));
-}
-
-#[tokio::test]
-async fn a_completed_task_continues_with_a_follow_up_message() {
-    let server = MockServer::start(vec![
-        MockReply::Stream(message_stream(vec![text("First answer.")], "end_turn")),
-        MockReply::Stream(message_stream(vec![text("Second answer.")], "end_turn")),
-        MockReply::Stream(message_stream(vec![text("Third answer.")], "end_turn")),
-    ])
-    .await;
-    let fixture = fixture(&server);
-    let id = start(&fixture, "write a note").await;
-    wait_for(&fixture.app, &id, status_is("completed")).await;
-
-    let path = format!("/api/tasks/{id}/messages");
-    let (status, summary) =
-        api(&fixture.app, "POST", &path, Some(json!({"text": "  make it longer  "}))).await;
-    assert_eq!(status, StatusCode::OK, "{summary}");
-    assert_eq!(summary["status"], "running");
-    let done = wait_for(&fixture.app, &id, |s| {
-        s["task"]["status"] == "completed" && events_of(s, "finished").len() == 2
-    })
-    .await;
-    let messages = events_of(&done, "user_message");
-    assert_eq!(messages.len(), 1);
-    assert_eq!(messages[0]["text"], "make it longer");
-    assert_eq!(done["task"]["turns"], 2);
-    assert_eq!(events_of(&done, "finished").last().expect("finished")["answer"], "Second answer.");
-
-    let request = server.requests()[1].conversation();
-    assert_eq!(request.len(), 3);
-    assert_eq!(request[2]["role"], "user");
-    assert_eq!(request[2]["content"][0]["text"], "make it longer");
-    assert_eq!(request[2]["content"].as_array().expect("content").len(), 1);
-
-    // The conversation survives a restart and can be continued again.
-    let (app, _state) = fixture.restart();
-    let (_, loaded) = api(&app, "GET", &format!("/api/tasks/{id}"), None).await;
-    assert_eq!(events_of(&loaded, "user_message").len(), 1);
-    let (status, _) = api(&app, "POST", &path, Some(json!({"text": "and a title"}))).await;
-    assert_eq!(status, StatusCode::OK);
-    let again =
-        wait_for(&app, &id, |s| events_of(s, "finished").len() == 3 && status_is("completed")(s))
-            .await;
-    assert_eq!(events_of(&again, "user_message").len(), 2);
-    assert_eq!(server.requests()[2].conversation().len(), 5);
-}
-
-#[tokio::test]
-async fn follow_ups_are_validated_and_queued_while_the_task_is_active() {
-    let server = MockServer::start(vec![ask_user_reply()]).await;
-    let fixture = fixture(&server);
-    let id = start(&fixture, "make a report").await;
-    wait_for(&fixture.app, &id, status_is("waiting_answer")).await;
-
-    // While the task is active a message waits in its queue instead of starting a run.
-    let path = format!("/api/tasks/{id}/messages");
-    let (status, _) = api(&fixture.app, "POST", &path, Some(json!({"text": "more"}))).await;
-    assert_eq!(status, StatusCode::OK);
-    let (_, after) = api(&fixture.app, "GET", &format!("/api/tasks/{id}"), None).await;
-    assert!(events_of(&after, "user_message").is_empty());
-    assert_eq!(after["queued"][0]["text"], "more");
-    let queued_id = after["queued"][0]["id"].as_u64().expect("id");
-    let (status, _) = api(&fixture.app, "DELETE", &format!("{path}/{queued_id}"), None).await;
-    assert_eq!(status, StatusCode::NO_CONTENT);
-
-    for text in ["   ".to_owned(), "가".repeat(50_001)] {
-        let (status, _) = api(&fixture.app, "POST", &path, Some(json!({ "text": text }))).await;
-        assert_eq!(status, StatusCode::BAD_REQUEST);
-    }
-    api(&fixture.app, "POST", &format!("/api/tasks/{id}/stop"), None).await;
-    let (status, _) =
-        api(&fixture.app, "POST", "/api/tasks/nope/messages", Some(json!({"text": "x"}))).await;
-    assert_eq!(status, StatusCode::NOT_FOUND);
-    let (_, after) = api(&fixture.app, "GET", &format!("/api/tasks/{id}"), None).await;
-    assert_eq!(after["task"]["status"], "stopped");
-    assert_eq!(after["queued"], json!([]));
-}
-
-#[tokio::test]
-async fn follow_ups_need_a_key_a_free_slot_and_a_free_task() {
-    let fixture = fixture_with(Arc::new(|| Err("no key".to_owned())));
-    let id = "20261118-090000-0001";
-    write_task(&fixture, id, "completed");
-    let (app, _state) = fixture.restart();
-    let path = format!("/api/tasks/{id}/messages");
-    let (status, _) = api(&app, "POST", &path, Some(json!({"text": "more"}))).await;
-    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
-
-    let fixture = fixture_with(Arc::new(|| {
-        Client::new("test-key", ClientOptions::default()).map_err(|e| e.to_string())
-    }));
-    write_task(&fixture, id, "completed");
-    let (app, _state) = fixture.restart();
-    let lock = kairos_core::task_lock::TaskLock::try_acquire(&fixture.task_dir(id))
-        .expect("io")
-        .expect("free");
-    let (status, _) = api(&app, "POST", &path, Some(json!({"text": "more"}))).await;
-    assert_eq!(status, StatusCode::CONFLICT);
-    let (_, after) = api(&app, "GET", &format!("/api/tasks/{id}"), None).await;
-    assert_eq!(after["task"]["status"], "completed", "must not be left running");
-    drop(lock);
-
-    // Without a transcript the first prompt and the message start the conversation.
-    let server =
-        MockServer::start(vec![MockReply::Stream(message_stream(vec![text("ok")], "end_turn"))])
-            .await;
-    let second = self::fixture(&server);
-    write_task(&second, id, "failed");
-    let (app, _state) = second.restart();
-    let (status, _) = api(&app, "POST", &path, Some(json!({"text": "try again"}))).await;
-    assert_eq!(status, StatusCode::OK);
-    wait_for(&app, id, status_is("completed")).await;
-    let sent = server.requests()[0].conversation();
-    assert_eq!(sent[0]["content"][0]["text"], "tidy up");
-    assert_eq!(sent[0]["content"][1]["text"], "try again");
-}
-
-#[tokio::test]
-async fn follow_ups_respect_the_running_task_limit() {
-    let server = MockServer::start(vec![ask_user_reply()]).await;
-    let fixture = {
-        let base_url = server.base_url.clone();
-        fixture_limited(
-            Arc::new(move || {
-                let options = ClientOptions {
-                    base_url: base_url.clone(),
-                    max_retries: 0,
-                    initial_backoff: Duration::ZERO,
-                };
-                Client::new("test-key", options).map_err(|e| e.to_string())
-            }),
-            1,
-        )
-    };
-    write_task(&fixture, "20261118-090000-0001", "completed");
-    let state =
-        AppState::new(manager(fixture.temp.path(), fixture.factory.clone(), 1), TOKEN.to_owned())
-            .with_key_store(fixture.keys.clone());
-    let app = router(state);
-    let busy = {
-        let body = json!({"prompt": "busy", "workdir": fixture.workdir.display().to_string()});
-        let (_, summary) = api(&app, "POST", "/api/tasks", Some(body)).await;
-        summary["id"].as_str().expect("id").to_owned()
-    };
-    wait_for(&app, &busy, status_is("waiting_answer")).await;
-    let (status, error) = api(
-        &app,
-        "POST",
-        "/api/tasks/20261118-090000-0001/messages",
-        Some(json!({"text": "more"})),
-    )
-    .await;
-    assert_eq!(status, StatusCode::CONFLICT, "{error}");
-    assert!(error["error"].as_str().expect("message").contains("동시에"));
 }

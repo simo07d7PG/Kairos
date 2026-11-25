@@ -16,7 +16,6 @@ their status.
 | `crates/kairos-server` | HTTP/SSE API, task manager, embedded web UI |
 | `crates/kairos-cli` | `kairos` command-line tool |
 | `crates/kairos-app` | Tauri 2 desktop app; runs the server in-process |
-| `crates/kairos-sandbox` | MXC isolation checks (`kairos lab sandbox`) |
 | `web/` | React 19 + Vite + TypeScript UI, plain CSS, no UI libraries |
 
 ## Rules

@@ -12,7 +12,7 @@ use std::{
 
 use kairos_core::{
     DataDirs,
-    agent::{self, AgentEvent, ApprovalRequest, Host, Outcome, Settings, Task},
+    agent::{self, AgentEvent, ApprovalRequest, Asked, Decision, Host, Outcome, Settings, Task},
     config::{
         ApprovalCategory, DesktopApproval, Effort, McpApproval, MemoryApproval, ShellApproval,
     },
@@ -137,13 +137,13 @@ impl Host for TestHost {
         self.events.lock().unwrap_or_else(PoisonError::into_inner).push(format!("{event:?}"));
     }
 
-    async fn approve(&self, request: &ApprovalRequest) -> bool {
+    async fn decide(&self, request: &ApprovalRequest) -> Decision {
         self.approvals.lock().unwrap_or_else(PoisonError::into_inner).push(request.clone());
-        !self.deny
+        if !self.deny { Decision::Allow } else { Decision::Deny }
     }
 
-    async fn ask(&self, _question: &str) -> Option<String> {
-        None
+    async fn ask(&self, _question: &str) -> Asked {
+        Asked::Unavailable
     }
 
     fn screen_use(&self, active: bool) {
@@ -172,13 +172,13 @@ fn fixture_with(desktop: FakeDesktop) -> Fixture {
         model: "claude-opus-5-5".to_owned(),
         effort: Effort::High,
         max_tokens: 64_000,
-        max_turns: 10,
         refusal_fallback: false,
         shell_timeout: Duration::from_secs(60),
         shell_approval: ShellApproval::Auto,
         require_approval: vec![ApprovalCategory::Delete],
         per_task_usd: 5.0,
         daily_usd: 20.0,
+        won_per_usd: 1400.0,
         desktop_approval: DesktopApproval::AskOnce,
         sensitive_windows: vec!["Bitwarden".to_owned()],
         mcp_approval: Default::default(),
@@ -187,9 +187,6 @@ fn fixture_with(desktop: FakeDesktop) -> Fixture {
         compact_at_tokens: 150_000,
         max_images: 20,
         memory_approval: MemoryApproval::Guarded,
-        small_model: "claude-haiku-5-5".to_owned(),
-        auto_title: false,
-        agents: Default::default(),
         security: Default::default(),
     };
     Fixture {
@@ -231,7 +228,6 @@ async fn run_task(
         web: fixture.web,
         memory: fixture.memory.then(|| fixture.dirs.memories.clone()),
         skills: fixture.skills.then(|| fixture.dirs.skills.clone()),
-        proactive: false,
         wsl: None,
         ..testing::toolbox()
     };
@@ -329,7 +325,7 @@ async fn batch_runs_in_order_with_one_approval() {
         server.requests()[0].body["system"][0]["text"]
             .as_str()
             .expect("system")
-            .contains("# Screen")
+            .contains("# Web and screen")
     );
     assert!(
         host.events()
@@ -475,12 +471,6 @@ async fn models_without_the_toolset_get_no_screen_tools() {
     run(&fixture, &server, &TestHost::default()).await;
     let types = tool_types(&server);
     assert!(!types.iter().any(|t| t.starts_with("computer") || t == "ui_elements"), "{types:?}");
-    assert!(
-        !server.requests()[0].body["system"][0]["text"]
-            .as_str()
-            .expect("system")
-            .contains("# Screen")
-    );
 }
 
 #[tokio::test]
@@ -1078,7 +1068,6 @@ async fn screen_use_ends_when_the_run_is_dropped_while_it_holds_the_screen() {
         web: false,
         memory: None,
         skills: None,
-        proactive: false,
         wsl: None,
         ..testing::toolbox()
     };

@@ -31,99 +31,39 @@ pub struct Config {
     pub mcp: McpConfig,
     pub app: AppConfig,
     pub notifications: NotificationsConfig,
-    pub proactive: ProactiveConfig,
-    pub agents: AgentsConfig,
     pub voice: VoiceConfig,
-    pub remote: RemoteConfig,
+    /// The heartbeat of earlier versions; removed.
+    #[serde(skip_serializing)]
+    pub proactive: Retired,
+    /// Helper agents (`delegate`) of earlier versions; removed.
+    #[serde(skip_serializing)]
+    pub agents: Retired,
+    /// Phone access over the LAN of earlier versions; removed.
+    #[serde(skip_serializing)]
+    pub remote: Retired,
 }
 
-/// Helper agents: how many may work at once and what they may spend effort on.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct AgentsConfig {
-    /// Helpers that run at the same time.
-    pub max_parallel: u32,
-    /// Helpers one run may start in total.
-    pub max_per_task: u32,
-    /// Most model turns one helper may take.
-    pub max_turns: u32,
-    /// Model for helpers; empty means the task's own model.
-    pub model: String,
-    /// Effort for helpers: `same` (as the task) or `low`, `medium`, `high`, `xhigh`, `max`.
-    pub effort: String,
-}
+/// A section or key of a config file written by an earlier version that this one no longer
+/// uses. It still parses (the sections deny unknown keys), whatever it holds, and nothing
+/// reads it; saving through the settings leaves it in the file as it was.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Retired;
 
-impl Default for AgentsConfig {
-    fn default() -> Self {
-        Self {
-            max_parallel: 3,
-            max_per_task: 8,
-            max_turns: 25,
-            model: String::new(),
-            effort: "same".to_owned(),
-        }
+impl<'de> Deserialize<'de> for Retired {
+    fn deserialize<D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<Self, D::Error> {
+        serde::de::IgnoredAny::deserialize(deserializer)?;
+        Ok(Self)
     }
 }
 
-impl AgentsConfig {
-    /// The helper effort, or `None` to follow the task.
-    pub fn effort_override(&self) -> Option<Effort> {
-        self.effort.parse().ok()
-    }
-}
-
-/// Whether and how far Kairos acts on its own.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum ProactiveMode {
-    /// No periodic check.
-    Off,
-    /// Checks now and then; may add suggestions and send one question or note.
-    Suggest,
-    /// Like `suggest`, and may also start a task itself (within tight limits).
-    Act,
-}
-
-impl ProactiveMode {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Off => "off",
-            Self::Suggest => "suggest",
-            Self::Act => "act",
-        }
-    }
-}
-
-/// The heartbeat: a periodic, cheap look at what changed.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct ProactiveConfig {
-    pub mode: ProactiveMode,
-    /// Minutes between checks (15 or more).
-    pub interval_minutes: u32,
-    /// Most the heartbeat itself may spend per day, in US dollars.
-    pub daily_usd: f64,
-    /// Suggestions plus questions or notes it may add per day.
-    pub max_per_day: u32,
-    /// Per-task budget for tasks it starts itself (`act` mode).
-    pub act_task_usd: f64,
-    /// Tasks it may start per day (`act` mode).
-    pub act_max_per_day: u32,
-    /// Per-task budget for watcher checks.
-    pub check_task_usd: f64,
-}
-
-impl Default for ProactiveConfig {
-    fn default() -> Self {
-        Self {
-            mode: ProactiveMode::Off,
-            interval_minutes: 60,
-            daily_usd: 0.50,
-            max_per_day: 3,
-            act_task_usd: 1.0,
-            act_max_per_day: 2,
-            check_task_usd: 0.50,
-        }
+impl Serialize for Retired {
+    fn serialize<S: serde::Serializer>(
+        &self,
+        serializer: S,
+    ) -> std::result::Result<S::Ok, S::Error> {
+        serializer.serialize_none()
     }
 }
 
@@ -148,69 +88,6 @@ impl Default for VoiceConfig {
     }
 }
 
-/// How the remote listener protects the connection.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum RemoteTls {
-    /// A certificate Kairos makes for itself; the phone shows a warning once.
-    #[default]
-    SelfSigned,
-    /// A certificate and key the user supplies (`cert_file`, `key_file`).
-    Files,
-    /// Plain HTTP. Only for use behind a VPN or tunnel that already encrypts the traffic.
-    Off,
-}
-
-impl RemoteTls {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::SelfSigned => "self_signed",
-            Self::Files => "files",
-            Self::Off => "off",
-        }
-    }
-}
-
-/// Access from a phone or another computer. Off by default: nothing then listens beyond loopback.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct RemoteConfig {
-    /// Listen for paired devices.
-    pub enabled: bool,
-    /// Address and port of the remote listener, separate from `server.bind`. All interfaces by
-    /// default; use one interface's address (a VPN's, for example) to limit it.
-    pub bind: SocketAddr,
-    pub tls: RemoteTls,
-    /// PEM certificate (chain) for `tls = "files"`.
-    pub cert_file: String,
-    /// PEM private key for `tls = "files"`.
-    pub key_file: String,
-    /// Host names besides IP addresses, `localhost` and this computer's name that the listener
-    /// answers to (a VPN or tunnel name).
-    pub hosts: Vec<String>,
-}
-
-impl Default for RemoteConfig {
-    fn default() -> Self {
-        Self {
-            enabled: false,
-            bind: SocketAddr::from((Ipv4Addr::UNSPECIFIED, 7879)),
-            tls: RemoteTls::SelfSigned,
-            cert_file: String::new(),
-            key_file: String::new(),
-            hosts: Vec::new(),
-        }
-    }
-}
-
-/// Whether `host` is a plausible DNS name for `remote.hosts`.
-pub fn valid_host_name(host: &str) -> bool {
-    !host.is_empty()
-        && host.len() <= 253
-        && !host.starts_with(['.', '-'])
-        && host.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '.'))
-}
-
 /// How the desktop app behaves around its window.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -222,9 +99,9 @@ pub struct AppConfig {
     pub autostart: bool,
     /// Global shortcut that opens the quick-entry window; empty turns it off.
     pub quick_shortcut: String,
-    /// HTTPS address of a small JSON file that names the newest version. Empty (the default)
-    /// means Kairos never looks for a new version and makes no request for it.
-    pub update_url: String,
+    /// The update check of earlier versions; removed.
+    #[serde(skip_serializing)]
+    pub update_url: Retired,
 }
 
 impl Default for AppConfig {
@@ -233,34 +110,9 @@ impl Default for AppConfig {
             close_to_tray: true,
             autostart: false,
             quick_shortcut: "Ctrl+Alt+Space".to_owned(),
-            update_url: String::new(),
+            update_url: Retired,
         }
     }
-}
-
-/// Longest address accepted for `app.update_url` and for a download link in a manifest.
-pub const MAX_URL_LEN: usize = 2048;
-
-/// Whether `text` is a plain `https://host/...` address: no spaces or control characters, no
-/// user name or password, a host, and a sane length. Anything else is refused.
-pub fn check_https_url(text: &str) -> Result<(), &'static str> {
-    let Some(rest) = text.strip_prefix("https://") else {
-        return Err("https:// 로 시작하는 주소만 쓸 수 있습니다.");
-    };
-    if text.len() > MAX_URL_LEN {
-        return Err("주소가 너무 깁니다.");
-    }
-    if text.chars().any(|c| c.is_whitespace() || c.is_control()) {
-        return Err("주소에 공백이나 제어 문자를 쓸 수 없습니다.");
-    }
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
-    if authority.is_empty() || authority.starts_with('.') || authority.starts_with(':') {
-        return Err("주소에 호스트 이름이 없습니다.");
-    }
-    if authority.contains('@') {
-        return Err("주소에 사용자 이름이나 비밀번호를 넣을 수 없습니다.");
-    }
-    Ok(())
 }
 
 /// When Kairos tells the user something with a toast (or a browser
@@ -311,18 +163,20 @@ pub struct LlmConfig {
     pub base_url: String,
     /// Output limit per response, thinking included.
     pub max_tokens: u32,
-    /// Most model turns one task may take.
-    pub max_turns: u32,
+    /// The turn cap of earlier versions; jobs have none and the desk has its own limits.
+    #[serde(skip_serializing)]
+    pub max_turns: Retired,
     /// Retry a request on another model when safety classifiers decline it.
     pub refusal_fallback: bool,
     /// Summarize older turns once the input reaches this many tokens
     /// (at least 50000); 0 turns compaction off.
     pub compact_at_tokens: u32,
-    /// Cheap model for small side requests such as conversation titles.
-    pub small_model: String,
-    /// Name new conversations with one small request to `small_model`. Off by default: the
-    /// first line of the request is a good enough title, and a small request costs money.
-    pub auto_title: bool,
+    /// The title model of earlier versions; removed.
+    #[serde(skip_serializing)]
+    pub small_model: Retired,
+    /// Generated conversation titles of earlier versions; removed.
+    #[serde(skip_serializing)]
+    pub auto_title: Retired,
 }
 
 impl Default for LlmConfig {
@@ -332,11 +186,11 @@ impl Default for LlmConfig {
             effort: Effort::High,
             base_url: "https://api.anthropic.com".to_owned(),
             max_tokens: 64_000,
-            max_turns: 60,
+            max_turns: Retired,
             refusal_fallback: true,
             compact_at_tokens: 150_000,
-            small_model: "claude-haiku-5-5".to_owned(),
-            auto_title: false,
+            small_model: Retired,
+            auto_title: Retired,
         }
     }
 }
@@ -382,13 +236,17 @@ impl std::str::FromStr for Effort {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct BudgetConfig {
+    /// The hard ceiling for one day, in US dollars.
     pub daily_usd: f64,
+    /// A job stops at each multiple of this and asks whether to go on (the checkpoint).
     pub per_task_usd: f64,
+    /// Won per US dollar, for the amounts Kairos says aloud. Only an estimate.
+    pub won_per_usd: f64,
 }
 
 impl Default for BudgetConfig {
     fn default() -> Self {
-        Self { daily_usd: 20.0, per_task_usd: 5.0 }
+        Self { daily_usd: 20.0, per_task_usd: 5.0, won_per_usd: 1400.0 }
     }
 }
 
@@ -397,13 +255,14 @@ impl Default for BudgetConfig {
 pub struct ServerConfig {
     /// Address the API server listens on. Loopback by default.
     pub bind: SocketAddr,
-    /// Most tasks that may run at the same time.
-    pub max_running_tasks: usize,
+    /// Concurrent tasks of earlier versions; one job runs at a time now.
+    #[serde(skip_serializing)]
+    pub max_running_tasks: Retired,
 }
 
 impl Default for ServerConfig {
     fn default() -> Self {
-        Self { bind: SocketAddr::from((Ipv4Addr::LOCALHOST, 7878)), max_running_tasks: 3 }
+        Self { bind: SocketAddr::from((Ipv4Addr::LOCALHOST, 7878)), max_running_tasks: Retired }
     }
 }
 
@@ -489,15 +348,16 @@ pub struct PolicyConfig {
     /// Commands that touch Kairos's own state (data folder, config file,
     /// access token, local API) always need approval.
     pub protect_state: bool,
-    /// Compare the files that grant power (rules, schedules, watchers,
-    /// config, skills, memory) after commands that run code.
+    /// Compare the files that grant power (rules, schedules, config, skills,
+    /// memory) after commands that run code.
     pub tamper_check: bool,
-    /// Run shell commands in process isolation where this PC supports it.
-    pub isolation: IsolationMode,
-    /// What isolated commands may reach on the network.
-    pub isolation_network: IsolationNetwork,
-    /// Hosts allowed when `isolation_network` is `listed`.
-    pub isolation_hosts: Vec<String>,
+    /// Process isolation of earlier versions; removed: Kairos works on his PC, not in a box.
+    #[serde(skip_serializing)]
+    pub isolation: Retired,
+    #[serde(skip_serializing)]
+    pub isolation_network: Retired,
+    #[serde(skip_serializing)]
+    pub isolation_hosts: Retired,
 }
 
 /// How closely shell commands are read.
@@ -508,25 +368,6 @@ pub enum ClassifierMode {
     Extended,
     /// Only well-known programs and phrases.
     Basic,
-}
-
-/// Whether shell commands run in process isolation.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum IsolationMode {
-    /// Use it when this PC supports it.
-    Auto,
-    Off,
-}
-
-/// Network access for isolated commands.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum IsolationNetwork {
-    Allow,
-    /// Only the hosts in `isolation_hosts`.
-    Listed,
-    Deny,
 }
 
 impl Default for PolicyConfig {
@@ -559,9 +400,9 @@ impl Default for PolicyConfig {
             classifier: ClassifierMode::Extended,
             protect_state: true,
             tamper_check: true,
-            isolation: IsolationMode::Auto,
-            isolation_network: IsolationNetwork::Allow,
-            isolation_hosts: Vec::new(),
+            isolation: Retired,
+            isolation_network: Retired,
+            isolation_hosts: Retired,
         }
     }
 }
@@ -808,51 +649,6 @@ impl Config {
                 format!("llm.max_tokens must be between 1 and 128000, got {}", self.llm.max_tokens),
             );
         }
-        if self.server.max_running_tasks == 0 {
-            add(
-                "server.max_running_tasks",
-                "server.max_running_tasks must be at least 1".to_owned(),
-            );
-        }
-        if self.llm.max_turns == 0 {
-            add("llm.max_turns", "llm.max_turns must be at least 1".to_owned());
-        }
-        if !(1..=16).contains(&self.agents.max_parallel) {
-            add(
-                "agents.max_parallel",
-                format!(
-                    "agents.max_parallel must be between 1 and 16, got {}",
-                    self.agents.max_parallel
-                ),
-            );
-        }
-        if !(1..=64).contains(&self.agents.max_per_task) {
-            add(
-                "agents.max_per_task",
-                format!(
-                    "agents.max_per_task must be between 1 and 64, got {}",
-                    self.agents.max_per_task
-                ),
-            );
-        }
-        if !(1..=1000).contains(&self.agents.max_turns) {
-            add(
-                "agents.max_turns",
-                format!(
-                    "agents.max_turns must be between 1 and 1000, got {}",
-                    self.agents.max_turns
-                ),
-            );
-        }
-        if self.agents.effort != "same" && self.agents.effort.parse::<Effort>().is_err() {
-            add(
-                "agents.effort",
-                format!(
-                    "agents.effort must be same, low, medium, high, xhigh or max, got {:?}",
-                    self.agents.effort
-                ),
-            );
-        }
         if self.llm.compact_at_tokens != 0 && self.llm.compact_at_tokens < 50_000 {
             add(
                 "llm.compact_at_tokens",
@@ -942,81 +738,19 @@ impl Config {
                 ),
             );
         }
-        let host_ok = |host: &str| {
-            !host.is_empty()
-                && host.len() <= 253
-                && host.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '.'))
-        };
-        if !self.policy.isolation_hosts.iter().all(|host| host_ok(host)) {
-            add(
-                "policy.isolation_hosts",
-                "policy.isolation_hosts must be host names (letters, digits, '-' and '.')"
-                    .to_owned(),
-            );
-        }
         if !VOICE_LANGUAGES.contains(&self.voice.language.as_str()) {
             add("voice.language", "voice.language must be auto, ko-KR or en-US".to_owned());
-        }
-        if self.remote.enabled
-            && self.remote.bind.port() == self.server.bind.port()
-            && (self.remote.bind.ip().is_unspecified()
-                || self.server.bind.ip().is_unspecified()
-                || self.remote.bind.ip() == self.server.bind.ip())
-        {
-            add("remote.bind", "remote.bind must use a different port than server.bind".to_owned());
-        }
-        if self.remote.tls == RemoteTls::Files
-            && (self.remote.cert_file.trim().is_empty() || self.remote.key_file.trim().is_empty())
-        {
-            add(
-                "remote.cert_file",
-                "remote.cert_file and remote.key_file are needed for tls = \"files\"".to_owned(),
-            );
-        }
-        if !self.remote.hosts.iter().all(|host| valid_host_name(host)) {
-            add(
-                "remote.hosts",
-                "remote.hosts must be host names (letters, digits, '-' and '.')".to_owned(),
-            );
         }
         if let Err(message) = crate::notify::parse_shortcut(&self.app.quick_shortcut) {
             add("app.quick_shortcut", format!("app.quick_shortcut: {message}"));
         }
-        if !self.app.update_url.is_empty()
-            && let Err(message) = check_https_url(&self.app.update_url)
-        {
-            add("app.update_url", format!("app.update_url: {message}"));
-        }
         if let Err(message) = crate::notify::QuietHours::parse(&self.notifications.quiet_hours) {
             add("notifications.quiet_hours", format!("notifications.quiet_hours: {message}"));
         }
-        if !(15..=1440).contains(&self.proactive.interval_minutes) {
-            add(
-                "proactive.interval_minutes",
-                format!(
-                    "proactive.interval_minutes must be between 15 and 1440, got {}",
-                    self.proactive.interval_minutes
-                ),
-            );
-        }
-        if !(1..=20).contains(&self.proactive.max_per_day) {
-            add(
-                "proactive.max_per_day",
-                "proactive.max_per_day must be between 1 and 20".to_owned(),
-            );
-        }
-        if !(1..=20).contains(&self.proactive.act_max_per_day) {
-            add(
-                "proactive.act_max_per_day",
-                "proactive.act_max_per_day must be between 1 and 20".to_owned(),
-            );
-        }
         for (name, value) in [
-            ("proactive.daily_usd", self.proactive.daily_usd),
-            ("proactive.act_task_usd", self.proactive.act_task_usd),
-            ("proactive.check_task_usd", self.proactive.check_task_usd),
             ("budget.daily_usd", self.budget.daily_usd),
             ("budget.per_task_usd", self.budget.per_task_usd),
+            ("budget.won_per_usd", self.budget.won_per_usd),
         ] {
             if !value.is_finite() || value <= 0.0 {
                 add(name, format!("{name} must be a positive number, got {value}"));
@@ -1166,38 +900,54 @@ mod tests {
         Config::from_toml_str(text)
     }
 
-    #[test]
-    fn remote_access_is_off_by_default_and_old_configs_still_load() {
-        let config = Config::default();
-        assert!(!config.remote.enabled);
-        assert_eq!(config.remote.tls, RemoteTls::SelfSigned);
-        assert_ne!(config.remote.bind.port(), config.server.bind.port());
-        assert_eq!(config.validate(), Ok(()));
-        // A file from before the section existed.
-        let old = parse("[server]\nbind = \"127.0.0.1:9000\"").expect("parses");
-        assert!(!old.remote.enabled);
-        let on = parse(
-            "[remote]\nenabled = true\nbind = \"192.168.0.5:8443\"\ntls = \"off\"\nhosts = [\"pc.tailnet.example\"]",
-        )
-        .expect("parses");
-        assert!(on.remote.enabled);
-        assert_eq!(on.remote.tls, RemoteTls::Off);
-        assert_eq!(on.remote.hosts, ["pc.tailnet.example"]);
-    }
+    /// A config file as an earlier version wrote it, with every section and key this one
+    /// retired: it loads, and the retired parts change nothing.
+    const BEFORE_WP3: &str = r#"
+[llm]
+model = "claude-opus-5-5"
+max_turns = 80
+small_model = "claude-haiku-5-5"
+auto_title = true
+[server]
+bind = "127.0.0.1:7878"
+max_running_tasks = 3
+[policy]
+isolation = "auto"
+isolation_network = "listed"
+isolation_hosts = ["github.com"]
+[app]
+update_url = "https://example.com/kairos/latest.json"
+[proactive]
+mode = "act"
+interval_minutes = 30
+daily_usd = 0.5
+[agents]
+max_parallel = 4
+effort = "same"
+[remote]
+enabled = true
+bind = "0.0.0.0:7879"
+tls = "self_signed"
+hosts = ["pc.tailnet.example"]
+"#;
 
     #[test]
-    fn remote_settings_are_checked() {
-        let same = Config::issues_in_toml_str("[remote]\nenabled = true\nbind = \"0.0.0.0:7878\"");
-        assert_eq!(same.len(), 1);
-        assert_eq!(same[0].key, "remote.bind");
-        let files = Config::issues_in_toml_str("[remote]\ntls = \"files\"");
-        assert_eq!(files[0].key, "remote.cert_file");
-        assert!(
-            parse("[remote]\ntls = \"files\"\ncert_file = \"a.pem\"\nkey_file = \"b.pem\"").is_ok()
-        );
-        let host = Config::issues_in_toml_str("[remote]\nhosts = [\"bad host\"]");
-        assert_eq!(host[0].key, "remote.hosts");
-        assert!(parse("[remote]\ntls = \"plain\"").is_err());
+    fn a_config_from_before_the_sessions_package_still_loads() {
+        let old = parse(BEFORE_WP3).expect("the old file loads");
+        assert_eq!(old.llm.model, "claude-opus-5-5");
+        assert_eq!(old.server.bind.to_string(), "127.0.0.1:7878");
+        let mut expected = Config::default();
+        expected.llm.model = old.llm.model.clone();
+        assert_eq!(old, expected, "retired keys change nothing");
+        assert!(Config::issues_in_toml_str(BEFORE_WP3).is_empty());
+        // Saving never writes them back.
+        let saved = toml::to_string(&old).expect("serializes");
+        for gone in ["[proactive]", "[agents]", "[remote]", "update_url", "max_turns", "isolation"]
+        {
+            assert!(!saved.contains(gone), "{gone} in {saved}");
+        }
+        // Unknown keys are still refused inside a live section.
+        assert!(parse("[llm]\nmodle = \"x\"").is_err());
     }
 
     #[test]
@@ -1226,11 +976,7 @@ mod tests {
         assert_eq!(config.policy.shell, ShellApproval::Auto);
         assert_eq!(config.llm.max_tokens, 64_000);
         assert!(config.llm.refusal_fallback);
-        assert_eq!(config.llm.small_model, "claude-haiku-5-5");
-        // The side requests to the small model are opt-in.
-        assert!(!config.llm.auto_title);
-        assert!(parse("[llm]\nauto_title = true").expect("parses").llm.auto_title);
-        assert_eq!(config.proactive.mode, ProactiveMode::Off);
+        assert_eq!(config.budget.won_per_usd, 1400.0);
         assert_eq!(config.tools.shell_timeout_secs, 120);
         assert_eq!(config.tools.max_images, 20);
         assert_eq!(config.policy.memory, MemoryApproval::Guarded);
@@ -1243,9 +989,6 @@ mod tests {
         let config = Config::default();
         assert_eq!(config.policy.classifier, ClassifierMode::Extended);
         assert!(config.policy.protect_state && config.policy.tamper_check);
-        assert_eq!(config.policy.isolation, IsolationMode::Auto);
-        assert_eq!(config.policy.isolation_network, IsolationNetwork::Allow);
-        assert!(config.policy.isolation_hosts.is_empty());
         // A file from before these settings existed.
         let old = parse("[policy]\nshell = \"ask\"\nrequire_approval = [\"delete\"]\n")
             .expect("old file");
@@ -1253,16 +996,11 @@ mod tests {
         assert_eq!(old.policy.classifier, ClassifierMode::Extended);
         assert!(old.policy.protect_state);
         let custom = parse(
-            "[policy]\nclassifier = \"basic\"\nprotect_state = false\ntamper_check = false\nisolation = \"off\"\nisolation_network = \"listed\"\nisolation_hosts = [\"github.com\"]\n",
+            "[policy]\nclassifier = \"basic\"\nprotect_state = false\ntamper_check = false\n",
         )
         .expect("new settings");
         assert_eq!(custom.policy.classifier, ClassifierMode::Basic);
         assert!(!custom.policy.protect_state && !custom.policy.tamper_check);
-        assert_eq!(custom.policy.isolation, IsolationMode::Off);
-        assert_eq!(custom.policy.isolation_network, IsolationNetwork::Listed);
-        assert_eq!(custom.policy.isolation_hosts, ["github.com"]);
-        assert!(parse("[policy]\nisolation_hosts = [\"bad host!\"]").is_err());
-        assert!(parse("[policy]\nisolation = \"maybe\"").is_err());
     }
 
     #[test]
@@ -1362,29 +1100,6 @@ mod tests {
     }
 
     #[test]
-    fn update_url_is_empty_by_default_and_must_be_https() {
-        assert_eq!(Config::default().app.update_url, "");
-        let ok = parse("[app]\nupdate_url = \"https://example.com/kairos/latest.json\"")
-            .expect("https is fine");
-        assert_eq!(ok.app.update_url, "https://example.com/kairos/latest.json");
-        assert!(parse("[app]\nupdate_url = \"\"").is_ok());
-        for bad in [
-            "http://example.com/latest.json",
-            "ftp://example.com/latest.json",
-            "https://",
-            "https:///latest.json",
-            "https://user:pw@example.com/latest.json",
-            "https://example.com/a b.json",
-            "example.com/latest.json",
-        ] {
-            let text = format!("[app]\nupdate_url = \"{bad}\"");
-            assert!(matches!(parse(&text), Err(ConfigTextError::Invalid(_))), "{bad}");
-        }
-        let long = format!("https://example.com/{}", "a".repeat(MAX_URL_LEN));
-        assert!(check_https_url(&long).is_err());
-    }
-
-    #[test]
     fn files_from_before_the_app_settings_still_load() {
         let old = "[llm]\nmodel = \"claude-opus-5-5\"\n[budget]\ndaily_usd = 10.0\n[tools]\ndesktop = false\n";
         let config = parse(old).expect("old file loads");
@@ -1431,11 +1146,6 @@ mod tests {
         ));
         assert!(matches!(parse("[llm]\nmodel = \" \""), Err(ConfigTextError::Invalid(_))));
         assert!(matches!(parse("[llm]\nmax_tokens = 0"), Err(ConfigTextError::Invalid(_))));
-        assert!(matches!(parse("[llm]\nmax_turns = 0"), Err(ConfigTextError::Invalid(_))));
-        assert!(matches!(
-            parse("[server]\nmax_running_tasks = 0"),
-            Err(ConfigTextError::Invalid(_))
-        ));
         assert!(matches!(
             parse("[llm]\ncompact_at_tokens = 1000"),
             Err(ConfigTextError::Invalid(_))

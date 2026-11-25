@@ -90,7 +90,17 @@ struct Fixture {
     temp: tempfile::TempDir,
     workdir: PathBuf,
     app: Router,
+    state: AppState,
     opener: Arc<FakeOpener>,
+    loops: Vec<tokio::task::JoinHandle<()>>,
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        for task in &self.loops {
+            task.abort();
+        }
+    }
 }
 
 impl Fixture {
@@ -116,13 +126,13 @@ fn settings() -> Settings {
         model: "claude-opus-5-5".to_owned(),
         effort: Effort::High,
         max_tokens: 64_000,
-        max_turns: 10,
         refusal_fallback: false,
         shell_timeout: Duration::from_secs(60),
         shell_approval: ShellApproval::Auto,
         require_approval: vec![ApprovalCategory::Delete, ApprovalCategory::Send],
         per_task_usd: 5.0,
         daily_usd: 20.0,
+        won_per_usd: 1400.0,
         desktop_approval: DesktopApproval::AskOnce,
         sensitive_windows: Vec::new(),
         mcp_approval: Default::default(),
@@ -131,9 +141,6 @@ fn settings() -> Settings {
         compact_at_tokens: 150_000,
         max_images: 20,
         memory_approval: kairos_core::config::MemoryApproval::Guarded,
-        small_model: "claude-haiku-5-5".to_owned(),
-        auto_title: false,
-        agents: Default::default(),
         security: Default::default(),
     }
 }
@@ -153,20 +160,15 @@ fn fixture(server: Option<&MockServer>, picker: Option<Arc<FakePicker>>) -> Fixt
     fs::create_dir_all(&workdir).expect("workdir");
     let dirs = DataDirs::new(temp.path().join("data"));
     dirs.ensure().expect("dirs");
-    let manager = TaskManager::new(
-        settings(),
-        testing::toolbox(),
-        dirs,
-        temp.path().join("default"),
-        factory(server),
-        3,
-    );
+    let manager =
+        TaskManager::new(settings(), testing::toolbox(), dirs, workdir.clone(), factory(server));
     let opener = Arc::new(FakeOpener::default());
     let mut state = AppState::new(manager, TOKEN.to_owned()).with_opener(opener.clone());
     if let Some(picker) = picker {
         state = state.with_folder_picker(picker);
     }
-    Fixture { temp, workdir, app: router(state), opener }
+    let loops = state.tasks_arc().spawn_loops();
+    Fixture { temp, workdir, app: router(state.clone()), state, opener, loops }
 }
 
 async fn request(
@@ -246,13 +248,27 @@ fn done_reply(answer: &str) -> MockReply {
     MockReply::Stream(message_stream(vec![json!({"type": "text", "text": answer})], "end_turn"))
 }
 
-async fn start_with(fixture: &Fixture, prompt: &str, uploads: &[&str]) -> (StatusCode, Value) {
-    let body = json!({
-        "prompt": prompt,
-        "workdir": fixture.workdir.display().to_string(),
-        "uploads": uploads,
-    });
-    api(&fixture.app, "POST", "/api/tasks", Some(body)).await
+/// Writes in the thread with files attached, the way the page does.
+async fn say_with(fixture: &Fixture, text: &str, uploads: &[&str]) -> (StatusCode, Value) {
+    let body = json!({"text": text, "uploads": uploads});
+    api(&fixture.app, "POST", "/api/thread/messages", Some(body)).await
+}
+
+/// The thread's entries once `count` desk turns have ended.
+async fn desk_done(fixture: &Fixture, count: usize) -> Vec<Value> {
+    for _ in 0..500 {
+        let (_, window) = api(&fixture.app, "GET", "/api/thread", None).await;
+        let entries = window["entries"].as_array().cloned().unwrap_or_default();
+        let ended = entries
+            .iter()
+            .filter(|e| e["from"] == "desk" && e["event"]["type"] == "finished")
+            .count();
+        if ended >= count {
+            return entries;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("the desk did not answer {count} time(s)");
 }
 
 fn id_of(upload: &Value) -> String {
@@ -312,25 +328,25 @@ async fn unknown_duplicate_and_too_many_upload_ids_are_refused() {
     let id = id_of(&one);
 
     for bad in ["nope", "../uploads", "../../etc/passwd", &"0".repeat(32)] {
-        let (status, body) = start_with(&fixture, "go", &[bad]).await;
+        let (status, body) = say_with(&fixture, "go", &[bad]).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{bad}: {body}");
     }
-    let (status, _) = start_with(&fixture, "go", &[&id, &id]).await;
+    let (status, _) = say_with(&fixture, "go", &[&id, &id]).await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "the same upload twice");
     let eleven: Vec<String> = (0..11).map(|_| id.clone()).collect();
     let refs: Vec<&str> = eleven.iter().map(String::as_str).collect();
-    let (status, body) = start_with(&fixture, "go", &refs).await;
+    let (status, body) = say_with(&fixture, "go", &refs).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert!(body["error"].as_str().expect("error").contains("10개"));
 
-    // None of that used the upload up, and no task was created.
-    let (_, list) = api(&fixture.app, "GET", "/api/tasks", None).await;
-    assert_eq!(list, json!([]));
-    assert_eq!(start_with(&fixture, "go", &[&id]).await.0, StatusCode::CREATED);
+    // None of that used the upload up, and nothing reached the thread.
+    let (_, window) = api(&fixture.app, "GET", "/api/thread", None).await;
+    assert_eq!(window["entries"], json!([]));
+    assert_eq!(say_with(&fixture, "go", &[&id]).await.0, StatusCode::ACCEPTED);
 }
 
 #[tokio::test]
-async fn a_task_starts_with_attachments_in_its_folder_and_in_the_request() {
+async fn a_message_keeps_its_attachments_in_the_thread_and_the_desk_sees_them() {
     let server = MockServer::start(vec![done_reply("seen")]).await;
     let fixture = fixture(Some(&server), None);
     let (_, image) = upload(&fixture.app, "shot.png", PNG).await;
@@ -342,27 +358,26 @@ async fn a_task_starts_with_attachments_in_its_folder_and_in_the_request() {
     let ids = [id_of(&image), id_of(&note), id_of(&big)];
     let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
 
-    let (status, summary) = start_with(&fixture, "Describe these", &ids).await;
-    assert_eq!(status, StatusCode::CREATED, "{summary}");
-    let id = summary["id"].as_str().expect("id").to_owned();
+    let (status, posted) = say_with(&fixture, "Describe these", &ids).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{posted}");
+    let entries = desk_done(&fixture, 1).await;
     assert_eq!(
-        summary["attachments"][0],
+        entries[0]["event"]["attachments"][0],
         json!({"name": "shot.png", "size": PNG.len(), "kind": "image"})
     );
-    let snapshot = wait_for(&fixture.app, &id, completed(1)).await;
-    assert_eq!(snapshot["task"]["attachments"].as_array().expect("list").len(), 3);
+    assert_eq!(entries[0]["event"]["attachments"].as_array().expect("list").len(), 3);
 
-    let folder = fixture.task_dir(&id).join("attachments");
+    let folder = fixture.data().join("thread").join("attachments");
     assert_eq!(fs::read(folder.join("shot.png")).expect("png"), PNG);
     assert_eq!(fs::read_to_string(folder.join("notes.txt")).expect("txt"), "hello");
     assert_eq!(fs::read_dir(fixture.data().join("uploads")).expect("uploads").count(), 0);
 
     let content = server.requests()[0].conversation()[0]["content"].clone();
     let content = content.as_array().expect("content");
-    assert_eq!(content[0]["text"], "Describe these");
-    let listing = content[1]["text"].as_str().expect("note");
+    assert_eq!(content[1]["text"], "Describe these");
+    let listing = content[2]["text"].as_str().expect("note");
     for name in ["shot.png", "notes.txt", "huge.png"] {
-        assert!(listing.contains(&folder.join(name).display().to_string()), "{listing}");
+        assert!(listing.contains(name), "{listing}");
     }
     let huge_line = listing.lines().find(|l| l.contains("huge.png")).expect("huge line");
     assert!(huge_line.contains("open it by path"), "{huge_line}");
@@ -370,57 +385,22 @@ async fn a_task_starts_with_attachments_in_its_folder_and_in_the_request() {
     assert_eq!(images.len(), 1, "only the small image is sent as an image");
     assert_eq!(images[0]["source"]["media_type"], "image/png");
 
-    // The upload id is spent.
-    assert_eq!(start_with(&fixture, "again", &[ids[0]]).await.0, StatusCode::BAD_REQUEST);
+    // The upload id is spent; a second file of the same name gets its own name.
+    assert_eq!(say_with(&fixture, "again", &[ids[0]]).await.0, StatusCode::BAD_REQUEST);
+    let (_, again) = upload(&fixture.app, "notes.txt", b"more").await;
+    assert_eq!(say_with(&fixture, "and this", &[&id_of(&again)]).await.0, StatusCode::ACCEPTED);
+    assert_eq!(fs::read_to_string(folder.join("notes (2).txt")).expect("second"), "more");
 }
 
 #[tokio::test]
-async fn follow_ups_carry_attachments_and_names_stay_unique() {
-    let server = MockServer::start(vec![done_reply("first"), done_reply("second")]).await;
-    let fixture = fixture(Some(&server), None);
-    let (_, first) = upload(&fixture.app, "data.csv", b"a,b\n1,2\n").await;
-    let (_, summary) = start_with(&fixture, "Look", &[&id_of(&first)]).await;
-    let id = summary["id"].as_str().expect("id").to_owned();
-    wait_for(&fixture.app, &id, completed(1)).await;
-
-    let (_, again) = upload(&fixture.app, "data.csv", b"c,d\n").await;
-    let (_, picture) = upload(&fixture.app, "again.png", PNG).await;
-    let body = json!({"text": "Now this", "uploads": [id_of(&again), id_of(&picture)]});
-    let (status, _) =
-        api(&fixture.app, "POST", &format!("/api/tasks/{id}/messages"), Some(body)).await;
-    assert_eq!(status, StatusCode::OK);
-    let snapshot = wait_for(&fixture.app, &id, completed(2)).await;
-
-    let message = &events_of(&snapshot, "user_message")[0];
-    assert_eq!(message["attachments"][0]["name"], "data (2).csv");
-    assert_eq!(message["attachments"][1]["kind"], "image");
-    let folder = fixture.task_dir(&id).join("attachments");
-    assert_eq!(fs::read_to_string(folder.join("data.csv")).expect("old"), "a,b\n1,2\n");
-    assert_eq!(fs::read_to_string(folder.join("data (2).csv")).expect("new"), "c,d\n");
-
-    let last = server.requests()[1].conversation()[2]["content"].clone();
-    assert_eq!(last[0]["text"], "Now this");
-    assert!(last[1]["text"].as_str().expect("note").contains("data (2).csv"));
-    assert_eq!(last[2]["type"], "image");
-
-    // A refused message does not consume its uploads.
-    let (_, spare) = upload(&fixture.app, "spare.txt", b"s").await;
-    let body = json!({"text": "   ", "uploads": [id_of(&spare)]});
-    let (status, _) =
-        api(&fixture.app, "POST", &format!("/api/tasks/{id}/messages"), Some(body)).await;
-    assert_eq!(status, StatusCode::BAD_REQUEST);
-    assert_eq!(fs::read_dir(fixture.data().join("uploads")).expect("uploads").count(), 1);
-}
-
-#[tokio::test]
-async fn attachment_files_are_served_only_from_the_task_folder() {
+async fn attachment_files_are_served_only_from_the_thread_folder() {
     let server = MockServer::start(vec![done_reply("ok")]).await;
     let fixture = fixture(Some(&server), None);
     let (_, image) = upload(&fixture.app, "shot.png", PNG).await;
     let (_, note) = upload(&fixture.app, "n.html", b"<script>alert(1)</script>").await;
-    let (_, summary) = start_with(&fixture, "Go", &[&id_of(&image), &id_of(&note)]).await;
-    let id = summary["id"].as_str().expect("id").to_owned();
-    fs::write(fixture.task_dir(&id).join("secret.txt"), "secret").expect("secret");
+    say_with(&fixture, "Go", &[&id_of(&image), &id_of(&note)]).await;
+    let id = "thread";
+    fs::write(fixture.data().join("thread").join("secret.txt"), "secret").expect("secret");
 
     let get = |path: String, token: bool| {
         let mut req = Request::get(path);
@@ -522,9 +502,7 @@ async fn a_second_dialog_while_one_is_open_is_a_conflict() {
 
 /// A finished task whose working folder is `fixture.workdir`, with a file in it.
 async fn finished_task(fixture: &Fixture) -> String {
-    let (status, summary) = start_with(fixture, "make files", &[]).await;
-    assert_eq!(status, StatusCode::CREATED, "{summary}");
-    let id = summary["id"].as_str().expect("id").to_owned();
+    let id = fixture.state.tasks().start_job("make files", "").expect("job").id;
     wait_for(&fixture.app, &id, completed(1)).await;
     id
 }
@@ -565,7 +543,7 @@ async fn results_open_only_inside_the_working_or_task_folder() {
     );
 
     // The task's own folder is allowed too.
-    let transcript = fixture.task_dir(&id).join("task.json");
+    let transcript = fixture.task_dir(&id).join("job.json");
     let (status, _) = open(&fixture, &id, json!({"path": transcript.display().to_string()})).await;
     assert_eq!(status, StatusCode::NO_CONTENT);
 
@@ -629,8 +607,7 @@ async fn the_files_a_run_changed_are_listed_before_it_finishes() {
     fs::create_dir_all(fixture.workdir.join("node_modules")).expect("modules");
     fs::write(fixture.workdir.join("node_modules").join("x.js"), "x").expect("dep");
 
-    let (_, summary) = start_with(&fixture, "write a report", &[]).await;
-    let id = summary["id"].as_str().expect("id").to_owned();
+    let id = fixture.state.tasks().start_job("write a report", "").expect("job").id;
     let snapshot = wait_for(&fixture.app, &id, completed(1)).await;
     let events = snapshot["events"].as_array().expect("events");
     let changed = events.iter().position(|e| e["type"] == "files_changed").expect("files_changed");
@@ -650,8 +627,7 @@ async fn the_files_a_run_changed_are_listed_before_it_finishes() {
 async fn fixture_quiet() -> Value {
     let server = MockServer::start(vec![done_reply("nothing to do")]).await;
     let fixture = fixture(Some(&server), None);
-    let (_, summary) = start_with(&fixture, "think", &[]).await;
-    let id = summary["id"].as_str().expect("id").to_owned();
+    let id = fixture.state.tasks().start_job("think", "").expect("job").id;
     wait_for(&fixture.app, &id, completed(1)).await
 }
 
@@ -684,7 +660,6 @@ async fn tasks_saved_before_attachments_still_load() {
         dirs,
         fixture.temp.path().join("default"),
         factory(None),
-        3,
     );
     let app = router(AppState::new(manager, TOKEN.to_owned()));
     let (status, loaded) = api(&app, "GET", "/api/tasks/20261118-090000-0001", None).await;

@@ -1,12 +1,9 @@
 //! `kairos` command-line entry point.
 
 mod auth;
-mod delete;
 mod doctor;
 mod doctor_live;
 mod eval;
-mod history;
-mod lab;
 mod run;
 mod serve;
 mod terminal;
@@ -46,16 +43,8 @@ enum Command {
     },
     /// Carry out a task, e.g. `kairos run "summarize the PDFs in this folder"`.
     Run(run::RunArgs),
-    /// List recent tasks.
-    Tasks {
-        /// How many to show.
-        #[arg(long, short = 'n', default_value_t = 20)]
-        limit: usize,
-    },
     /// Continue a task that stopped before finishing, or follow up on a finished one.
     Resume(run::ResumeArgs),
-    /// Delete task records (transcripts and backups).
-    Delete(delete::DeleteArgs),
     /// Manage the Claude API key.
     Auth {
         #[command(subcommand)]
@@ -64,11 +53,6 @@ enum Command {
     /// Check that this machine is ready to run Kairos, and, with an API key, that the API does
     /// what Kairos relies on.
     Doctor(doctor_live::DoctorArgs),
-    /// Experiments that check what this PC supports.
-    Lab {
-        #[command(subcommand)]
-        command: lab::LabCommand,
-    },
     /// The evaluation: scenarios graded by their assertions, on the scripted API (--mock) or the real one (--live).
     Eval(eval::EvalArgs),
     /// Run the web UI and API server.
@@ -119,10 +103,6 @@ fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                 Ok(loaded) => mcp_status(&loaded.config)?,
                 Err(_) => Vec::new(),
             };
-            let isolation = {
-                use kairos_tools::isolation::Isolation;
-                kairos_tools::isolation::SystemIsolation::probe().status()
-            };
             let desktop = kairos_desktop::current();
             let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
             let models = match &loaded {
@@ -134,7 +114,6 @@ fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                 api_key: secrets::api_key().map(|(_, source)| source),
                 desktop: desktop.as_ref(),
                 mcp: &mcp,
-                isolation: &isolation,
                 models,
             });
             print!("{report}");
@@ -157,15 +136,6 @@ fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                 logging::init(LogOptions { filter, log_dir: Some(dirs.logs), ..log_options })?;
             run::run(args, loaded.config)
         }
-        Command::Tasks { limit } => {
-            let _guard = logging::init(log_options)?;
-            let loaded = config::load(config_path.as_deref())?;
-            print!(
-                "{}",
-                history::render(&history::list(&loaded.config.data_dirs().workspaces, limit))
-            );
-            Ok(ExitCode::SUCCESS)
-        }
         Command::Resume(args) => {
             let loaded = config::load(config_path.as_deref())?;
             let dirs = loaded.config.data_dirs();
@@ -175,16 +145,6 @@ fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             let _guard =
                 logging::init(LogOptions { filter, log_dir: Some(dirs.logs), ..log_options })?;
             run::resume(args, loaded.config)
-        }
-        Command::Delete(args) => {
-            let _guard = logging::init(log_options)?;
-            let loaded = config::load(config_path.as_deref())?;
-            delete::run(args, &loaded.config.data_dirs().workspaces)
-        }
-        Command::Lab { command } => {
-            let _guard = logging::init(log_options)?;
-            let loaded = config::load(config_path.as_deref())?;
-            lab::run(command, &loaded.config)
         }
         Command::Eval(args) => {
             let _guard = logging::init(log_options)?;

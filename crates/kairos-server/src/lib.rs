@@ -21,23 +21,24 @@ mod attachments;
 mod changes;
 mod config_api;
 mod connections_api;
+mod desk;
+mod events;
+mod host;
+mod jobs;
 mod keys;
 mod manage;
 mod native;
+mod pending;
 mod preview;
-mod proactive;
-mod proactive_api;
-mod projects;
-mod remote;
 mod rules_api;
-mod search;
+mod schedules_api;
 mod security_api;
-mod skill_exchange;
 mod start;
-mod tasks;
+mod store;
+mod thread;
 #[cfg(test)]
 mod typegen;
-mod update;
+mod wake;
 mod web;
 
 use std::{
@@ -68,7 +69,13 @@ use axum::{
     routing::{get, post, put},
 };
 pub use changes::ChangedFile;
+pub use desk::{COLD_ROLL_AT, ROLL_AT};
+pub use events::{
+    PlanStatus, PlanStep, QueuedMessage, ReportView, Status, TaskError, TaskEvent, TaskKind,
+    TaskSnapshot, TaskSummary,
+};
 use futures_util::{Stream, StreamExt, stream};
+pub use jobs::{ClientFactory, ConfigState, JobView, PendingView, TaskManager, ThreadState};
 use kairos_core::secrets::KeySource;
 use kairos_tools::mcp::ConnState;
 pub use keys::{KeyStore, SystemKeyStore};
@@ -76,23 +83,14 @@ pub use native::{
     Dictation, DictationError, FolderPicker, Opener, SystemBrowser, SystemDictation,
     SystemFolderPicker, SystemOpener,
 };
-pub use proactive::spawn_loops;
-pub use projects::{Project, ProjectBody};
-pub use remote::{
-    AuditEntry, DeviceView, PairingView, Remote, RemoteView, RouteAccess, SessionView, route_table,
-};
 pub use rules_api::Remember;
-pub use search::{Field as SearchField, Hit as SearchHit};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 pub use start::{APP_TOKEN_ENV, Access, Listen, Server, start, start_with};
-pub use tasks::{
-    ClientFactory, ConfigState, NewTask, QueuedMessage, Status, TaskError, TaskEvent, TaskManager,
-    TaskOptions, TaskOrigin, TaskPatch, TaskSnapshot, TaskSummary,
-};
+pub use thread::{Speaker, ThreadEntry};
 use tokio::net::TcpListener;
-use tokio_stream::wrappers::BroadcastStream;
-pub use update::{HttpsFetcher, ManifestFetcher, UpdateOffer, UpdateService, UpdateStatus};
+use tokio_stream::wrappers::{BroadcastStream, WatchStream};
+pub use wake::{Wake, WakeKind};
 
 /// How the access token is kept.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -139,20 +137,12 @@ pub struct AppState {
     dialog_open: Arc<AtomicBool>,
     /// The desktop app around the server, if there is one.
     app: Option<Arc<dyn AppBridge>>,
-    /// Skill files uploaded for import, waiting for the user's decision.
-    imports: Arc<skill_exchange::ImportStaging>,
-    /// The optional check for a newer version (off until `app.update_url` is set).
-    update: Arc<UpdateService>,
-    /// Access from paired phones: the listener, the devices and their audit log.
-    remote: Arc<Remote>,
 }
 
 impl AppState {
     pub fn new(tasks: TaskManager, token: String) -> Self {
         let tasks = Arc::new(tasks);
         tasks.bind();
-        let update = Arc::new(UpdateService::standard(tasks.data_dir()));
-        let remote = Arc::new(Remote::new(&tasks.dirs().root));
         Self {
             tasks,
             token: token.into(),
@@ -167,32 +157,7 @@ impl AppState {
             checker: Arc::new(kairos_core::recommended::SystemChecker),
             dialog_open: Arc::default(),
             app: None,
-            imports: Arc::default(),
-            update,
-            remote,
         }
-    }
-
-    /// Remote access: the listener for paired devices, the devices and their audit log.
-    pub fn remote(&self) -> &Remote {
-        &self.remote
-    }
-
-    /// Starts, restarts or stops the listener for paired devices to match `config`. A problem
-    /// (a busy port, a bad certificate) is kept in the remote status, not returned.
-    pub async fn apply_remote(&self, config: &kairos_core::config::RemoteConfig) {
-        remote::apply(self, config).await;
-    }
-
-    pub fn update(&self) -> Arc<UpdateService> {
-        self.update.clone()
-    }
-
-    /// Replaces the version check (tests use a fake that makes no request).
-    #[must_use]
-    pub fn with_update_service(mut self, update: UpdateService) -> Self {
-        self.update = Arc::new(update);
-        self
     }
 
     /// Requires `secret` (header `X-Kairos-Guard`) on every request that changes something.
@@ -211,10 +176,6 @@ impl AppState {
 
     pub(crate) fn listen_addr(&self) -> Option<SocketAddr> {
         self.listen.get().copied()
-    }
-
-    pub(crate) fn imports(&self) -> Arc<skill_exchange::ImportStaging> {
-        self.imports.clone()
     }
 
     /// Connects the desktop app, so the page can ask it to quit and the
@@ -279,7 +240,7 @@ impl AppState {
         &self.tasks
     }
 
-    pub(crate) fn tasks_arc(&self) -> Arc<TaskManager> {
+    pub fn tasks_arc(&self) -> Arc<TaskManager> {
         self.tasks.clone()
     }
 }
@@ -313,9 +274,6 @@ pub fn router(state: AppState) -> Router {
         .route("/skills/{name}/version", get(manage::skill_version))
         .route("/skills/{name}/restore", post(manage::skill_restore))
         .route("/deleted-skills", get(manage::skills_deleted))
-        .route("/skill-exchange/export", get(manage::skills_export))
-        .route("/skill-exchange/preview", post(manage::skills_import_preview))
-        .route("/skill-exchange/import", post(manage::skills_import))
         .route("/memory", get(manage::memory_list))
         .route(
             "/memory/file",
@@ -342,81 +300,39 @@ pub fn router(state: AppState) -> Router {
         .route("/connections/{name}/login", post(connections_api::login))
         .route("/connections/{name}/login/cancel", post(connections_api::cancel_login))
         .route("/connections/{name}/logout", post(connections_api::logout))
-        .route("/update", get(update_status))
-        .route("/update/check", post(update_check))
-        .route("/update/open", post(update_open))
         .route("/app/quit", post(app_quit))
         .route("/app/quick/close", post(quick_close))
         .route("/app/quick/hold", post(quick_hold))
         .route("/app/test-notification", post(test_notification))
         .route("/app/dictation", post(dictation))
-        .route(
-            "/schedules",
-            get(proactive_api::list_schedules).post(proactive_api::create_schedule),
-        )
+        .route("/schedules", get(schedules_api::list))
         .route(
             "/schedules/{id}",
-            axum::routing::patch(proactive_api::update_schedule)
-                .delete(proactive_api::delete_schedule),
+            axum::routing::patch(schedules_api::update).delete(schedules_api::delete),
         )
-        .route("/schedules/{id}/run", post(proactive_api::run_schedule))
-        .route("/backlog", get(proactive_api::list_backlog).post(proactive_api::create_backlog))
-        .route(
-            "/backlog/{id}",
-            axum::routing::patch(proactive_api::update_backlog)
-                .delete(proactive_api::delete_backlog),
-        )
-        .route("/backlog/{id}/start", post(proactive_api::start_backlog))
-        .route("/backlog/{id}/move", post(proactive_api::move_backlog))
-        .route("/backlog/{id}/answer", post(proactive_api::answer_backlog))
-        .route("/watchers", get(proactive_api::list_watchers).post(proactive_api::create_watcher))
-        .route(
-            "/watchers/{id}",
-            axum::routing::patch(proactive_api::update_watcher)
-                .delete(proactive_api::delete_watcher),
-        )
-        .route("/watchers/{id}/run", post(proactive_api::run_watcher))
-        .route("/watchers/{id}/runs", get(proactive_api::watcher_runs))
-        .route("/proactive", get(proactive_api::get_status))
-        .route("/proactive/tick", post(proactive_api::tick_now))
-        .route("/proactive/briefing", post(proactive_api::briefing_offer))
-        .route("/proactive/history/{kind}", get(proactive_api::history))
         .route("/presence", put(put_presence))
         .route("/notable", get(notable_events))
         .route("/key", put(save_key).delete(delete_key))
-        .route("/tasks", get(list_tasks).post(create_task))
-        .route("/tasks/{id}", get(get_task).patch(patch_task).delete(delete_task))
+        .route("/thread", get(thread_window))
+        .route("/thread/events", get(thread_events))
+        .route("/thread/state", get(thread_state))
+        .route("/thread/messages", post(post_message))
+        .route("/pending/{id}/approve", post(approve))
+        .route("/pending/{id}/answer", post(answer))
+        .route("/records", get(list_records))
+        .route("/tasks", get(list_tasks))
+        .route("/tasks/{id}", get(get_task))
         .route("/tasks/{id}/events", get(task_events))
         .route("/tasks/{id}/stop", post(stop_task))
         .route("/tasks/{id}/resume", post(resume_task))
-        .route("/tasks/{id}/messages", post(send_message))
-        .route("/tasks/{id}/messages/{message}", axum::routing::delete(cancel_message))
-        .route("/tasks/{id}/regenerate", post(regenerate_task))
-        .route("/tasks/{id}/edit", post(edit_task))
-        .route("/search", get(search_tasks))
-        .route("/projects", get(list_projects).post(create_project))
-        .route("/projects/{id}", axum::routing::patch(update_project).delete(delete_project))
         .route("/tasks/{id}/open", post(open_in_desktop))
         .route("/tasks/{id}/attachments/{name}", get(attachment))
         .route("/tasks/{id}/screens/{name}", get(screen))
         .route("/tasks/{id}/file", get(task_file))
         .route("/uploads", post(upload))
         .route("/dialogs/folder", post(pick_folder))
-        .route("/tasks/{id}/approvals/{request}", post(approve))
-        .route("/tasks/{id}/answers/{request}", post(answer))
-        .route("/remote", get(remote::view_get))
-        .route("/remote/settings", put(remote::settings_put))
-        .route("/remote/pairing", post(remote::start_pairing).delete(remote::clear_pairing))
-        .route("/remote/devices", axum::routing::delete(remote::devices_delete_all))
-        .route(
-            "/remote/devices/{id}",
-            axum::routing::patch(remote::device_patch).delete(remote::device_delete),
-        )
-        .route("/remote/certificate/rotate", post(remote::rotate))
-        .route("/remote/sign-out", post(remote::sign_out))
         .route_layer(middleware::from_fn_with_state(state.clone(), require_guard))
         .route_layer(middleware::from_fn_with_state(state.clone(), require_token))
-        .route_layer(middleware::from_fn_with_state(state.clone(), remote::require_capability))
         .with_state(state);
 
     Router::new().route("/healthz", get(healthz)).nest("/api", api).fallback(web::static_file)
@@ -472,11 +388,6 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
 }
 
 async fn require_token(State(state): State<AppState>, request: Request, next: Next) -> Response {
-    // A paired device was authenticated by the remote listener's gate (which inserts this
-    // marker; a request cannot carry one), and may not use the PC's token at all.
-    if request.extensions().get::<remote::RemoteCaller>().is_some() {
-        return next.run(request).await;
-    }
     let supplied = request
         .headers()
         .get(header::AUTHORIZATION)
@@ -512,15 +423,12 @@ fn needs_guard(method: &axum::http::Method, path: &str) -> bool {
     if harmless_exact.contains(&path) {
         return false;
     }
-    // Stopping a task and opening its folder grant nothing.
+    // Stopping a job and opening its folder grant nothing.
     let tail = path.strip_prefix("/tasks/").and_then(|rest| rest.split_once('/'));
     !matches!(tail, Some((_, "stop" | "open")))
 }
 
 async fn require_guard(State(state): State<AppState>, request: Request, next: Next) -> Response {
-    if request.extensions().get::<remote::RemoteCaller>().is_some() {
-        return next.run(request).await;
-    }
     let Some(secret) = state.guard.clone() else { return next.run(request).await };
     if !needs_guard(request.method(), request.uri().path()) {
         return next.run(request).await;
@@ -543,7 +451,7 @@ pub(crate) fn error(status: StatusCode, message: &str) -> Response {
 
 pub(crate) fn task_error(failure: TaskError) -> Response {
     match failure {
-        TaskError::NotFound => error(StatusCode::NOT_FOUND, "해당 업무가 없습니다."),
+        TaskError::NotFound => error(StatusCode::NOT_FOUND, "해당 일이 없어요."),
         TaskError::BadRequest(message) => error(StatusCode::BAD_REQUEST, &message),
         TaskError::Forbidden(message) => error(StatusCode::FORBIDDEN, &message),
         TaskError::Conflict(message) => error(StatusCode::CONFLICT, &message),
@@ -559,9 +467,6 @@ struct Info {
     commit: &'static str,
     /// UTC build date, `YYYY-MM-DD`.
     build_date: &'static str,
-    /// A newer version named by the update manifest, when `app.update_url` is set.
-    #[cfg_attr(test, ts(optional = nullable))]
-    update_available: Option<String>,
     model: String,
     effort: &'static str,
     default_workdir: String,
@@ -576,7 +481,8 @@ struct Info {
     folder_dialog: bool,
     per_task_usd: f64,
     daily_usd: f64,
-    max_running_tasks: usize,
+    /// Won per US dollar, for the amounts shown in won.
+    won_per_usd: f64,
     /// Screen control is on and available.
     desktop: bool,
     web: bool,
@@ -598,12 +504,7 @@ struct Info {
     app: AppInfo,
     /// Voice input: the settings and which route this server offers.
     voice: VoiceInfo,
-    /// Suggestions, questions and notes waiting for the user (the 할 일 badge).
-    backlog_suggested: usize,
-    /// `off`, `suggest` or `act`.
-    #[cfg_attr(test, ts(type = "\"off\" | \"suggest\" | \"act\""))]
-    proactive_mode: &'static str,
-    /// What protects Kairos itself: isolation, token handling, command review, tamper checks.
+    /// What protects Kairos itself: token handling, command review, tamper checks.
     security: security_api::SecurityInfo,
 }
 
@@ -640,22 +541,8 @@ fn voice_info(state: &AppState) -> VoiceInfo {
     }
 }
 
-async fn info(
-    State(state): State<AppState>,
-    caller: Option<axum::Extension<remote::RemoteCaller>>,
-) -> Json<Info> {
-    let mut info = full_info(&state);
-    if caller.is_some() {
-        // A paired device does not need the PC's folders, and nothing it cannot use.
-        info.data_dir = String::new();
-        info.default_workdir = String::new();
-        info.folder_dialog = false;
-        info.can_save_key = false;
-        // The app's tray, shortcuts and Windows voice typing are the PC's.
-        info.app = AppInfo::browser();
-        info.voice.windows = false;
-    }
-    Json(info)
+async fn info(State(state): State<AppState>) -> Json<Info> {
+    Json(full_info(&state))
 }
 
 fn full_info(state: &AppState) -> Info {
@@ -666,7 +553,6 @@ fn full_info(state: &AppState) -> Info {
         version: kairos_core::VERSION,
         commit: kairos_core::GIT_COMMIT,
         build_date: kairos_core::BUILD_DATE,
-        update_available: state.update.offer().map(|offer| offer.version),
         model: settings.model.clone(),
         effort: settings.effort.as_str(),
         default_workdir: tasks.default_workdir().display().to_string(),
@@ -680,7 +566,7 @@ fn full_info(state: &AppState) -> Info {
         folder_dialog: state.picker.available(),
         per_task_usd: settings.per_task_usd,
         daily_usd: settings.daily_usd,
-        max_running_tasks: tasks.max_running(),
+        won_per_usd: settings.won_per_usd,
         desktop: toolbox.desktop.is_some(),
         web: toolbox.web,
         memory: toolbox.memory.is_some(),
@@ -711,8 +597,6 @@ fn full_info(state: &AppState) -> Info {
             .unwrap_or_default(),
         app: state.app.as_ref().map_or_else(AppInfo::browser, |app| app.info()),
         voice: voice_info(state),
-        backlog_suggested: tasks.backlog().suggested_count(),
-        proactive_mode: tasks.proactive_config().mode.as_str(),
         security: security_api::info(state),
     }
 }
@@ -794,54 +678,6 @@ async fn list_tasks(State(state): State<AppState>) -> Json<Vec<TaskSummary>> {
     Json(state.tasks().list())
 }
 
-#[cfg_attr(test, derive(ts_rs::TS))]
-#[cfg_attr(test, ts(rename = "CreateTaskBody"))]
-#[derive(Deserialize)]
-struct CreateTask {
-    prompt: String,
-    #[serde(default)]
-    #[cfg_attr(test, ts(optional = nullable))]
-    workdir: Option<String>,
-    #[serde(default)]
-    ask_every_command: bool,
-    /// Ids returned by `POST /api/uploads`.
-    #[serde(default)]
-    uploads: Vec<String>,
-    /// The project the conversation belongs to; its folder is used when `workdir` is empty.
-    #[serde(default)]
-    #[cfg_attr(test, ts(optional = nullable))]
-    project_id: Option<String>,
-    /// Model, effort and tools for this conversation only.
-    #[serde(default)]
-    #[cfg_attr(test, ts(optional = nullable))]
-    options: Option<TaskOptions>,
-}
-
-async fn create_task(
-    State(state): State<AppState>,
-    caller: Option<axum::Extension<remote::RemoteCaller>>,
-    Json(body): Json<CreateTask>,
-) -> Response {
-    // A paired device picks a project, not an arbitrary folder, and cannot widen the tools.
-    let has_folder = body.workdir.as_deref().is_some_and(|dir| !dir.trim().is_empty());
-    if caller.is_some() && (has_folder || body.options.is_some()) {
-        return remote::pc_only_response();
-    }
-    let request = NewTask {
-        prompt: body.prompt,
-        workdir: body.workdir.map(|dir| dir.trim().into()),
-        ask_every_command: body.ask_every_command,
-        uploads: body.uploads,
-        project_id: body.project_id,
-        options: body.options.unwrap_or_default(),
-        ..NewTask::user("")
-    };
-    match state.tasks().start(request) {
-        Ok(summary) => (StatusCode::CREATED, Json(summary)).into_response(),
-        Err(error) => task_error(error),
-    }
-}
-
 async fn get_task(State(state): State<AppState>, UrlPath(id): UrlPath<String>) -> Response {
     match state.tasks().snapshot(&id) {
         Ok(snapshot) => Json(snapshot).into_response(),
@@ -874,13 +710,6 @@ async fn stop_task(State(state): State<AppState>, UrlPath(id): UrlPath<String>) 
     }
 }
 
-async fn delete_task(State(state): State<AppState>, UrlPath(id): UrlPath<String>) -> Response {
-    match state.tasks().delete(&id) {
-        Ok(()) => StatusCode::NO_CONTENT.into_response(),
-        Err(error) => task_error(error),
-    }
-}
-
 async fn resume_task(State(state): State<AppState>, UrlPath(id): UrlPath<String>) -> Response {
     match state.tasks().resume(&id) {
         Ok(summary) => Json(summary).into_response(),
@@ -890,147 +719,22 @@ async fn resume_task(State(state): State<AppState>, UrlPath(id): UrlPath<String>
 
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Deserialize)]
-struct MessageBody {
-    text: String,
-    /// Ids returned by `POST /api/uploads`.
-    #[serde(default)]
-    uploads: Vec<String>,
-}
-
-async fn send_message(
-    State(state): State<AppState>,
-    UrlPath(id): UrlPath<String>,
-    Json(body): Json<MessageBody>,
-) -> Response {
-    match state.tasks().send_message(&id, &body.text, &body.uploads) {
-        Ok(summary) => Json(summary).into_response(),
-        Err(error) => task_error(error),
-    }
-}
-
-async fn cancel_message(
-    State(state): State<AppState>,
-    UrlPath((id, message)): UrlPath<(String, u64)>,
-) -> Response {
-    match state.tasks().cancel_queued(&id, message) {
-        Ok(()) => StatusCode::NO_CONTENT.into_response(),
-        Err(error) => task_error(error),
-    }
-}
-
-async fn regenerate_task(State(state): State<AppState>, UrlPath(id): UrlPath<String>) -> Response {
-    match state.tasks().regenerate(&id) {
-        Ok(summary) => Json(summary).into_response(),
-        Err(error) => task_error(error),
-    }
-}
-
-#[cfg_attr(test, derive(ts_rs::TS))]
-#[derive(Deserialize)]
-struct EditBody {
-    /// The new text of the user's last message.
-    text: String,
-}
-
-async fn edit_task(
-    State(state): State<AppState>,
-    UrlPath(id): UrlPath<String>,
-    Json(body): Json<EditBody>,
-) -> Response {
-    match state.tasks().edit_last(&id, &body.text) {
-        Ok(summary) => Json(summary).into_response(),
-        Err(error) => task_error(error),
-    }
-}
-
-async fn patch_task(
-    State(state): State<AppState>,
-    UrlPath(id): UrlPath<String>,
-    Json(body): Json<TaskPatch>,
-) -> Response {
-    match state.tasks().update(&id, body) {
-        Ok(summary) => Json(summary).into_response(),
-        Err(error) => task_error(error),
-    }
-}
-
-#[derive(Deserialize)]
-struct SearchQuery {
-    #[serde(default)]
-    q: String,
-}
-
-async fn search_tasks(State(state): State<AppState>, Query(query): Query<SearchQuery>) -> Response {
-    // Scanning many conversations must not hold up the server's other requests.
-    let found = tokio::task::spawn_blocking(move || state.tasks().search(&query.q)).await;
-    match found {
-        Ok(hits) => Json(hits).into_response(),
-        Err(_) => error(StatusCode::INTERNAL_SERVER_ERROR, "검색하지 못했습니다."),
-    }
-}
-
-async fn list_projects(State(state): State<AppState>) -> Json<Vec<Project>> {
-    Json(state.tasks().projects())
-}
-
-async fn create_project(State(state): State<AppState>, Json(body): Json<ProjectBody>) -> Response {
-    match state.tasks().create_project(body) {
-        Ok(project) => (StatusCode::CREATED, Json(project)).into_response(),
-        Err(error) => task_error(error),
-    }
-}
-
-async fn update_project(
-    State(state): State<AppState>,
-    UrlPath(id): UrlPath<String>,
-    Json(body): Json<ProjectBody>,
-) -> Response {
-    match state.tasks().update_project(&id, body) {
-        Ok(project) => Json(project).into_response(),
-        Err(error) => task_error(error),
-    }
-}
-
-async fn delete_project(State(state): State<AppState>, UrlPath(id): UrlPath<String>) -> Response {
-    match state.tasks().delete_project(&id) {
-        Ok(()) => StatusCode::NO_CONTENT.into_response(),
-        Err(error) => task_error(error),
-    }
-}
-
-#[cfg_attr(test, derive(ts_rs::TS))]
-#[derive(Deserialize)]
 struct ApprovalBody {
     approved: bool,
-    /// With an approval: remember it for this conversation or as a rule.
+    /// With an approval: remember it for this job or as a rule.
     #[serde(default)]
     #[cfg_attr(test, ts(optional = nullable))]
     remember: Option<Remember>,
 }
 
+/// He answers an approval card (or the checkpoint: approved goes on, declined stops).
 async fn approve(
     State(state): State<AppState>,
-    UrlPath((id, request)): UrlPath<(String, u64)>,
-    caller: Option<axum::Extension<remote::RemoteCaller>>,
+    UrlPath(id): UrlPath<u64>,
     Json(body): Json<ApprovalBody>,
 ) -> Response {
-    let caller = caller.map(|caller| caller.0);
-    // Rules and allowances that outlive one decision are made at the PC.
-    if caller.is_some() && body.remember.is_some() {
-        return error(
-            StatusCode::FORBIDDEN,
-            "휴대폰에서는 이번 한 번만 허용하거나 거부할 수 있습니다. 규칙은 PC에서 만드세요.",
-        );
-    }
-    let via = caller.as_ref().map(|caller| caller.name.as_str());
-    match state.tasks().approve_via(&id, request, body.approved, body.remember, via) {
-        Ok(()) => {
-            if let Some(caller) = &caller {
-                let action = if body.approved { "approve" } else { "deny" };
-                state.remote().record(caller, action, &format!("tasks/{id}/approvals/{request}"));
-            }
-            StatusCode::NO_CONTENT.into_response()
-        }
+    match state.tasks().approve(id, body.approved, body.remember) {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(error) => task_error(error),
     }
 }
@@ -1038,20 +742,111 @@ async fn approve(
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Deserialize)]
 struct AnswerBody {
+    /// Empty skips the question.
     answer: String,
 }
 
 async fn answer(
     State(state): State<AppState>,
-    UrlPath((id, request)): UrlPath<(String, u64)>,
-    caller: Option<axum::Extension<remote::RemoteCaller>>,
+    UrlPath(id): UrlPath<u64>,
     Json(body): Json<AnswerBody>,
 ) -> Response {
-    let via = caller.as_ref().map(|caller| caller.0.name.as_str());
-    match state.tasks().answer_via(&id, request, body.answer, via) {
+    match state.tasks().answer(id, &body.answer) {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(error) => task_error(error),
     }
+}
+
+#[derive(Deserialize)]
+struct WindowQuery {
+    /// Entries before this number; the newest when absent.
+    #[serde(default)]
+    before: Option<u64>,
+    #[serde(default)]
+    limit: Option<usize>,
+}
+
+/// A page of the thread, oldest first.
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(Serialize)]
+struct ThreadWindow {
+    entries: Vec<ThreadEntry>,
+    /// Older entries remain before the first one.
+    has_more: bool,
+}
+
+async fn thread_window(
+    State(state): State<AppState>,
+    Query(query): Query<WindowQuery>,
+) -> Json<ThreadWindow> {
+    let limit = query.limit.unwrap_or(thread::PAGE).clamp(1, 1000);
+    let (entries, has_more) = state.tasks().thread().window(query.before, limit);
+    Json(ThreadWindow { entries, has_more })
+}
+
+async fn thread_state(State(state): State<AppState>) -> Json<ThreadState> {
+    Json(state.tasks().thread_state())
+}
+
+/// What `/thread/events` sends first: the newest page and the state.
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(Serialize)]
+struct ThreadSnapshot {
+    entries: Vec<ThreadEntry>,
+    has_more: bool,
+    state: ThreadState,
+}
+
+/// Server-sent events: a `snapshot` (the newest page and the state), then an `entry` per new
+/// entry (pieces of streamed text carry the number of the entry they grow) and a `state` when
+/// the job lane, the desk or the cards change. A `resync` means entries were missed and the
+/// client should reconnect.
+async fn thread_events(State(state): State<AppState>) -> Response {
+    let manager = state.tasks_arc();
+    let (entries, has_more, receiver) = manager.thread().follow(thread::PAGE);
+    let mut watch = manager.state_watch();
+    watch.mark_unchanged();
+    let snapshot = ThreadSnapshot { entries, has_more, state: manager.thread_state() };
+    let first = stream::once(async move { Event::default().event("snapshot").json_data(snapshot) });
+    let entries = BroadcastStream::new(receiver).map(|item| match item {
+        Ok(entry) => Event::default().event("entry").json_data(entry),
+        Err(_) => Ok(Event::default().event("resync").data("{}")),
+    });
+    let states = WatchStream::from_changes(watch)
+        .map(move |_| Event::default().event("state").json_data(manager.thread_state()));
+    let events: std::pin::Pin<Box<dyn Stream<Item = Result<Event, axum::Error>> + Send>> =
+        Box::pin(first.chain(stream::select(entries, states)));
+    Sse::new(events).keep_alive(KeepAlive::default()).into_response()
+}
+
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, ts(rename = "ThreadMessageBody"))]
+#[derive(Deserialize)]
+struct MessageBody {
+    text: String,
+    /// Ids returned by `POST /api/uploads`.
+    #[serde(default)]
+    uploads: Vec<String>,
+}
+
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(Serialize)]
+struct Posted {
+    /// The message's number in the thread.
+    #[cfg_attr(test, ts(type = "number"))]
+    seq: u64,
+}
+
+async fn post_message(State(state): State<AppState>, Json(body): Json<MessageBody>) -> Response {
+    match state.tasks().post_message(&body.text, &body.uploads) {
+        Ok(seq) => (StatusCode::ACCEPTED, Json(Posted { seq })).into_response(),
+        Err(error) => task_error(error),
+    }
+}
+
+/// 기록: old conversations and the jobs that ended, newest first.
+async fn list_records(State(state): State<AppState>) -> Json<Vec<TaskSummary>> {
+    Json(state.tasks().records())
 }
 
 #[derive(Deserialize)]
@@ -1298,7 +1093,7 @@ async fn pick_folder(State(state): State<AppState>, body: Option<Json<FolderRequ
     .await;
     match chosen {
         Ok(Ok(path)) => Json(FolderChoice {
-            path: path.map(|path| tasks::strip_verbatim(path).display().to_string()),
+            path: path.map(|path| store::strip_verbatim(path).display().to_string()),
         })
         .into_response(),
         Ok(Err(failure)) => {
@@ -1329,9 +1124,6 @@ async fn put_config(
         if let (Some(Ok(config)), Some(app)) = (&saved, &state.app) {
             app.apply_config(&config.running);
         }
-        if let Some(Ok(config)) = &saved {
-            state.update.set_url(&config.running.app.update_url);
-        }
         saved.map(|result| result.map(|config| config_api::view(&config)))
     })
     .await;
@@ -1348,29 +1140,6 @@ async fn put_config(
             error(StatusCode::SERVICE_UNAVAILABLE, "이 실행 방식에서는 설정을 바꿀 수 없습니다.")
         }
         Err(_) => error(StatusCode::INTERNAL_SERVER_ERROR, "설정을 저장하지 못했습니다."),
-    }
-}
-
-async fn update_status(State(state): State<AppState>) -> Json<UpdateStatus> {
-    Json(state.update.status())
-}
-
-/// "업데이트 확인": asks the manifest address now. Nothing is requested while none is set.
-async fn update_check(State(state): State<AppState>) -> Json<UpdateStatus> {
-    Json(state.update.check(chrono::Utc::now()).await)
-}
-
-/// Opens the download page of the version the last check found in the system browser. The
-/// address comes from the stored, validated manifest, never from the request.
-async fn update_open(State(state): State<AppState>) -> Response {
-    let Some(offer) = state.update.offer() else {
-        return error(StatusCode::NOT_FOUND, "열 수 있는 새 버전 정보가 없습니다.");
-    };
-    let browser = state.browser.clone();
-    let opened = tokio::task::spawn_blocking(move || browser.open(&offer.download_url)).await;
-    match opened {
-        Ok(Ok(())) => StatusCode::NO_CONTENT.into_response(),
-        _ => error(StatusCode::INTERNAL_SERVER_ERROR, "브라우저를 열지 못했습니다."),
     }
 }
 
@@ -1481,6 +1250,7 @@ async fn put_presence(State(state): State<AppState>, Json(body): Json<PresenceBo
         .tasks()
         .activity()
         .set_presence(Some(kairos_core::notify::Presence { task, focused: body.focused }));
+    state.tasks().presence(body.focused);
     StatusCode::NO_CONTENT.into_response()
 }
 

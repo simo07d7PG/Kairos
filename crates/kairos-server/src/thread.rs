@@ -1,0 +1,325 @@
+//! The one thread: everything said and done between the owner and Kairos, with the time it
+//! happened, kept as `thread/YYYY-MM.jsonl` in the data directory.
+//!
+//! The thread is what the owner sees, not what the model reads: a desk session holds its own
+//! messages and opens from a handoff note and the last few thread messages. Jobs draw their
+//! questions, approvals and reports in here as they are; their steps stay in their own log.
+//! Lines are only ever appended, and each line is synced before anyone is told about it, so a
+//! killed process loses no message. The text the desk streams is kept open while it grows and
+//! written as one entry when it ends.
+
+use std::{
+    fs,
+    io::Write,
+    path::{Path, PathBuf},
+    sync::{Mutex, MutexGuard, PoisonError},
+};
+
+use serde::{Deserialize, Serialize};
+use tokio::sync::broadcast;
+
+use crate::events::TaskEvent;
+
+pub const DIR: &str = "thread";
+/// Entries a page of the thread holds unless the caller asks for fewer.
+pub const PAGE: usize = 200;
+const LIVE_BUFFER: usize = 4096;
+
+/// Who an entry is from.
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Speaker {
+    Owner,
+    Desk,
+    /// A job; the entry names it.
+    Job,
+    /// Kairos itself: a promise that came due, a restart.
+    Host,
+}
+
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ThreadEntry {
+    #[cfg_attr(test, ts(type = "number"))]
+    pub seq: u64,
+    /// RFC 3339 with the local offset.
+    pub at: String,
+    pub from: Speaker,
+    /// The job an entry is from or about.
+    #[serde(default)]
+    #[cfg_attr(test, ts(optional = nullable))]
+    pub job: Option<String>,
+    pub event: TaskEvent,
+}
+
+/// One message of the thread in words, for an opener.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Said {
+    pub at: String,
+    pub who: &'static str,
+    pub text: String,
+}
+
+struct Inner {
+    entries: Vec<ThreadEntry>,
+    /// The text or thinking the desk is streaming; written when it ends.
+    open: Option<ThreadEntry>,
+    next: u64,
+}
+
+pub struct ThreadStore {
+    dir: PathBuf,
+    inner: Mutex<Inner>,
+    live: broadcast::Sender<ThreadEntry>,
+}
+
+impl ThreadStore {
+    /// Reads every month of the thread under `root/thread`. Lines that do not parse (a write
+    /// cut off by a crash) are skipped.
+    pub fn load(root: &Path) -> Self {
+        let dir = root.join(DIR);
+        let mut files: Vec<PathBuf> = fs::read_dir(&dir)
+            .map(|entries| {
+                entries
+                    .flatten()
+                    .map(|entry| entry.path())
+                    .filter(|path| path.extension().and_then(|e| e.to_str()) == Some("jsonl"))
+                    .collect()
+            })
+            .unwrap_or_default();
+        files.sort();
+        let mut entries = Vec::new();
+        for file in files {
+            let Ok(text) = fs::read_to_string(&file) else { continue };
+            for line in text.lines().filter(|line| !line.trim().is_empty()) {
+                match serde_json::from_str::<ThreadEntry>(line) {
+                    Ok(entry) => entries.push(entry),
+                    Err(error) => {
+                        tracing::warn!(%error, file = %file.display(), "skipping a thread line")
+                    }
+                }
+            }
+        }
+        entries.sort_by_key(|entry| entry.seq);
+        let next = entries.last().map_or(1, |entry| entry.seq + 1);
+        Self {
+            dir,
+            inner: Mutex::new(Inner { entries, open: None, next }),
+            live: broadcast::channel(LIVE_BUFFER).0,
+        }
+    }
+
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Inner> {
+        self.inner.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn write(&self, entry: &ThreadEntry) {
+        let month = chrono::DateTime::parse_from_rfc3339(&entry.at)
+            .map(|at| at.format("%Y-%m").to_string())
+            .unwrap_or_else(|_| chrono::Local::now().format("%Y-%m").to_string());
+        let path = self.dir.join(format!("{month}.jsonl"));
+        let written = fs::create_dir_all(&self.dir).and_then(|()| {
+            let mut line = serde_json::to_string(entry).map_err(std::io::Error::other)?;
+            line.push('\n');
+            let mut file = fs::OpenOptions::new().create(true).append(true).open(&path)?;
+            file.write_all(line.as_bytes())?;
+            file.sync_data()
+        });
+        if let Err(error) = written {
+            tracing::warn!(%error, path = %path.display(), "cannot write the thread");
+        }
+    }
+
+    /// Writes the streamed text, if any. Called under the lock.
+    fn close_open(&self, inner: &mut Inner) {
+        if let Some(open) = inner.open.take() {
+            self.write(&open);
+            inner.entries.push(open);
+        }
+    }
+
+    /// Adds `event` and tells the followers. Streamed text grows one open entry (followers get
+    /// each piece under its number); the other pieces of a stream are not kept. Returns the
+    /// entry's number, when it has one.
+    pub fn append(&self, from: Speaker, job: Option<&str>, event: TaskEvent) -> Option<u64> {
+        let now = chrono::Local::now().to_rfc3339();
+        let mut inner = self.lock();
+        let entry = match &event {
+            TaskEvent::Text { text: more } | TaskEvent::Thinking { text: more } => {
+                let same = inner.open.as_ref().is_some_and(|open| {
+                    open.from == from
+                        && std::mem::discriminant(&open.event) == std::mem::discriminant(&event)
+                });
+                if same && let Some(open) = inner.open.as_mut() {
+                    match &mut open.event {
+                        TaskEvent::Text { text } | TaskEvent::Thinking { text } => {
+                            text.push_str(more)
+                        }
+                        _ => {}
+                    }
+                    let piece = ThreadEntry { event, ..open.clone() };
+                    let seq = piece.seq;
+                    drop(inner);
+                    let _ = self.live.send(piece);
+                    return Some(seq);
+                }
+                self.close_open(&mut inner);
+                let seq = inner.next;
+                inner.next += 1;
+                let entry = ThreadEntry { seq, at: now, from, job: job.map(str::to_owned), event };
+                inner.open = Some(entry.clone());
+                entry
+            }
+            TaskEvent::BlockStarted { .. } => {
+                self.close_open(&mut inner);
+                return None;
+            }
+            other if other.is_streaming() => return None,
+            _ => {
+                self.close_open(&mut inner);
+                let seq = inner.next;
+                inner.next += 1;
+                let entry = ThreadEntry { seq, at: now, from, job: job.map(str::to_owned), event };
+                self.write(&entry);
+                inner.entries.push(entry.clone());
+                entry
+            }
+        };
+        let seq = entry.seq;
+        drop(inner);
+        let _ = self.live.send(entry);
+        Some(seq)
+    }
+
+    /// Writes the streamed text now (the run ended or the process is closing).
+    pub fn flush(&self) {
+        let mut inner = self.lock();
+        self.close_open(&mut inner);
+    }
+
+    /// Up to `limit` entries before `before` (all when `None`), oldest first, and whether
+    /// older ones remain.
+    pub fn window(&self, before: Option<u64>, limit: usize) -> (Vec<ThreadEntry>, bool) {
+        let inner = self.lock();
+        window_of(&inner, before, limit)
+    }
+
+    /// The newest page and a receiver for what comes after it, with nothing lost or repeated.
+    pub fn follow(
+        &self,
+        limit: usize,
+    ) -> (Vec<ThreadEntry>, bool, broadcast::Receiver<ThreadEntry>) {
+        let inner = self.lock();
+        let (entries, more) = window_of(&inner, None, limit);
+        let receiver = self.live.subscribe();
+        (entries, more, receiver)
+    }
+
+    /// Every entry, for searching and for building an opener.
+    pub fn all(&self) -> Vec<ThreadEntry> {
+        let inner = self.lock();
+        let mut all = inner.entries.clone();
+        all.extend(inner.open.clone());
+        all
+    }
+
+    /// The last `count` messages in words: what the owner wrote, what Kairos said, the reports
+    /// and questions of jobs. Oldest first.
+    pub fn recent_said(&self, count: usize) -> Vec<Said> {
+        let mut said: Vec<Said> = self.all().iter().filter_map(said_of).collect();
+        let skip = said.len().saturating_sub(count);
+        said.drain(..skip);
+        said
+    }
+}
+
+fn window_of(inner: &Inner, before: Option<u64>, limit: usize) -> (Vec<ThreadEntry>, bool) {
+    let mut all: Vec<&ThreadEntry> = inner.entries.iter().chain(inner.open.iter()).collect();
+    if let Some(before) = before {
+        all.retain(|entry| entry.seq < before);
+    }
+    let start = all.len().saturating_sub(limit.max(1));
+    (all[start..].iter().map(|entry| (*entry).clone()).collect(), start > 0)
+}
+
+fn said_of(entry: &ThreadEntry) -> Option<Said> {
+    let at = chrono::DateTime::parse_from_rfc3339(&entry.at)
+        .map(|at| at.format("%m-%d %H:%M").to_string())
+        .unwrap_or_default();
+    let (who, text) = match (&entry.from, &entry.event) {
+        (Speaker::Owner, TaskEvent::UserMessage { text, attachments, .. }) => {
+            let files: Vec<&str> = attachments.iter().map(|file| file.name.as_str()).collect();
+            let text = if files.is_empty() {
+                text.clone()
+            } else {
+                format!("{text} (attached: {})", files.join(", "))
+            };
+            ("owner", text)
+        }
+        (Speaker::Desk, TaskEvent::Text { text }) if !text.trim().is_empty() => {
+            ("Kairos", text.clone())
+        }
+        (Speaker::Job, TaskEvent::Finished { status, report, answer, .. }) => {
+            let did = report
+                .as_ref()
+                .map(|report| report.did.clone())
+                .or_else(|| answer.clone())
+                .unwrap_or_default();
+            ("Kairos", format!("[job report: {}] {did}", crate::host::status_word(*status)))
+        }
+        (_, TaskEvent::QuestionAsked { question, .. }) => {
+            ("Kairos", format!("[question] {question}"))
+        }
+        (Speaker::Host, TaskEvent::Notice { title, body }) => {
+            ("Kairos", if body.is_empty() { title.clone() } else { format!("{title}: {body}") })
+        }
+        _ => return None,
+    };
+    Some(Said { at, who, text })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn said(text: &str) -> TaskEvent {
+        TaskEvent::UserMessage { text: text.to_owned(), attachments: Vec::new(), steered: false }
+    }
+
+    #[test]
+    fn entries_are_numbered_streamed_text_is_one_entry_and_a_reload_keeps_everything() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let thread = ThreadStore::load(dir.path());
+        let (_, _, mut live) = thread.follow(10);
+        assert_eq!(thread.append(Speaker::Owner, None, said("안녕")), Some(1));
+        thread.append(Speaker::Desk, None, TaskEvent::Text { text: "안녕".to_owned() });
+        thread.append(Speaker::Desk, None, TaskEvent::Text { text: "하세요".to_owned() });
+        assert_eq!(thread.append(Speaker::Desk, None, TaskEvent::TurnStarted { turn: 1 }), None);
+        let pieces: Vec<ThreadEntry> = (0..3).map(|_| live.try_recv().expect("live")).collect();
+        assert_eq!(pieces[1].seq, 2);
+        assert_eq!(pieces[2].seq, 2, "a piece of the open text keeps its number");
+        // Not yet on disk: a reload sees the owner's message only.
+        assert_eq!(ThreadStore::load(dir.path()).all().len(), 1);
+        thread.append(Speaker::Owner, None, said("고마워"));
+        let reloaded = ThreadStore::load(dir.path());
+        let all = reloaded.all();
+        assert_eq!(all.len(), 3);
+        assert_eq!(all[1].event, TaskEvent::Text { text: "안녕하세요".to_owned() });
+        assert_eq!(all[2].seq, 3);
+        assert_eq!(reloaded.append(Speaker::Owner, None, said("또")), Some(4));
+
+        let (page, more) = reloaded.window(None, 2);
+        assert_eq!(page.iter().map(|e| e.seq).collect::<Vec<_>>(), [3, 4]);
+        assert!(more);
+        let (older, more) = reloaded.window(Some(3), 10);
+        assert_eq!(older.iter().map(|e| e.seq).collect::<Vec<_>>(), [1, 2]);
+        assert!(!more);
+        let recent = reloaded.recent_said(2);
+        assert_eq!(recent.iter().map(|s| s.text.as_str()).collect::<Vec<_>>(), ["고마워", "또"]);
+    }
+}

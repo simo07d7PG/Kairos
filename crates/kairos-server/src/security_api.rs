@@ -8,13 +8,10 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use kairos_core::{
-    config::{ClassifierMode, IsolationMode, IsolationNetwork},
+    config::ClassifierMode,
     security::{self, LogEntry},
 };
-use kairos_tools::{
-    isolation::IsolationStatus,
-    trust::{self, Resolution},
-};
+use kairos_tools::trust::{self, Resolution};
 use serde::{Deserialize, Serialize};
 
 use crate::{AppState, TaskEvent, error};
@@ -23,33 +20,12 @@ use crate::{AppState, TaskEvent, error};
 pub(crate) fn kind_label(kind: &str) -> &'static str {
     match kind {
         "rules" => "승인 규칙",
-        "schedules" => "예약",
-        "watchers" => "감시",
+        "schedules" => "약속",
         "config" => "설정 파일",
         "skills" => "스킬",
         "memory" => "기억",
-        "remote" => "원격 접속",
         _ => "보호된 파일",
     }
-}
-
-#[cfg_attr(test, derive(ts_rs::TS))]
-#[derive(Debug, Clone, Serialize)]
-pub struct IsolationInfo {
-    /// `auto` or `off` (the setting).
-    #[cfg_attr(test, ts(type = "\"auto\" | \"off\""))]
-    pub mode: &'static str,
-    /// Commands run isolated right now.
-    pub active: bool,
-    /// `available`, `unavailable`, `timed_out` or `off`.
-    #[cfg_attr(test, ts(type = "\"available\" | \"unavailable\" | \"timed_out\" | \"off\""))]
-    pub status: &'static str,
-    /// Why, in plain Korean.
-    pub detail: String,
-    /// `allow`, `listed` or `deny`.
-    #[cfg_attr(test, ts(type = "\"allow\" | \"listed\" | \"deny\""))]
-    pub network: &'static str,
-    pub hosts: Vec<String>,
 }
 
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -68,7 +44,6 @@ pub struct TokenInfo {
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, Serialize)]
 pub struct SecurityInfo {
-    pub isolation: IsolationInfo,
     pub token: TokenInfo,
     /// `extended` or `basic`.
     #[cfg_attr(test, ts(type = "\"extended\" | \"basic\""))]
@@ -123,51 +98,6 @@ pub struct SecurityView {
     pub open: Vec<OpenChange>,
 }
 
-fn isolation_info(state: &AppState) -> IsolationInfo {
-    let settings = state.tasks().settings();
-    let toolbox = state.tasks().toolbox();
-    let status = toolbox.isolation.status();
-    let mode = settings.security.isolation;
-    let (label, active, detail) = match (&status, mode) {
-        (_, IsolationMode::Off) => {
-            ("off", false, "설정에서 꺼져 있습니다. 명령은 보호막 없이 실행됩니다.".to_owned())
-        }
-        (IsolationStatus::Available { detail }, IsolationMode::Auto) => (
-            "available",
-            true,
-            format!(
-                "켜져 있습니다({detail}). 명령은 작업 폴더에만 쓸 수 있고, Kairos 데이터 폴더는 읽을 수 없습니다. 작업 폴더 밖을 바꿔야 하는 명령은 승인을 받은 뒤 격리 밖에서 실행됩니다."
-            ),
-        ),
-        (IsolationStatus::Unavailable { reason }, IsolationMode::Auto) => (
-            "unavailable",
-            false,
-            format!(
-                "이 PC에서는 쓸 수 없습니다({reason}). 명령은 격리 없이 실행되므로 승인과 변경 감지만 보호합니다."
-            ),
-        ),
-        (IsolationStatus::TimedOut, IsolationMode::Auto) => (
-            "timed_out",
-            false,
-            "시작할 때 확인이 제때 끝나지 않아 쓰지 않습니다. 명령은 격리 없이 실행됩니다."
-                .to_owned(),
-        ),
-    };
-    let (network, hosts) = match settings.security.isolation_network {
-        IsolationNetwork::Allow => ("allow", Vec::new()),
-        IsolationNetwork::Listed => ("listed", settings.security.isolation_hosts.clone()),
-        IsolationNetwork::Deny => ("deny", Vec::new()),
-    };
-    IsolationInfo {
-        mode: if mode == IsolationMode::Auto { "auto" } else { "off" },
-        active,
-        status: label,
-        detail,
-        network,
-        hosts,
-    }
-}
-
 fn watched_paths(state: &AppState) -> Vec<std::path::PathBuf> {
     let file = state.tasks().config_state().map(|c| c.path).or_else(security::config_file);
     security::register(state.tasks().dirs(), file.as_deref())
@@ -176,7 +106,6 @@ fn watched_paths(state: &AppState) -> Vec<std::path::PathBuf> {
 pub(crate) fn info(state: &AppState) -> SecurityInfo {
     let settings = state.tasks().settings();
     SecurityInfo {
-        isolation: isolation_info(state),
         token: TokenInfo {
             mode: state.token_mode.as_str(),
             guard: state.guard.is_some(),
@@ -202,8 +131,8 @@ fn task_of(root: &std::path::Path, id: u64) -> Option<String> {
 pub(crate) async fn view(State(state): State<AppState>) -> Json<SecurityView> {
     let root = state.tasks().data_dir().to_path_buf();
     let watched = watched_paths(&state);
-    // With nothing running, a change since the last look is the user's own edit.
-    if !trust::task_running() {
+    // With no code of Kairos running, a change since the last look is the owner's own edit.
+    if !trust::call_running() {
         for report in trust::scan(&watched) {
             if let trust::Report::Adopted(change) = report {
                 security::record(

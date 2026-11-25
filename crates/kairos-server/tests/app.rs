@@ -88,7 +88,6 @@ impl AppBridge for FakeApp {
 
 struct Fixture {
     _temp: tempfile::TempDir,
-    workdir: PathBuf,
     app: Router,
     state: AppState,
 }
@@ -108,13 +107,13 @@ fn settings() -> Settings {
         model: "claude-opus-5-5".to_owned(),
         effort: Effort::High,
         max_tokens: 64_000,
-        max_turns: 10,
         refusal_fallback: false,
         shell_timeout: Duration::from_secs(60),
         shell_approval: ShellApproval::Auto,
         require_approval: vec![ApprovalCategory::Delete],
         per_task_usd: 5.0,
         daily_usd: 20.0,
+        won_per_usd: 1400.0,
         desktop_approval: DesktopApproval::AskOnce,
         sensitive_windows: Vec::new(),
         mcp_approval: Default::default(),
@@ -123,9 +122,6 @@ fn settings() -> Settings {
         compact_at_tokens: 150_000,
         max_images: 20,
         memory_approval: MemoryApproval::Guarded,
-        small_model: "claude-haiku-5-5".to_owned(),
-        auto_title: false,
-        agents: Default::default(),
         security: Default::default(),
     }
 }
@@ -133,7 +129,7 @@ fn settings() -> Settings {
 fn manager(root: &Path, factory: ClientFactory) -> TaskManager {
     let dirs = DataDirs::new(root.join("data"));
     dirs.ensure().expect("dirs");
-    TaskManager::new(settings(), testing::toolbox(), dirs, root.join("default"), factory, 5)
+    TaskManager::new(settings(), testing::toolbox(), dirs, root.join("work"), factory)
         .with_config(Config::default(), root.join("cfg").join("config.toml"))
 }
 
@@ -148,13 +144,13 @@ fn fixture_with(server: &MockServer, bridge: Option<Arc<FakeApp>>) -> Fixture {
         Client::new("test-key", options).map_err(|e| e.to_string())
     });
     let temp = tempfile::tempdir().expect("temp dir");
-    let workdir = temp.path().join("work");
-    fs::create_dir_all(&workdir).expect("workdir");
+    // The default folder of jobs.
+    fs::create_dir_all(temp.path().join("work")).expect("workdir");
     let mut state = AppState::new(manager(temp.path(), factory), TOKEN.to_owned());
     if let Some(bridge) = bridge {
         state = state.with_app(bridge);
     }
-    Fixture { _temp: temp, workdir, app: router(state.clone()), state }
+    Fixture { _temp: temp, app: router(state.clone()), state }
 }
 
 async fn api(app: &Router, method: &str, path: &str, body: Option<Value>) -> (StatusCode, Value) {
@@ -192,11 +188,15 @@ fn status_is(status: &'static str) -> impl Fn(&Value) -> bool {
     move |snapshot| snapshot["task"]["status"] == status
 }
 
-async fn start(fixture: &Fixture, prompt: &str) -> String {
-    let body = json!({"prompt": prompt, "workdir": fixture.workdir.display().to_string()});
-    let (status, summary) = api(&fixture.app, "POST", "/api/tasks", Some(body)).await;
-    assert_eq!(status, StatusCode::CREATED, "{summary}");
-    summary["id"].as_str().expect("id").to_owned()
+/// Opens a job the way the desk does, and returns its id.
+async fn start(fixture: &Fixture, goal: &str) -> String {
+    fixture.state.tasks().start_job(goal, "").expect("job").id
+}
+
+/// The number of the card the owner answers next.
+async fn card(fixture: &Fixture) -> u64 {
+    let (_, state) = api(&fixture.app, "GET", "/api/thread/state", None).await;
+    state["pending"][0]["id"].as_u64().expect("a card")
 }
 
 fn text_reply(text: &str) -> MockReply {
@@ -585,8 +585,15 @@ async fn the_notify_tool_shows_in_the_timeline_and_reaches_the_event_stream() {
 async fn approvals_questions_and_the_end_of_a_task_reach_the_event_stream() {
     let server = MockServer::start(vec![
         tool_reply("q1", "ask_user", json!({"question": "Which year?"})),
+        text_reply("Waiting for the answer."),
         tool_reply("s1", "shell", json!({"command": "rm -rf build"})),
-        kairos_llm::testing::report_reply(),
+        tool_reply(
+            "r1",
+            "report",
+            json!({"status": "blocked", "did": "Asked to delete build.", "evidence": [], "not_verified": [], "pending": ["A-2"], "files": []}),
+        ),
+        text_reply("Waiting for the approval."),
+        // Declined: the resumed run leaves the folder alone.
         text_reply("Cleaned."),
     ])
     .await;
@@ -594,38 +601,26 @@ async fn approvals_questions_and_the_end_of_a_task_reach_the_event_stream() {
     let mut events = fixture.events();
     let id = start(&fixture, "Clean up").await;
 
-    let waiting = wait_for(&fixture.app, &id, status_is("waiting_answer")).await;
-    let request = waiting["events"]
-        .as_array()
-        .expect("events")
-        .iter()
-        .find(|e| e["type"] == "question_asked")
-        .expect("question")["id"]
-        .as_u64()
-        .expect("id");
-    api(
+    wait_for(&fixture.app, &id, status_is("waiting_answer")).await;
+    let request = card(&fixture).await;
+    let (status, _) = api(
         &fixture.app,
         "POST",
-        &format!("/api/tasks/{id}/answers/{request}"),
+        &format!("/api/pending/{request}/answer"),
         Some(json!({"answer": "2026"})),
     )
     .await;
-    let waiting = wait_for(&fixture.app, &id, status_is("waiting_approval")).await;
-    let request = waiting["events"]
-        .as_array()
-        .expect("events")
-        .iter()
-        .find(|e| e["type"] == "approval_requested")
-        .expect("approval")["id"]
-        .as_u64()
-        .expect("id");
-    api(
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    wait_for(&fixture.app, &id, status_is("waiting_approval")).await;
+    let request = card(&fixture).await;
+    let (status, _) = api(
         &fixture.app,
         "POST",
-        &format!("/api/tasks/{id}/approvals/{request}"),
+        &format!("/api/pending/{request}/approve"),
         Some(json!({"approved": false})),
     )
     .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
     wait_for(&fixture.app, &id, status_is("completed")).await;
 
     let seen = drain(&mut events);
@@ -641,6 +636,7 @@ async fn a_failed_task_is_announced_and_a_stopped_one_is_not() {
     let server = MockServer::start(vec![
         MockReply::status(400, "invalid_request_error", "bad request"),
         tool_reply("q1", "ask_user", json!({"question": "Which year?"})),
+        text_reply("Waiting."),
     ])
     .await;
     let fixture = fixture_with(&server, None);
@@ -697,8 +693,7 @@ async fn settings_and_presence_decide_whether_an_event_is_shown() {
         &fixture.app,
         "PUT",
         "/api/config",
-        // Saving settings brings back the default of title generation, which needs a reply.
-        Some(json!({"values": {"notifications.finished": false, "llm.auto_title": false}})),
+        Some(json!({"values": {"notifications.finished": false}})),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
@@ -722,8 +717,11 @@ async fn settings_and_presence_decide_whether_an_event_is_shown() {
 
 #[tokio::test]
 async fn presence_that_names_the_open_conversation_suppresses_its_toast() {
-    let server =
-        MockServer::start(vec![tool_reply("q1", "ask_user", json!({"question": "Ok?"}))]).await;
+    let server = MockServer::start(vec![
+        tool_reply("q1", "ask_user", json!({"question": "Ok?"})),
+        text_reply("Waiting."),
+    ])
+    .await;
     let fixture = fixture_with(&server, None);
     let mut events = fixture.events();
     let id = start(&fixture, "ask me").await;
@@ -758,8 +756,11 @@ async fn the_event_stream_is_served_with_the_token_only() {
 
 #[tokio::test]
 async fn tasks_report_counts_for_the_tray() {
-    let server =
-        MockServer::start(vec![tool_reply("q1", "ask_user", json!({"question": "Ok?"}))]).await;
+    let server = MockServer::start(vec![
+        tool_reply("q1", "ask_user", json!({"question": "Ok?"})),
+        text_reply("Waiting."),
+    ])
+    .await;
     let fixture = fixture_with(&server, None);
     let counts = fixture.state.tasks().activity().counts();
     let id = start(&fixture, "ask me").await;
@@ -771,54 +772,7 @@ async fn tasks_report_counts_for_the_tray() {
     assert_eq!(*counts.borrow(), kairos_server::Counts::default());
 }
 
-// ---- the optional new-version notice ----
-
-/// Serves a fixed manifest and counts the requests.
-struct FakeManifest {
-    body: String,
-    calls: Arc<AtomicUsize>,
-}
-
-impl kairos_server::ManifestFetcher for FakeManifest {
-    fn fetch<'a>(
-        &'a self,
-        _url: &'a str,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Vec<u8>, String>> + Send + 'a>>
-    {
-        self.calls.fetch_add(1, Ordering::SeqCst);
-        let body = self.body.clone().into_bytes();
-        Box::pin(async move { Ok(body) })
-    }
-}
-
-#[derive(Default)]
-struct FakeBrowser(Mutex<Vec<String>>);
-
-impl kairos_tools::mcp::oauth::BrowserOpener for FakeBrowser {
-    fn open(&self, url: &str) -> Result<(), String> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner).push(url.to_owned());
-        Ok(())
-    }
-}
-
-const NEWER: &str =
-    r#"{"version":"99.0.0","notes":"<b>Big</b> news","download_url":"https://example.com/get"}"#;
-
-/// A fixture whose manifest fetch is a fake; the counter counts its requests.
-async fn update_fixture(body: &str) -> (Fixture, Arc<FakeBrowser>, Arc<AtomicUsize>) {
-    let server = MockServer::start(vec![]).await;
-    let base = fixture_with(&server, None);
-    let calls = Arc::new(AtomicUsize::new(0));
-    let service = kairos_server::UpdateService::new(
-        None,
-        Box::new(FakeManifest { body: body.to_owned(), calls: calls.clone() }),
-        kairos_core::VERSION,
-    );
-    let browser = Arc::new(FakeBrowser::default());
-    let state = base.state.clone().with_update_service(service).with_browser(browser.clone());
-    let fixture = Fixture { app: router(state.clone()), state, ..base };
-    (fixture, browser, calls)
-}
+// ---- build information ----
 
 #[tokio::test]
 async fn info_carries_the_version_commit_and_build_date() {
@@ -829,94 +783,5 @@ async fn info_carries_the_version_commit_and_build_date() {
     assert_eq!(info["version"], kairos_core::VERSION);
     assert_eq!(info["commit"], kairos_core::GIT_COMMIT);
     assert_eq!(info["build_date"], kairos_core::BUILD_DATE);
-    assert!(info["update_available"].is_null());
-}
-
-#[tokio::test]
-async fn the_update_check_is_off_and_silent_by_default() {
-    let (fixture, _browser, calls) = update_fixture(NEWER).await;
-    let (_, view) = api(&fixture.app, "GET", "/api/config", None).await;
-    assert_eq!(field(&view, "app.update_url")["default"], "");
-    assert_eq!(field(&view, "app.update_url")["kind"], "url");
-    assert_eq!(field(&view, "app.update_url")["restart"], false);
-    let (status, update) = api(&fixture.app, "GET", "/api/update", None).await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(update["state"], "off");
-    assert_eq!(update["configured"], false);
-    assert_eq!(update["current"], kairos_core::VERSION);
-    // Even the button makes no request without an address.
-    let (_, update) = api(&fixture.app, "POST", "/api/update/check", None).await;
-    assert_eq!(update["state"], "off");
-    assert_eq!(calls.load(Ordering::SeqCst), 0);
-    let (status, _) = api(&fixture.app, "POST", "/api/update/open", None).await;
-    assert_eq!(status, StatusCode::NOT_FOUND);
-}
-
-#[tokio::test]
-async fn a_saved_address_enables_the_check_and_a_newer_version_can_be_opened() {
-    let (fixture, browser, calls) = update_fixture(NEWER).await;
-    let put = |value: Value| {
-        api(&fixture.app, "PUT", "/api/config", Some(json!({"values": {"app.update_url": value}})))
-    };
-    let (status, view) = put(json!("https://example.com/latest.json")).await;
-    assert_eq!(status, StatusCode::OK, "{view}");
-    assert_eq!(field(&view, "app.update_url")["value"], "https://example.com/latest.json");
-    let (_, update) = api(&fixture.app, "GET", "/api/update", None).await;
-    assert_eq!(update["state"], "unchecked");
-    assert_eq!(calls.load(Ordering::SeqCst), 0, "saving the setting asks nothing");
-
-    let (_, update) = api(&fixture.app, "POST", "/api/update/check", None).await;
-    assert_eq!(update["state"], "available", "{update}");
-    assert_eq!(update["latest"]["version"], "99.0.0");
-    assert_eq!(update["latest"]["notes"], "<b>Big</b> news");
-    assert_eq!(calls.load(Ordering::SeqCst), 1);
-    let (_, info) = api(&fixture.app, "GET", "/api/info", None).await;
-    assert_eq!(info["update_available"], "99.0.0");
-
-    // The page cannot choose the address: the body is ignored.
-    let (status, _) = api(
-        &fixture.app,
-        "POST",
-        "/api/update/open",
-        Some(json!({"url": "https://evil.example/"})),
-    )
-    .await;
-    assert_eq!(status, StatusCode::NO_CONTENT);
-    assert_eq!(
-        browser.0.lock().unwrap_or_else(PoisonError::into_inner).as_slice(),
-        ["https://example.com/get"]
-    );
-
-    // Clearing the address turns it all off again.
-    let (status, _) = put(Value::Null).await;
-    assert_eq!(status, StatusCode::OK);
-    let (_, update) = api(&fixture.app, "GET", "/api/update", None).await;
-    assert_eq!(update["state"], "off");
-    let (_, info) = api(&fixture.app, "GET", "/api/info", None).await;
-    assert!(info["update_available"].is_null());
-}
-
-#[tokio::test]
-async fn update_addresses_that_are_not_https_are_refused() {
-    let (fixture, _browser, calls) = update_fixture(NEWER).await;
-    for bad in [
-        json!("http://example.com/latest.json"),
-        json!("ftp://example.com/x"),
-        json!("example.com/latest.json"),
-        json!("https://user:pw@example.com/x"),
-        json!("https://exa mple.com/x"),
-        json!(5),
-    ] {
-        let (status, body) = api(
-            &fixture.app,
-            "PUT",
-            "/api/config",
-            Some(json!({"values": {"app.update_url": bad.clone()}})),
-        )
-        .await;
-        assert_eq!(status, StatusCode::BAD_REQUEST, "{bad}");
-        assert!(body["fields"]["app.update_url"].as_str().is_some_and(|m| !m.is_empty()));
-    }
-    assert!(!fixture.config_file().exists());
-    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    assert!(info.get("update_available").is_none(), "the update notice is gone");
 }

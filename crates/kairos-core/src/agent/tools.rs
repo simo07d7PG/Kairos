@@ -13,34 +13,23 @@ use std::{
 use base64::Engine;
 use kairos_desktop::{Action, Desktop, DesktopError};
 use kairos_llm::{Block, Message, Role, ToolUse, models};
-use kairos_tools::{
-    editor,
-    isolation::{IsolatedRun, Network},
-    mcp,
-    mcp::McpSnapshot,
-    memory, reader, shell, skills, trust,
-};
+use kairos_tools::{editor, mcp, mcp::McpSnapshot, memory, reader, shell, skills, trust};
 use serde_json::{Value, json};
 use tokio::sync::OwnedMutexGuard;
 
 use super::{
-    AgentEvent, ApprovalRequest, Decision, Host, RuleScope, RunMode, Settings, media, notice, plan,
+    AgentEvent, ApprovalRequest, Asked, Decision, Host, Lane, RuleScope, Settings, media, notice,
+    plan,
     report::{self, WorkReport},
     screens,
 };
 use crate::{
-    config::{
-        ClassifierMode, DesktopApproval, IsolationMode, IsolationNetwork, McpApproval,
-        MemoryApproval, ShellApproval,
-    },
+    config::{ClassifierMode, DesktopApproval, McpApproval, MemoryApproval, ShellApproval},
     policy::{self, Concern, Protected, ReviewContext},
     proactive::{
-        Origin,
-        backlog::{BacklogStore, NewItem, Source},
-        one_line,
+        Origin, one_line,
         schedule::Rule,
         schedules::{ScheduleSpec, ScheduleStore},
-        watchers::{WatchKind, WatcherSpec, WatcherStore},
     },
     rules::{self, Probe, RuleOffer, RuleSpec, RuleStore},
     security::{self, LogEntry},
@@ -57,13 +46,14 @@ pub(super) const ASK_TOOL: &str = "ask_user";
 pub(super) const PLAN_TOOL: &str = "update_plan";
 pub(super) const NOTIFY_TOOL: &str = "notify";
 pub(super) const UI_TOOL: &str = "ui_elements";
-pub(super) const BACKLOG_TOOL: &str = "backlog_add";
 pub(super) const SCHEDULE_TOOL: &str = "schedule_create";
-pub(super) const WATCHER_TOOL: &str = "watcher_create";
-pub(super) const DELEGATE_TOOL: &str = "delegate";
-/// Follow-ups one run may add to the backlog.
-const MAX_BACKLOG_PER_RUN: usize = 3;
+/// Opens a job from the desk.
+pub const START_JOB_TOOL: &str = "start_job";
+/// Forwards the owner's latest words to the running job.
+pub const TELL_JOB_TOOL: &str = "tell_job";
 pub(super) const COMPUTER_TOOLSET: &str = "computer";
+/// Longest a shell command may run on the desk, whatever the call asks.
+const DESK_SHELL_SECS: u64 = 30;
 
 const MAX_SHELL_TIMEOUT_SECS: u64 = 3600;
 const PREVIEW_CHARS: usize = 400;
@@ -95,10 +85,9 @@ pub fn builtin_tool_names() -> Vec<String> {
         report::TOOL,
         reader::TOOL_NAME,
         UI_TOOL,
-        BACKLOG_TOOL,
         SCHEDULE_TOOL,
-        WATCHER_TOOL,
-        DELEGATE_TOOL,
+        START_JOB_TOOL,
+        TELL_JOB_TOOL,
         COMPUTER_TOOLSET,
         TOOL_SEARCH_TOOL,
         editor::TOOL_NAME,
@@ -113,7 +102,9 @@ pub fn builtin_tool_names() -> Vec<String> {
     .to_vec()
 }
 
-/// Which optional tools a task actually gets, given the model.
+/// Which optional tools a run gets, given the model. Both lanes of the server get the same
+/// list: the desk is refused screen control by the harness, not by a shorter list, so the
+/// tools and system prompt form one cached prefix.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Offered {
     pub desktop: bool,
@@ -122,37 +113,24 @@ pub(super) struct Offered {
     pub skills: bool,
     /// The WSL `bash` tool.
     pub wsl: bool,
-    /// The backlog tool.
-    pub proactive: bool,
-    /// The schedule and watcher tools, which need the user's approval.
-    pub schedule_tools: bool,
-    /// The `delegate` tool.
-    pub delegate: bool,
+    /// The schedule tool (until follow-ups replace it).
+    pub schedules: bool,
+    /// `start_job` and `tell_job`: the run belongs to the server's desk and job lanes.
+    pub jobs: bool,
     /// The `report` tool: the run says honestly how the work went.
     pub report: bool,
-    /// The tools are for a helper: no questions, plan or notes.
-    pub helper: bool,
 }
 
-pub(super) fn offered(settings: &Settings, toolbox: &Toolbox, mode: RunMode) -> Offered {
-    // Runs the user did not start never get the screen.
-    let screen_allowed = mode == RunMode::Normal;
+pub(super) fn offered(settings: &Settings, toolbox: &Toolbox) -> Offered {
     Offered {
-        desktop: screen_allowed
-            && toolbox.desktop.is_some()
-            && models::find(&settings.model).computer_toolset,
+        desktop: toolbox.desktop.is_some() && models::find(&settings.model).computer_toolset,
         web: toolbox.web,
         memory: toolbox.memory.is_some(),
         skills: toolbox.skills.is_some(),
-        wsl: toolbox.wsl.is_some() && mode != RunMode::ReadOnly,
-        proactive: toolbox.proactive,
-        schedule_tools: toolbox.proactive && mode == RunMode::Normal,
-        // Only runs the user started may spend on helpers.
-        delegate: mode == RunMode::Normal
-            && settings.agents.max_per_task > 0
-            && settings.agents.max_parallel > 0,
+        wsl: toolbox.wsl.is_some(),
+        schedules: toolbox.schedules,
+        jobs: toolbox.jobs,
         report: true,
-        helper: false,
     }
 }
 
@@ -161,53 +139,33 @@ pub(super) fn definitions(
     model: &models::Model,
     toolbox: &Toolbox,
     offered: Offered,
-    mode: RunMode,
     mcp: Option<&McpSnapshot>,
 ) -> Vec<Value> {
     let shell_name = shell::shell_name();
-    let mut tools = Vec::new();
-    // A read-only run cannot tell a harmless command from a harmful one, so it gets no shell.
-    if mode != RunMode::ReadOnly {
-        let isolated = isolation_active(settings, toolbox);
-        let mut definition = json!({
-            "name": SHELL_TOOL,
-            "description": format!(
-                "Run a command in {shell_name} and return its output (stdout, stderr and exit code). \
-                 Each call starts a new process in the working directory with no standard input, so \
-                 interactive prompts fail; pass flags that avoid them. Use it to run programs, builds \
-                 and tests, install tools, and inspect the system. Long output is shortened in the middle.{}",
-                if isolated {
-                    " Commands run in process isolation: only the working folder can be written, and \
-                     the rest of the user's profile is read-only or hidden."
-                } else {
-                    ""
-                }
-            ),
-            "input_schema": {
-                "type": "object",
-                "properties": {
-                    "command": {"type": "string", "description": "The command to run."},
-                    "timeout_secs": {
-                        "type": "integer",
-                        "description": format!(
-                            "Time limit in seconds. Default {}, maximum {MAX_SHELL_TIMEOUT_SECS}.",
-                            settings.shell_timeout.as_secs()
-                        ),
-                    },
+    let mut tools = vec![json!({
+        "name": SHELL_TOOL,
+        "description": format!(
+            "Run a command in {shell_name} and return its output (stdout, stderr and exit code). \
+             Each call starts a new process in the working directory with no standard input, so \
+             interactive prompts fail; pass flags that avoid them. Use it to run programs, builds \
+             and tests, install tools, and inspect the system. Long output is shortened in the middle. \
+             On the desk a command gets at most {DESK_SHELL_SECS} seconds."
+        ),
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "command": {"type": "string", "description": "The command to run."},
+                "timeout_secs": {
+                    "type": "integer",
+                    "description": format!(
+                        "Time limit in seconds. Default {}, maximum {MAX_SHELL_TIMEOUT_SECS}.",
+                        settings.shell_timeout.as_secs()
+                    ),
                 },
-                "required": ["command"],
             },
-        });
-        if isolated {
-            definition["input_schema"]["properties"]["outside_sandbox"] = json!({
-                "type": "boolean",
-                "description": "Set true only when the command must change something outside the working \
-                    folder (install a program, edit a file elsewhere). The user is asked to approve it, \
-                    and it then runs outside isolation. Otherwise leave it out.",
-            });
-        }
-        tools.push(definition);
-    }
+            "required": ["command"],
+        },
+    })];
     if let Some(wsl) = toolbox.wsl.as_ref().filter(|_| offered.wsl) {
         tools.push(json!({
             "name": WSL_TOOL,
@@ -236,14 +194,16 @@ pub(super) fn definitions(
     }
     tools.push(json!({"type": editor::TOOL_TYPE, "name": editor::TOOL_NAME}));
     tools.push(reader::definition());
-    // A helper cannot reach the user; its brief and report are its whole channel.
-    if !offered.helper {
-        tools.extend([
+    tools.extend([
         json!({
             "name": ASK_TOOL,
-            "description": "Ask the user a question and wait for the answer. Call this only when you \
-                cannot continue without a decision or information that only the user has. Do not use \
-                it to report progress or to ask permission for an action; the system asks for approval itself.",
+            "description": "In a job: ask the owner a question. The call returns at once with the question \
+                parked (\"Parked as Q-3\"); the owner sees it as a card. Go on with work that does not \
+                depend on the answer; if nothing is left, call `report` with status `blocked`, name the \
+                question under `pending`, and end your turn. When he answers, the job resumes with his words. \
+                Call this only when you cannot finish without a decision or information that only the owner \
+                has. Do not use it to report progress or to ask permission for an action; the system asks for \
+                approval itself. On the desk, ask in your reply instead.",
             "input_schema": {
                 "type": "object",
                 "properties": {
@@ -299,26 +259,23 @@ pub(super) fn definitions(
             },
         }),
     ]);
-        if offered.report {
-            tools.push(report::definition());
-        }
+    if offered.report {
+        tools.push(report::definition());
     }
-    if offered.delegate {
-        tools.push(delegate_definition(settings));
-    }
-    if offered.proactive {
-        tools.push(backlog_definition());
-    }
-    if offered.schedule_tools {
+    if offered.schedules {
         tools.push(schedule_definition());
-        tools.push(watcher_definition());
+    }
+    if offered.jobs {
+        tools.push(start_job_definition());
+        tools.push(tell_job_definition());
     }
     if offered.desktop {
         tools.push(json!({
             "name": UI_TOOL,
-            "description": "List the controls (buttons, fields, menus, links, list items) of the window in front, \
-                with their names and positions in screenshot pixels. Call it before clicking in a desktop app \
-                to get exact click points; fall back to screenshots for controls it does not list.",
+            "description": "In a job: list the controls (buttons, fields, menus, links, list items) of the window \
+                in front, with their names and positions in screenshot pixels. Call it before clicking in a desktop \
+                app to get exact click points; fall back to screenshots for controls it does not list. The screen is \
+                not used on the desk.",
             "input_schema": {
                 "type": "object",
                 "properties": {
@@ -345,12 +302,7 @@ pub(super) fn definitions(
         tools.push(json!({"type": fetch, "name": "web_fetch"}));
     }
     if let Some(snapshot) = mcp {
-        // A read-only run is offered only the tools the server marks read-only.
-        let connected: Vec<mcp::McpTool> = snapshot
-            .tools()
-            .into_iter()
-            .filter(|tool| mode != RunMode::ReadOnly || tool.read_only)
-            .collect();
+        let connected: Vec<mcp::McpTool> = snapshot.tools();
         if !connected.is_empty() && snapshot.wants_search() && model.tool_search {
             // The search tool and its deferred definitions stay the same for the whole task,
             // and a deferred definition costs no tokens until a search finds it.
@@ -364,7 +316,44 @@ pub(super) fn definitions(
             tools.extend(connected.iter().map(mcp::McpTool::definition));
         }
     }
+    // One order whatever the configuration produced it in, so the cached prefix holds.
+    tools.sort_by(|a, b| sort_key(a).cmp(sort_key(b)));
     tools
+}
+
+/// A definition's name, or its type for the toolsets that have none.
+fn sort_key(definition: &Value) -> &str {
+    definition.get("name").or_else(|| definition.get("type")).and_then(Value::as_str).unwrap_or("")
+}
+
+fn start_job_definition() -> Value {
+    json!({
+        "name": START_JOB_TOOL,
+        "description": "Hand work to the job lane: anything that takes more than a few steps or a minute, and \
+            anything on the screen. The job is a separate run that starts from the last 20 messages of the \
+            thread, the files attached there and your goal, and works while you keep talking with the owner. \
+            Its questions, approvals and report reach the owner as they are; you never retell them. One job \
+            runs at a time and a second one waits in line. Use it only on the desk; afterwards tell the owner \
+            in one short sentence that you started it and roughly how long it may take.",
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "goal": {"type": "string", "description": "What the owner asked for, in his own terms and language, complete enough to work from."},
+                "done_when": {"type": "string", "description": "How the job can check that it is finished (files that must exist, totals that must match)."},
+            },
+            "required": ["goal", "done_when"],
+        },
+    })
+}
+
+fn tell_job_definition() -> Value {
+    json!({
+        "name": TELL_JOB_TOOL,
+        "description": "Send the owner's latest message, word for word, to the job that is running or waiting, \
+            for a correction or an addition meant for that work (\"아니 PDF만 해\"). You do not write the text: \
+            the system forwards his own words. Use it only on the desk, when his message is about the job.",
+        "input_schema": {"type": "object", "properties": {}},
+    })
 }
 
 /// Anthropic's tool search tool.
@@ -378,78 +367,17 @@ pub(super) fn use_tool_search(settings: &Settings, snapshot: &McpSnapshot, offer
     offered > 0 && snapshot.wants_search() && tool_search_supported(&settings.model)
 }
 
-fn delegate_definition(settings: &Settings) -> Value {
-    json!({
-        "name": DELEGATE_TOOL,
-        "description": format!(
-            "Hand independent pieces of the task to helper agents that work at the same time, and get each \
-             helper's final report back when all have finished. Each helper is a separate conversation that \
-             sees only its brief, works in the same working folder with your tools (no questions to the user, \
-             no screen, no plan, no further helpers; memory and skills are read-only) and ends with a report. \
-             Everything a helper spends counts toward this task's budget. Up to {} helpers run at once and \
-             this task may start {} in total. Use it for independent sub-tasks, broad searches, or work whose \
-             intermediate output would flood this conversation. Do not use it for small tasks, for steps that \
-             depend on each other, or for anything that needs the screen. Briefs must be self-contained: say \
-             what to do, where, what to produce and how to report, because a helper knows nothing else. Give \
-             helpers that change files their own `paths` so they do not collide.",
-            settings.agents.max_parallel, settings.agents.max_per_task
-        ),
-        "input_schema": {
-            "type": "object",
-            "properties": {
-                "helpers": {
-                    "type": "array",
-                    "description": "The helpers to start, all in this one call.",
-                    "items": {
-                        "type": "object",
-                        "properties": {
-                            "title": {"type": "string", "description": "A short name for the piece of work (up to 60 characters)."},
-                            "brief": {"type": "string", "description": "Complete instructions for this helper, written so they stand on their own."},
-                            "paths": {
-                                "type": "array",
-                                "items": {"type": "string"},
-                                "description": "Optional: files or folders only this helper may change. Two helpers may not own the same place.",
-                            },
-                        },
-                        "required": ["title", "brief"],
-                    },
-                },
-            },
-            "required": ["helpers"],
-        },
-    })
-}
-
-fn backlog_definition() -> Value {
-    json!({
-        "name": BACKLOG_TOOL,
-        "description": format!(
-            "Add a follow-up to the user's backlog as a suggestion: a natural next step you noticed that the \
-             user did not ask for. It changes nothing by itself; the user decides whether to start it. Use it \
-             at the end of a task, at most {MAX_BACKLOG_PER_RUN} times per task, only for concrete and useful \
-             steps, never for what you already did or for something already on the list. Needs no approval."
-        ),
-        "input_schema": {
-            "type": "object",
-            "properties": {
-                "title": {"type": "string", "description": "What to do, in one line (up to 120 characters)."},
-                "detail": {"type": "string", "description": "Optional: why, and what a good start would be (up to 1000 characters)."},
-            },
-            "required": ["title"],
-        },
-    })
-}
-
 fn schedule_definition() -> Value {
     json!({
         "name": SCHEDULE_TOOL,
-        "description": "Set up work that runs on its own on a schedule. Use it only when the user asks for \
-            something recurring or at a later time. Every schedule needs the user's approval first, and each run \
-            starts a new conversation that spends money. The time is the user's local time.",
+        "description": "Set up a promise kept on a schedule. Use it only when the owner asks for something \
+            recurring or at a later time. Every schedule needs the owner's approval first. When it comes due, \
+            its prompt reaches the desk in the thread as if he had just said it, and work it needs costs money. \
+            The time is the owner's local time.",
         "input_schema": {
             "type": "object",
             "properties": {
-                "name": {"type": "string", "description": "A short name; titles the conversations it starts."},
+                "name": {"type": "string", "description": "A short name, shown under 약속."},
                 "prompt": {"type": "string", "description": "What to do each time, written so it stands on its own."},
                 "rule": {
                     "type": "object",
@@ -457,27 +385,6 @@ fn schedule_definition() -> Value {
                 },
             },
             "required": ["name", "prompt", "rule"],
-        },
-    })
-}
-
-fn watcher_definition() -> Value {
-    json!({
-        "name": WATCHER_TOOL,
-        "description": "Set up a watcher. A `folder` watcher reports new or changed files in a folder at each \
-            periodic check. A `check` runs a prompt on an interval as a quiet, read-only task that says \
-            something only when it finds something noteworthy. Every watcher needs the user's approval first.",
-        "input_schema": {
-            "type": "object",
-            "properties": {
-                "name": {"type": "string"},
-                "kind": {"type": "string", "enum": ["folder", "check"]},
-                "path": {"type": "string", "description": "`folder`: the folder to watch."},
-                "glob": {"type": "string", "description": "`folder`: optional file pattern such as *.pdf."},
-                "prompt": {"type": "string", "description": "`check`: what to look for."},
-                "every_minutes": {"type": "integer", "description": "`check`: minutes between runs (at least 15)."},
-            },
-            "required": ["name", "kind"],
         },
     })
 }
@@ -528,10 +435,8 @@ pub(super) struct TaskState {
     session_rules: Vec<RuleSpec>,
     /// Keeps the `notify` tool within its limits.
     notes: notice::Limiter,
-    /// Follow-ups this run added to the backlog.
-    backlog_added: usize,
-    /// Helpers this run has started.
-    helpers: usize,
+    /// Tool calls this run made, for the desk's limit.
+    calls: usize,
     /// A tool that can change things ran in this run.
     changed_things: bool,
     /// The newest report; cleared when something is changed after it.
@@ -549,16 +454,8 @@ impl TaskState {
         self.outside_content = true;
     }
 
-    pub(super) fn saw_outside(&self) -> bool {
-        self.outside_content
-    }
-
-    pub(super) fn helpers_started(&self) -> usize {
-        self.helpers
-    }
-
-    pub(super) fn add_helpers(&mut self, count: usize) {
-        self.helpers += count;
+    pub(super) fn calls(&self) -> usize {
+        self.calls
     }
 
     pub(super) fn changed_things(&self) -> bool {
@@ -567,16 +464,6 @@ impl TaskState {
 
     pub(super) fn take_report(&mut self) -> Option<WorkReport> {
         self.report.take()
-    }
-
-    pub(super) fn session_rules(&self) -> &[RuleSpec] {
-        &self.session_rules
-    }
-
-    pub(super) fn add_session_rule(&mut self, rule: RuleSpec) {
-        if !self.session_rules.contains(&rule) {
-            self.session_rules.push(rule);
-        }
     }
 }
 
@@ -595,7 +482,6 @@ pub(super) fn has_outside_content(messages: &[Message]) -> bool {
         block.as_tool_use().is_some_and(|tool| {
             tool.name.starts_with(mcp::TOOL_PREFIX)
                 || tool.name == UI_TOOL
-                || tool.name == DELEGATE_TOOL
                 || (tool.toolset == Some(COMPUTER_TOOLSET)
                     && matches!(tool.name, "screenshot" | "zoom"))
         })
@@ -633,12 +519,9 @@ pub(super) struct Context<'a, H> {
     pub rules: RuleStore,
     /// Places no rule may cover: the data and config folders.
     pub protected: Vec<PathBuf>,
-    pub mode: RunMode,
-    /// The data directory, where the backlog, schedules and watchers live.
+    pub lane: Lane,
+    /// The data directory, where the schedules live.
     pub data_root: PathBuf,
-    /// The call comes from a helper: memory and skills are read-only, and
-    /// rules chosen for the conversation are looked up in the host as well.
-    pub is_helper: bool,
     pub safety: Safety,
 }
 
@@ -699,26 +582,18 @@ pub(super) fn describe(tool: &ToolUse<'_>) -> (String, String) {
         report::TOOL => format!("{} {}", field("status"), preview(&field("did"), 120)),
         PLAN_TOOL => plan::parse(tool.input).map(|steps| plan::summary(&steps)).unwrap_or_default(),
         UI_TOOL => "list controls of the window in front".to_owned(),
-        BACKLOG_TOOL | SCHEDULE_TOOL | WATCHER_TOOL => field("title") + &field("name"),
+        SCHEDULE_TOOL => field("name"),
+        START_JOB_TOOL => preview(&field("goal"), 160),
+        TELL_JOB_TOOL => "the owner's latest message".to_owned(),
         memory::TOOL_NAME => {
             let path = field("path");
             let path = if path.is_empty() { field("old_path") } else { path };
             format!("{} {path}", field("command"))
         }
         skills::TOOL_NAME => format!("{} {}", field("command"), field("name")),
-        DELEGATE_TOOL => delegate_summary(tool.input),
         _ => String::new(),
     };
     (tool.name.to_owned(), summary)
-}
-
-fn delegate_summary(input: &Value) -> String {
-    let titles: Vec<&str> = input
-        .get("helpers")
-        .and_then(Value::as_array)
-        .map(|list| list.iter().filter_map(|h| h.get("title").and_then(Value::as_str)).collect())
-        .unwrap_or_default();
-    format!("{} helpers: {}", titles.len(), preview(&titles.join(", "), 200))
 }
 
 fn preview(text: &str, max: usize) -> String {
@@ -739,9 +614,9 @@ pub(super) async fn execute<H: Host>(
 }
 
 /// Whether a call can change something outside the conversation: the shell, edits, screen
-/// actions, connected tools that are not read-only, helpers, schedules and watchers. Notes in
-/// memory and skills are the assistant's own bookkeeping and do not count; neither do reading,
-/// searching, asking, planning or notifying.
+/// actions, connected tools that are not read-only and schedules. Notes in memory and skills
+/// are the assistant's own bookkeeping and do not count; neither do reading, searching,
+/// asking, planning, notifying or handing work to a job.
 fn changes_things(mcp: Option<&McpSnapshot>, tool: &ToolUse<'_>) -> bool {
     if tool.toolset == Some(COMPUTER_TOOLSET) {
         return Action::parse(tool.name, tool.input).is_ok_and(|action| !action.is_observation());
@@ -750,7 +625,7 @@ fn changes_things(mcp: Option<&McpSnapshot>, tool: &ToolUse<'_>) -> bool {
         return mcp.and_then(|snapshot| snapshot.find(tool.name)).is_none_or(|t| !t.read_only);
     }
     match tool.name {
-        SHELL_TOOL | WSL_TOOL | DELEGATE_TOOL | SCHEDULE_TOOL | WATCHER_TOOL => true,
+        SHELL_TOOL | WSL_TOOL | SCHEDULE_TOOL => true,
         editor::TOOL_NAME => {
             editor::Command::parse(tool.input).is_ok_and(|command| command.writes())
         }
@@ -761,26 +636,11 @@ fn changes_things(mcp: Option<&McpSnapshot>, tool: &ToolUse<'_>) -> bool {
 /// Notes a call before it runs: a call that changes things means the run has to report, and
 /// makes an earlier report out of date.
 pub(super) fn track<H>(ctx: &Context<'_, H>, state: &mut TaskState, tool: &ToolUse<'_>) {
+    state.calls += 1;
     if changes_things(ctx.mcp, tool) {
         state.changed_things = true;
         state.report = None;
     }
-}
-
-/// Tools a helper may not use, whatever it was offered.
-fn closed_to_helpers(name: &str) -> bool {
-    matches!(
-        name,
-        ASK_TOOL
-            | PLAN_TOOL
-            | NOTIFY_TOOL
-            | report::TOOL
-            | BACKLOG_TOOL
-            | SCHEDULE_TOOL
-            | WATCHER_TOOL
-            | UI_TOOL
-            | DELEGATE_TOOL
-    )
 }
 
 /// Tells the host a call started, waits for `run`, and tells it how the call ended.
@@ -817,22 +677,24 @@ async fn dispatch<H: Host>(
     state: &mut TaskState,
     tool: &ToolUse<'_>,
 ) -> Step {
-    if ctx.is_helper && (closed_to_helpers(tool.name) || tool.toolset == Some(COMPUTER_TOOLSET)) {
-        return text(
-            format!(
-                "`{}` is not available to helpers. Put what you need from the user or the lead in your final report.",
-                tool.name
-            ),
-            true,
-        );
+    let screen = tool.toolset == Some(COMPUTER_TOOLSET) || tool.name == UI_TOOL;
+    if ctx.lane == Lane::Desk && screen {
+        return text(DESK_NO_SCREEN, true);
+    }
+    if ctx.lane == Lane::Desk && tool.name == ASK_TOOL {
+        return text(DESK_NO_WAIT, true);
+    }
+    if ctx.lane == Lane::Job && matches!(tool.name, START_JOB_TOOL | TELL_JOB_TOOL) {
+        return text(JOB_NO_JOBS, true);
     }
     if tool.toolset == Some(COMPUTER_TOOLSET) {
         run_computer(ctx, state, tool.name, tool.input).await
     } else if tool.name.starts_with(mcp::TOOL_PREFIX) {
-        let step = run_mcp(ctx, state, tool.name, tool.input).await;
         // A connected tool that may change things can reach the protected files too.
         let read_only =
             ctx.mcp.and_then(|snapshot| snapshot.find(tool.name)).is_some_and(|t| t.read_only);
+        let _running = (!read_only).then(|| code_running(ctx));
+        let step = run_mcp(ctx, state, tool.name, tool.input).await;
         match (step, read_only) {
             (Step::Done { content, is_error }, false) => match tamper_notice(ctx) {
                 Some(notice) => Step::Done { content: append_note(content, &notice), is_error },
@@ -853,67 +715,65 @@ async fn dispatch<H: Host>(
             memory::TOOL_NAME => run_memory(ctx, state, tool.input).await,
             skills::TOOL_NAME => run_skill(ctx, state, tool.input).await.into(),
             UI_TOOL => run_ui_elements(ctx, state, tool.input).await,
-            BACKLOG_TOOL => add_backlog(ctx, state, tool.input).into(),
             SCHEDULE_TOOL => create_schedule(ctx, state, tool.input).await.into(),
-            WATCHER_TOOL => create_watcher(ctx, state, tool.input).await.into(),
+            START_JOB_TOOL => start_job(ctx, tool.input).into(),
+            TELL_JOB_TOOL => ctx.host.tell_job().into(),
             other => text(format!("Unknown tool `{other}`."), true),
         }
     }
 }
 
-/// Asks the user about an action unless a rule already covers it. `probe`
-/// describes the action for rule matching; `request.offer` is what the user
-/// may remember. Returns whether the action may go ahead.
+/// Asks the owner about an action unless a rule already covers it. `probe`
+/// describes the action for rule matching; `request.offer` is what he may
+/// remember. `Ok` when the action may go ahead; otherwise the text the call
+/// returns: declined, or parked as a card he answers later.
 async fn confirm<H: Host>(
     ctx: &Context<'_, H>,
     state: &mut TaskState,
     request: ApprovalRequest,
     probe: Option<Probe<'_>>,
-) -> bool {
+) -> Result<(), String> {
     if let Some(probe) = &probe {
-        // Rules a helper (or the parent) allowed for the conversation reach the others as well.
-        let shared = if ctx.is_helper { ctx.host.task_rules() } else { Vec::new() };
-        if let Some(rule) =
-            state.session_rules.iter().chain(shared.iter()).find(|rule| rule.matches(probe))
-        {
+        if let Some(rule) = state.session_rules.iter().find(|rule| rule.matches(probe)) {
             ctx.host.event(AgentEvent::AutoApproved {
                 action: &request.action,
                 rule,
                 scope: RuleScope::Task,
             });
-            return true;
+            return Ok(());
         }
-        // Rules the user saved for their own tasks do not cover a task Kairos started itself.
-        let saved =
-            (ctx.mode != RunMode::SelfStarted).then(|| ctx.rules.find_and_use(probe)).flatten();
-        if let Some(stored) = saved {
+        if let Some(stored) = ctx.rules.find_and_use(probe) {
             ctx.host.event(AgentEvent::AutoApproved {
                 action: &request.action,
                 rule: &stored.spec,
                 scope: RuleScope::Saved,
             });
-            return true;
+            return Ok(());
         }
     }
     let decision = ctx.host.decide(&request).await;
-    let Some(offer) = request.offer else { return decision != Decision::Deny };
+    let offer = request.offer;
     match decision {
-        Decision::Deny => false,
-        Decision::Allow => true,
+        Decision::Deny => Err(declined()),
+        Decision::Parked(id) => Err(parked(id)),
+        Decision::Allow => Ok(()),
         Decision::AllowForTask => {
-            remember_for_task(ctx, state, offer.spec);
-            true
+            if let Some(offer) = offer {
+                remember_for_task(ctx, state, offer.spec);
+            }
+            Ok(())
         }
         Decision::AllowAlways => {
+            let Some(offer) = offer else { return Ok(()) };
             if offer.always {
                 match ctx.rules.add(offer.spec.clone()) {
-                    Ok(_) => return true,
-                    // Holds for the rest of this conversation instead.
+                    Ok(_) => return Ok(()),
+                    // Holds for the rest of this job instead.
                     Err(error) => tracing::warn!(%error, "cannot save the rule"),
                 }
             }
             remember_for_task(ctx, state, offer.spec);
-            true
+            Ok(())
         }
     }
 }
@@ -926,13 +786,27 @@ fn remember_for_task<H: Host>(ctx: &Context<'_, H>, state: &mut TaskState, spec:
 }
 
 fn declined() -> String {
-    "The user declined this action. Do not try it again; take another approach, or explain in your report what is blocked.".to_owned()
+    "The owner declined this action. Do not try it again; take another approach, or explain in your report what is blocked.".to_owned()
 }
 
-/// Whether shell commands run in process isolation for this run.
-pub(super) fn isolation_active(settings: &Settings, toolbox: &Toolbox) -> bool {
-    settings.security.isolation == IsolationMode::Auto && toolbox.isolation.status().is_available()
+/// What a call returns when its approval waits for the owner as a card.
+fn parked(id: u64) -> String {
+    format!(
+        "Parked as A-{id}; not done. The owner sees this action as a card and decides when he can; nothing waits \
+         for him here. Go on with work that does not need it. If nothing is left, call `report` with status \
+         `blocked`, list A-{id} under `pending`, and end your turn. If he approves, this work resumes and you \
+         make the same call again; it then goes through."
+    )
 }
+
+const DESK_NO_SCREEN: &str = "Not on the desk: the screen is used only in a job. Hand this to a job with \
+`start_job` (say what to do on the screen in the goal), or tell the owner what you cannot do here.";
+
+const JOB_NO_JOBS: &str = "Not in a job: only the desk opens jobs and passes the owner's words to \
+them. You are doing the work: finish it and report.";
+
+const DESK_NO_WAIT: &str = "Not on the desk: the desk does not wait for answers. Ask in your reply and end \
+your turn; the owner's next message is the answer.";
 
 /// Reads a command the way the settings ask: which kinds of action it takes,
 /// and which reasons always need approval.
@@ -949,29 +823,12 @@ fn review<H>(ctx: &Context<'_, H>, command: &str) -> policy::Review {
     )
 }
 
-/// The network an isolated command gets.
-fn isolation_network(settings: &Settings) -> Network {
-    match settings.security.isolation_network {
-        IsolationNetwork::Allow => Network::Allow,
-        IsolationNetwork::Deny => Network::Deny,
-        IsolationNetwork::Listed => Network::Only(settings.security.isolation_hosts.clone()),
-    }
-}
-
-/// Text appended to an isolated command's failure, so the model knows why and what to do.
-const ISOLATION_HINT: &str = "[This command ran in process isolation: only the working folder can be written and \
-the Kairos data folder is hidden. If it has to change something elsewhere, call `shell` again with \
-`outside_sandbox: true`; the user is asked first.]";
-
 async fn run_shell<H: Host>(
     ctx: &Context<'_, H>,
     state: &mut TaskState,
     input: &Value,
     wsl: bool,
 ) -> Result<String, String> {
-    if ctx.mode == RunMode::ReadOnly {
-        return Err(READ_ONLY_REFUSAL.to_owned());
-    }
     let command = input
         .get("command")
         .and_then(Value::as_str)
@@ -982,6 +839,10 @@ async fn run_shell<H: Host>(
         .and_then(Value::as_u64)
         .map(|secs| Duration::from_secs(secs.clamp(1, MAX_SHELL_TIMEOUT_SECS)))
         .unwrap_or(ctx.settings.shell_timeout);
+    let timeout = match ctx.lane {
+        Lane::Desk => timeout.min(Duration::from_secs(DESK_SHELL_SECS)),
+        Lane::Job => timeout,
+    };
 
     let distro = match (wsl, &ctx.toolbox.wsl) {
         (true, Some(found)) => Some(found.distro.as_str()),
@@ -1002,79 +863,54 @@ async fn run_shell<H: Host>(
     // Reasons of their own: always asked, whatever the settings say, and no rule covers them.
     reasons.extend(reviewed.concerns.iter().map(|concern| concern.reason().to_owned()));
     let flagged = !reviewed.concerns.is_empty();
-    // Commands that need approval for a real reason cannot stay inside isolation, and a
-    // command may ask to leave it; both are said on the approval card.
-    let isolated = !wsl && isolation_active(ctx.settings, ctx.toolbox);
-    let asks_to_leave =
-        isolated && input.get("outside_sandbox").and_then(Value::as_bool) == Some(true);
-    if asks_to_leave {
-        reasons.push(LEAVES_ISOLATION.to_owned());
-    }
-    let leaves_isolation = isolated && !reasons.is_empty();
     let every_command = reasons.is_empty() && ctx.settings.shell_approval == ShellApproval::Ask;
     if every_command {
         reasons.push("every shell command needs approval".to_owned());
     }
     if !reasons.is_empty() {
-        // Rules never override a review of every command, a flagged command, or a request to leave isolation.
-        let rules_apply =
-            ctx.settings.shell_approval == ShellApproval::Auto && !flagged && !asks_to_leave;
+        // Rules never override a review of every command or a flagged command.
+        let rules_apply = ctx.settings.shell_approval == ShellApproval::Auto && !flagged;
         let offer = match (rules_apply, wsl) {
             (false, _) => None,
             (true, false) => rules::offer_shell(command, &found),
             (true, true) => rules::offer_wsl_shell(command, &found),
         };
-        let place = if leaves_isolation { " (outside isolation)" } else { "" };
-        let request = ApprovalRequest {
-            action: format!("Run in {shell_label}{place}: {command}"),
-            reasons,
-            offer,
-        };
+        let request =
+            ApprovalRequest { action: format!("Run in {shell_label}: {command}"), reasons, offer };
         let probe = rules_apply.then_some(if wsl {
             Probe::WslShell { command, categories: &found }
         } else {
             Probe::Shell { command, categories: &found }
         });
-        if !confirm(ctx, state, request, probe).await {
-            return Err(declined());
-        }
+        confirm(ctx, state, request, probe).await?;
     }
 
-    let contained = isolated && !leaves_isolation;
+    let _running = code_running(ctx);
     let result = match distro {
         Some(distro) => shell::run_wsl(distro, command, ctx.workdir, timeout).await,
-        None if contained => {
-            ctx.toolbox
-                .isolation
-                .run(IsolatedRun {
-                    command,
-                    workdir: ctx.workdir,
-                    writable: vec![ctx.workdir.to_path_buf()],
-                    denied: ctx.protected.clone(),
-                    network: isolation_network(ctx.settings),
-                    timeout,
-                })
-                .await
-        }
         None => shell::run(command, ctx.workdir, timeout).await,
     };
     let outcome = match result {
         Ok(output) if output.timed_out => Err(output.render(timeout)),
-        Ok(output) => {
-            let mut text = output.render(timeout);
-            if contained && !output.success() {
-                text.push('\n');
-                text.push_str(ISOLATION_HINT);
-            }
-            Ok(text)
-        }
+        Ok(output) => Ok(output.render(timeout)),
         Err(error) => Err(format!("Cannot start {shell_label}: {error}")),
     };
     with_tamper_notice(ctx, outcome)
 }
 
-/// The reason shown when a command is allowed to leave process isolation.
-const LEAVES_ISOLATION: &str = "runs outside isolation";
+/// Marks a call that runs code as in flight for the tamper check. What changed in the
+/// watched files before it starts, while no code of Kairos ran, is the owner's own edit and
+/// is adopted (and logged as his); what changes while the guard lives is not.
+fn code_running<H>(ctx: &Context<'_, H>) -> trust::CallGuard {
+    let (guard, adopted) = trust::call_started_adopting(&ctx.safety.watched);
+    for change in adopted {
+        security::record(
+            &ctx.data_root,
+            &LogEntry::new("edited", change.kind, &change.files, None, None),
+        );
+    }
+    guard
+}
 
 /// Compares the protected files after a call that ran code, tells the user
 /// about any change nobody announced, and tells the model.
@@ -1153,31 +989,22 @@ async fn run_editor<H: Host>(
     let target = ctx.editor.resolve(command.path());
     // Kairos's own state (reads too: the access token lives there) always asks, and no rule covers it.
     if ctx.settings.security.protect_state && ctx.safety.guard.contains_path(&target) {
-        if ctx.mode == RunMode::ReadOnly {
-            return Err(READ_ONLY_REFUSAL.to_owned());
-        }
         let request = ApprovalRequest {
             action: format!("File editor: {}", command.summary()),
             reasons: vec![Concern::Protected.reason().to_owned()],
             offer: None,
         };
-        if !confirm(ctx, state, request, None).await {
-            return Err(declined());
-        }
+        confirm(ctx, state, request, None).await?;
     } else if command.writes() && !ctx.editor.is_inside_root(&target) {
-        if ctx.mode == RunMode::ReadOnly {
-            return Err(READ_ONLY_REFUSAL.to_owned());
-        }
         let request = ApprovalRequest {
             action: format!("File editor: {}", command.summary()),
             reasons: vec!["writes outside the working directory".to_owned()],
             offer: rules::offer_folder(&target, &ctx.protected),
         };
         let probe = Probe::Folder { target: &target, protected: &ctx.protected };
-        if !confirm(ctx, state, request, Some(probe)).await {
-            return Err(declined());
-        }
+        confirm(ctx, state, request, Some(probe)).await?;
     }
+    let _running = command.writes().then(|| code_running(ctx));
     let result = ctx.editor.execute(&command);
     if command.writes() { with_tamper_notice(ctx, result) } else { result }
 }
@@ -1196,16 +1023,13 @@ async fn run_read_file<H: Host>(
     };
     let target = ctx.editor.resolve(&path);
     if ctx.settings.security.protect_state && ctx.safety.guard.contains_path(&target) {
-        if ctx.mode == RunMode::ReadOnly {
-            return text(READ_ONLY_REFUSAL.to_owned(), true);
-        }
         let request = ApprovalRequest {
             action: format!("Read file: {path}"),
             reasons: vec![Concern::Protected.reason().to_owned()],
             offer: None,
         };
-        if !confirm(ctx, state, request, None).await {
-            return text(declined(), true);
+        if let Err(message) = confirm(ctx, state, request, None).await {
+            return text(message, true);
         }
     }
     let read = {
@@ -1253,9 +1077,24 @@ async fn ask_user<H: Host>(ctx: &Context<'_, H>, input: &Value) -> Result<String
         .filter(|q| !q.trim().is_empty())
         .ok_or("`question` must be a non-empty string.")?;
     match ctx.host.ask(question).await {
-        Some(answer) if !answer.trim().is_empty() => Ok(answer),
-        _ => Err("The user is not available to answer. Continue with your best judgment and state the assumption in your final report.".to_owned()),
+        Asked::Answer(answer) if !answer.trim().is_empty() => Ok(answer),
+        Asked::Parked(id) => Ok(format!(
+            "Parked as Q-{id}: the owner sees your question as a card and answers when he can; nothing waits \
+             for him here. Go on with work that does not depend on the answer. If nothing is left, call \
+             `report` with status `blocked`, list Q-{id} under `pending`, and end your turn. When he answers, \
+             this job resumes with his words."
+        )),
+        _ => Err("The owner is not available to answer. Continue with your best judgment and state the assumption in your final report.".to_owned()),
     }
+}
+
+fn start_job<H: Host>(ctx: &Context<'_, H>, input: &Value) -> Result<String, String> {
+    let field = |key: &str| input.get(key).and_then(Value::as_str).unwrap_or("").trim().to_owned();
+    let (goal, done_when) = (field("goal"), field("done_when"));
+    if goal.is_empty() {
+        return Err("`goal` must be a non-empty string.".to_owned());
+    }
+    ctx.host.start_job(&goal, &done_when)
 }
 
 fn notify_user<H: Host>(
@@ -1271,46 +1110,7 @@ fn notify_user<H: Host>(
 
 const UNTRUSTED_FILE: &str = "Not available: this file was changed by a command, not by Kairos or the user, and it is not trusted until the user confirms the change.";
 
-const HELPER_READ_ONLY: &str = "Not allowed: memory and skills are read-only for helpers. Put what is worth keeping in your final report; the lead decides what to save.";
-
-const READ_ONLY_REFUSAL: &str = "Not allowed: this is a read-only background check. It can read, search and notify, but it cannot change anything.";
-
-fn add_backlog<H: Host>(
-    ctx: &Context<'_, H>,
-    state: &mut TaskState,
-    input: &Value,
-) -> Result<String, String> {
-    let title = input
-        .get("title")
-        .and_then(Value::as_str)
-        .map(|t| one_line(t, 200))
-        .filter(|t| !t.is_empty())
-        .ok_or("`title` must be a non-empty string.")?;
-    let detail = input.get("detail").and_then(Value::as_str).unwrap_or("");
-    if state.backlog_added >= MAX_BACKLOG_PER_RUN {
-        return Err(format!(
-            "Not added: a task may add at most {MAX_BACKLOG_PER_RUN} follow-ups. Put the rest in your final report."
-        ));
-    }
-    let store = BacklogStore::new(&ctx.data_root);
-    if store.knows(&title) {
-        return Err(
-            "Not added: the list already has a similar item, or the user already decided about one."
-                .to_owned(),
-        );
-    }
-    let source = if ctx.mode == RunMode::ReadOnly { Source::Watcher } else { Source::Claude };
-    let mut item = NewItem::suggestion(source, &title, detail);
-    item.task_id = Some(ctx.task_id.to_owned());
-    let added = store
-        .add(item, &Origin::claude(ctx.task_id), chrono::Utc::now())
-        .map_err(|error| format!("Not added: {error}."))?;
-    state.backlog_added += 1;
-    ctx.host.event(AgentEvent::BacklogAdded { id: &added.id, title: &added.title });
-    Ok("Added to the backlog as a suggestion. The user decides whether to start it.".to_owned())
-}
-
-/// Asks the user to approve creating something that runs on its own. Always
+/// Asks the owner to approve creating something that runs on its own. Always
 /// asked, whatever the memory policy says and whether or not outside content
 /// was read: these run unattended and spend money. Never remembered.
 async fn approve_creation<H: Host>(
@@ -1320,7 +1120,7 @@ async fn approve_creation<H: Host>(
     reason: &str,
 ) -> Result<(), String> {
     let request = ApprovalRequest { action, reasons: vec![reason.to_owned()], offer: None };
-    if confirm(ctx, state, request, None).await { Ok(()) } else { Err(declined()) }
+    confirm(ctx, state, request, None).await
 }
 
 async fn create_schedule<H: Host>(
@@ -1328,9 +1128,6 @@ async fn create_schedule<H: Host>(
     state: &mut TaskState,
     input: &Value,
 ) -> Result<String, String> {
-    if ctx.mode != RunMode::Normal {
-        return Err("Not allowed in this kind of run.".to_owned());
-    }
     let text = |key: &str| input.get(key).and_then(Value::as_str).unwrap_or("").trim().to_owned();
     let (name, prompt) = (text("name"), text("prompt"));
     if prompt.is_empty() {
@@ -1351,7 +1148,7 @@ async fn create_schedule<H: Host>(
         ctx,
         state,
         action,
-        "creates a schedule that runs on its own and spends money",
+        "creates a promise kept on its own, which may spend money",
     )
     .await?;
     let created = ScheduleStore::new(&ctx.data_root)
@@ -1363,68 +1160,6 @@ async fn create_schedule<H: Host>(
         )
         .map_err(|error| format!("Not created: {error}."))?;
     Ok(format!("Schedule created: {} ({}).", created.name, created.rule.describe()))
-}
-
-async fn create_watcher<H: Host>(
-    ctx: &Context<'_, H>,
-    state: &mut TaskState,
-    input: &Value,
-) -> Result<String, String> {
-    if ctx.mode != RunMode::Normal {
-        return Err("Not allowed in this kind of run.".to_owned());
-    }
-    let text = |key: &str| input.get(key).and_then(Value::as_str).unwrap_or("").trim().to_owned();
-    let name = text("name");
-    let optional = |value: String| Some(value).filter(|v| !v.is_empty());
-    let (watch, summary) = match text("kind").as_str() {
-        "folder" => {
-            let path = text("path");
-            let summary = format!("watch folder {path} {}", text("glob"));
-            (WatchKind::Folder { path, glob: optional(text("glob")) }, summary)
-        }
-        "check" => {
-            let minutes = input
-                .get("every_minutes")
-                .and_then(Value::as_u64)
-                .and_then(|m| u32::try_from(m).ok())
-                .ok_or("`every_minutes` must be a whole number of minutes.")?;
-            let prompt = text("prompt");
-            let summary = format!(
-                "quiet read-only check every {minutes} minutes: {}",
-                one_line(&prompt, 400)
-            );
-            (
-                WatchKind::Check {
-                    prompt,
-                    every_minutes: minutes,
-                    anchor: None,
-                    project_id: None,
-                    workdir: None,
-                },
-                summary,
-            )
-        }
-        _ => return Err("`kind` must be `folder` or `check`.".to_owned()),
-    };
-    let store = WatcherStore::new(&ctx.data_root);
-    let spec = WatcherSpec { name: name.clone(), enabled: true, watch, keep_runs: None };
-    // The store checks the rest when it creates the watcher.
-    if name.is_empty() {
-        return Err("`name` must be a non-empty string.".to_owned());
-    }
-    let action =
-        format!("Watcher \"{}\": {}", one_line(&name, 60), preview(&summary, MEMORY_PREVIEW_CHARS));
-    approve_creation(
-        ctx,
-        state,
-        action,
-        "creates a watcher that runs on its own and may spend money",
-    )
-    .await?;
-    let created = store
-        .create(spec, &Origin::claude(ctx.task_id), chrono::Utc::now())
-        .map_err(|error| format!("Not created: {error}."))?;
-    Ok(format!("Watcher created: {}.", created.name))
 }
 
 /// Keeps the report for the end of the run. It changes nothing else.
@@ -1446,14 +1181,6 @@ async fn run_memory<H: Host>(ctx: &Context<'_, H>, state: &mut TaskState, input:
     let Some(root) = &ctx.toolbox.memory else {
         return text("Memory is turned off.", true);
     };
-    // Notes are read by every later task, so a planted instruction would
-    // persist. Malformed writes have no preview and fail below anyway.
-    if ctx.mode == RunMode::ReadOnly && memory::write_preview(input, 1).is_some() {
-        return text(READ_ONLY_REFUSAL.to_owned(), true);
-    }
-    if ctx.is_helper && memory::is_write(input) {
-        return text(HELPER_READ_ONLY, true);
-    }
     // A note that changed without Kairos or the user writing it is not read until confirmed.
     if let Some(path) = input.get("path").and_then(Value::as_str)
         && !memory::is_write(input)
@@ -1480,8 +1207,8 @@ async fn run_memory<H: Host>(ctx: &Context<'_, H>, state: &mut TaskState, input:
                 offer: rememberable.then_some(RuleOffer { spec: RuleSpec::Memory, always: false }),
             };
             let probe = rememberable.then_some(Probe::Memory);
-            if !confirm(ctx, state, request, probe).await {
-                return text(declined(), true);
+            if let Err(message) = confirm(ctx, state, request, probe).await {
+                return text(message, true);
             }
         }
     }
@@ -1513,12 +1240,6 @@ async fn run_skill<H: Host>(
     };
     // Skills are read by every later task, like memory notes, so they get
     // the same protection. Malformed changes have no preview and fail below.
-    if ctx.mode == RunMode::ReadOnly && skills::write_preview(input, 1).is_some() {
-        return Err(READ_ONLY_REFUSAL.to_owned());
-    }
-    if ctx.is_helper && skills::is_write(input) {
-        return Err(HELPER_READ_ONLY.to_owned());
-    }
     if let Some(name) = input.get("name").and_then(Value::as_str)
         && !skills::is_write(input)
         && trust::changed_files(root).iter().any(|file| file.split('/').next() == Some(name))
@@ -1541,9 +1262,7 @@ async fn run_skill<H: Host>(
                 offer: rememberable.then_some(RuleOffer { spec: RuleSpec::Memory, always: false }),
             };
             let probe = rememberable.then_some(Probe::Memory);
-            if !confirm(ctx, state, request, probe).await {
-                return Err(declined());
-            }
+            confirm(ctx, state, request, probe).await?;
         }
     }
     let mut store = skills::Skills::new(root.clone());
@@ -1570,9 +1289,6 @@ async fn run_mcp<H: Host>(
     let Some(tool) = snapshot.find(name) else {
         return text(format!("No connected MCP tool named `{name}`."), true);
     };
-    if ctx.mode == RunMode::ReadOnly && !tool.read_only {
-        return text(READ_ONLY_REFUSAL.to_owned(), true);
-    }
     let approval = ctx
         .settings
         .mcp_approval
@@ -1593,8 +1309,8 @@ async fn run_mcp<H: Host>(
             offer: Some(RuleOffer { spec, always: true }),
         };
         let probe = Probe::Mcp { server: &tool.server, tool: &tool.name };
-        if !confirm(ctx, state, request, Some(probe)).await {
-            return text(declined(), true);
+        if let Err(message) = confirm(ctx, state, request, Some(probe)).await {
+            return text(message, true);
         }
     }
     match snapshot.call(name, input, ctx.settings.mcp_timeout).await {
@@ -1634,14 +1350,19 @@ async fn claim_screen<H: Host>(
                 Some(answer) => answer,
                 None => {
                     let request = ApprovalRequest {
-                        action: "Look at the screen and use the mouse and keyboard for this task"
+                        action: "Look at the screen and use the mouse and keyboard for this job"
                             .to_owned(),
                         reasons: vec!["screen control".to_owned()],
                         offer: None,
                     };
-                    let answer = ctx.host.approve(&request).await;
-                    state.desktop_approved = Some(answer);
-                    answer
+                    match ctx.host.decide(&request).await {
+                        Decision::Parked(id) => return Err(text(parked(id), true)),
+                        decision => {
+                            let answer = decision != Decision::Deny;
+                            state.desktop_approved = Some(answer);
+                            answer
+                        }
+                    }
                 }
             };
             if !approved {
@@ -1654,8 +1375,8 @@ async fn claim_screen<H: Host>(
                 reasons: vec!["screen control".to_owned()],
                 offer: Some(RuleOffer { spec: RuleSpec::Screen, always: false }),
             };
-            if !confirm(ctx, state, request, Some(Probe::Screen)).await {
-                return Err(text(declined(), true));
+            if let Err(message) = confirm(ctx, state, request, Some(Probe::Screen)).await {
+                return Err(text(message, true));
             }
         }
         DesktopApproval::Ask => {}
@@ -1680,8 +1401,10 @@ async fn claim_screen<H: Host>(
                     // Never remembered: these windows always ask.
                     offer: None,
                 };
-                if !ctx.host.approve(&request).await {
-                    return Err(text(declined(), true));
+                match ctx.host.decide(&request).await {
+                    Decision::Deny => return Err(text(declined(), true)),
+                    Decision::Parked(id) => return Err(text(parked(id), true)),
+                    _ => {}
                 }
             }
         }
@@ -1736,7 +1459,7 @@ async fn run_computer<H: Host>(
     name: &str,
     input: &Value,
 ) -> Step {
-    let Some(desktop) = ctx.toolbox.desktop.clone().filter(|_| ctx.mode == RunMode::Normal) else {
+    let Some(desktop) = ctx.toolbox.desktop.clone().filter(|_| ctx.lane == Lane::Job) else {
         return text("Screen control is not available in this run.", true);
     };
     if let Some(reason) = ctx.stop_requested() {
@@ -1821,7 +1544,7 @@ async fn run_ui_elements<H: Host>(
     state: &mut TaskState,
     input: &Value,
 ) -> Step {
-    let Some(desktop) = ctx.toolbox.desktop.clone().filter(|_| ctx.mode == RunMode::Normal) else {
+    let Some(desktop) = ctx.toolbox.desktop.clone().filter(|_| ctx.lane == Lane::Job) else {
         return text("Screen control is not available in this run.", true);
     };
     if let Some(reason) = ctx.stop_requested() {

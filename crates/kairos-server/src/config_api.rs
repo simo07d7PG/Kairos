@@ -12,7 +12,7 @@ use kairos_core::{Config, config_edit};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::tasks::ConfigState;
+use crate::jobs::ConfigState;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Kind {
@@ -33,8 +33,6 @@ enum Kind {
     Shortcut,
     /// Quiet hours as `22:00-08:00`; empty means none.
     Hours,
-    /// An `https://` address; empty means none.
-    HttpsUrl,
 }
 
 struct Field {
@@ -46,16 +44,12 @@ struct Field {
 }
 
 const EFFORTS: &[&str] = &["low", "medium", "high", "xhigh", "max"];
-const AGENT_EFFORTS: &[&str] = &["same", "low", "medium", "high", "xhigh", "max"];
 const SHELL: &[&str] = &["auto", "ask"];
 const DESKTOP: &[&str] = &["ask_once", "ask", "auto"];
 const MEMORY: &[&str] = &["guarded", "ask", "auto"];
 const MCP: &[&str] = &["read_only", "ask", "auto"];
 const WSL: &[&str] = &["auto", "off"];
-const PROACTIVE: &[&str] = &["off", "suggest", "act"];
 const CLASSIFIER: &[&str] = &["extended", "basic"];
-const ISOLATION: &[&str] = &["auto", "off"];
-const ISOLATION_NETWORK: &[&str] = &["allow", "listed", "deny"];
 const VOICE_LANGUAGES: &[&str] = kairos_core::config::VOICE_LANGUAGES;
 const CATEGORIES: &[&str] = &["delete", "send", "payment", "publish", "system_settings"];
 
@@ -66,20 +60,12 @@ const fn field(key: &'static str, group: &'static str, kind: Kind, restart: bool
 const FIELDS: &[Field] = &[
     field("llm.model", "model", Kind::Model, false),
     field("llm.effort", "model", Kind::Choice(EFFORTS), false),
-    field("llm.max_turns", "model", Kind::Int { min: 1, max: 1000 }, false),
     field("llm.max_tokens", "model", Kind::Int { min: 1, max: 128_000 }, false),
     field("llm.compact_at_tokens", "model", Kind::Int { min: 0, max: 10_000_000 }, false),
     field("llm.refusal_fallback", "model", Kind::Bool, false),
-    field("llm.small_model", "model", Kind::Model, false),
-    field("llm.auto_title", "model", Kind::Bool, false),
-    field("agents.max_parallel", "agents", Kind::Int { min: 1, max: 16 }, false),
-    field("agents.max_per_task", "agents", Kind::Int { min: 1, max: 64 }, false),
-    field("agents.max_turns", "agents", Kind::Int { min: 1, max: 1000 }, false),
-    field("agents.model", "agents", Kind::Model, false),
-    field("agents.effort", "agents", Kind::Choice(AGENT_EFFORTS), false),
     field("budget.daily_usd", "budget", Kind::Float, false),
     field("budget.per_task_usd", "budget", Kind::Float, false),
-    field("server.max_running_tasks", "budget", Kind::Int { min: 1, max: 64 }, false),
+    field("budget.won_per_usd", "budget", Kind::Float, false),
     field("tools.web", "tools", Kind::Bool, false),
     field("tools.desktop", "tools", Kind::Bool, false),
     field("tools.memory", "tools", Kind::Bool, false),
@@ -97,9 +83,6 @@ const FIELDS: &[Field] = &[
     field("policy.classifier", "security", Kind::Choice(CLASSIFIER), false),
     field("policy.protect_state", "security", Kind::Bool, false),
     field("policy.tamper_check", "security", Kind::Bool, false),
-    field("policy.isolation", "security", Kind::Choice(ISOLATION), true),
-    field("policy.isolation_network", "security", Kind::Choice(ISOLATION_NETWORK), false),
-    field("policy.isolation_hosts", "security", Kind::List, false),
     field("mcp.windows_registry", "advanced", Kind::Bool, false),
     field("mcp.windows_registry_approval", "advanced", Kind::Choice(MCP), false),
     field("server.bind", "advanced", Kind::Text, true),
@@ -108,7 +91,6 @@ const FIELDS: &[Field] = &[
     field("app.close_to_tray", "app", Kind::Bool, false),
     field("app.autostart", "app", Kind::Bool, false),
     field("app.quick_shortcut", "app", Kind::Shortcut, false),
-    field("app.update_url", "app", Kind::HttpsUrl, false),
     field("voice.enabled", "voice", Kind::Bool, false),
     field("voice.language", "voice", Kind::Choice(VOICE_LANGUAGES), false),
     field("notifications.enabled", "notifications", Kind::Bool, false),
@@ -119,13 +101,6 @@ const FIELDS: &[Field] = &[
     field("notifications.quiet_hours", "notifications", Kind::Hours, false),
     field("notifications.quiet_allow_asks", "notifications", Kind::Bool, false),
     field("notifications.proactive", "notifications", Kind::Bool, false),
-    field("proactive.mode", "proactive", Kind::Choice(PROACTIVE), false),
-    field("proactive.interval_minutes", "proactive", Kind::Int { min: 15, max: 1440 }, false),
-    field("proactive.daily_usd", "proactive", Kind::Float, false),
-    field("proactive.max_per_day", "proactive", Kind::Int { min: 1, max: 20 }, false),
-    field("proactive.act_task_usd", "proactive", Kind::Float, false),
-    field("proactive.act_max_per_day", "proactive", Kind::Int { min: 1, max: 20 }, false),
-    field("proactive.check_task_usd", "proactive", Kind::Float, false),
 ];
 
 /// A setting as the UI shows it.
@@ -134,7 +109,7 @@ const FIELDS: &[Field] = &[
 pub struct ConfigField {
     /// `section.name`, as in the config file.
     pub key: String,
-    /// `model`, `budget`, `tools`, `policy`, `security`, `advanced`, `app`, `voice`, `notifications` or `proactive`.
+    /// `model`, `budget`, `tools`, `policy`, `security`, `advanced`, `app`, `voice` or `notifications`.
     pub group: String,
     /// `text`, `model`, `choice`, `int`, `float`, `bool`, `multi`, `list`, `path`, `shortcut`, `hours` or `url`.
     pub kind: String,
@@ -201,10 +176,6 @@ pub fn live_merge(running: &Config, saved: &Config) -> Config {
     let mut merged = saved.clone();
     merged.server.bind = running.server.bind;
     merged.paths = running.paths.clone();
-    // Isolation is probed once at start; turning it on needs a restart (turning it off does not).
-    if running.policy.isolation == kairos_core::config::IsolationMode::Off {
-        merged.policy.isolation = kairos_core::config::IsolationMode::Off;
-    }
     merged
 }
 
@@ -233,7 +204,6 @@ pub fn view(state: &ConfigState) -> ConfigView {
                 Kind::Path => ("path", Vec::new(), None, None),
                 Kind::Shortcut => ("shortcut", Vec::new(), None, None),
                 Kind::Hours => ("hours", Vec::new(), None, None),
-                Kind::HttpsUrl => ("url", Vec::new(), None, None),
             };
             ConfigField {
                 key: def.key.to_owned(),
@@ -272,10 +242,6 @@ fn check(def: &Field, value: &Value) -> Result<Option<Value>, String> {
         Kind::Text | Kind::Model => {
             let Some(text) = value.as_str() else { return bad("글자로 입력하세요.") };
             let text = text.trim();
-            // Empty helper model: the task's own model.
-            if text.is_empty() && def.key == "agents.model" {
-                return Ok(None);
-            }
             if text.is_empty() {
                 return bad("값을 입력하세요.");
             }
@@ -289,11 +255,8 @@ fn check(def: &Field, value: &Value) -> Result<Option<Value>, String> {
             {
                 return bad("모델 이름에는 영문, 숫자, - . _ : 만 쓸 수 있습니다.");
             }
-            // The small model only writes short text; the models that run tasks need a request
-            // Kairos can build (manual thinking budgets are not).
-            if matches!(def.key, "llm.model" | "agents.model")
-                && !kairos_llm::models::find(text).serves()
-            {
+            // The model that runs the desk and jobs needs a request Kairos can build.
+            if def.key == "llm.model" && !kairos_llm::models::find(text).serves() {
                 return bad("이 모델은 Kairos가 지원하지 않습니다. 목록에 있는 모델을 고르세요.");
             }
             Ok(Some(json!(text)))
@@ -370,17 +333,6 @@ fn check(def: &Field, value: &Value) -> Result<Option<Value>, String> {
                 Err(_) => bad(SHORTCUT_HELP),
             }
         }
-        Kind::HttpsUrl => {
-            let Some(text) = value.as_str() else { return bad("글자로 입력하세요.") };
-            let text = text.trim();
-            if text.is_empty() {
-                return Ok(None);
-            }
-            match kairos_core::config::check_https_url(text) {
-                Ok(()) => Ok(Some(json!(text))),
-                Err(message) => bad(message),
-            }
-        }
         Kind::Hours => {
             let Some(text) = value.as_str() else { return bad("글자로 입력하세요.") };
             let text = text.trim();
@@ -407,13 +359,7 @@ fn issue_message(key: &str, english: &str) -> String {
     match key {
         "llm.model" => "모델 이름을 입력하세요.".to_owned(),
         "llm.max_tokens" => "1 이상 128000 이하여야 합니다.".to_owned(),
-        "llm.max_turns" => "1 이상이어야 합니다.".to_owned(),
-        "agents.max_parallel" => "1 이상 16 이하여야 합니다.".to_owned(),
-        "agents.max_per_task" => "1 이상 64 이하여야 합니다.".to_owned(),
-        "agents.max_turns" => "1 이상 1000 이하여야 합니다.".to_owned(),
-        "agents.effort" => "목록에 있는 값을 고르세요.".to_owned(),
         "llm.compact_at_tokens" => "0(끄기) 또는 50000 이상이어야 합니다.".to_owned(),
-        "server.max_running_tasks" => "1 이상이어야 합니다.".to_owned(),
         "tools.mcp_timeout_secs" | "tools.shell_timeout_secs" => {
             "1 이상 3600 이하여야 합니다.".to_owned()
         }
@@ -421,9 +367,8 @@ fn issue_message(key: &str, english: &str) -> String {
         "mcp.servers" => "연결 설정이 올바르지 않습니다.".to_owned(),
         "app.quick_shortcut" => SHORTCUT_HELP.to_owned(),
         "notifications.quiet_hours" => HOURS_HELP.to_owned(),
-        "policy.isolation_hosts" => "사이트 이름에는 영문, 숫자, - . 만 쓸 수 있습니다.".to_owned(),
         "budget.per_task_usd" if english.contains("must not exceed") => {
-            "업무당 한도는 하루 한도를 넘을 수 없습니다.".to_owned()
+            "한 번에 쓰는 한도는 하루 한도를 넘을 수 없습니다.".to_owned()
         }
         "budget.daily_usd" | "budget.per_task_usd" => "0보다 큰 숫자를 입력하세요.".to_owned(),
         _ => "값이 올바르지 않습니다.".to_owned(),

@@ -87,13 +87,13 @@ fn settings() -> Settings {
         model: "claude-opus-5-5".to_owned(),
         effort: Effort::High,
         max_tokens: 64_000,
-        max_turns: 10,
         refusal_fallback: false,
         shell_timeout: Duration::from_secs(60),
         shell_approval: ShellApproval::Auto,
         require_approval: vec![ApprovalCategory::Delete, ApprovalCategory::Send],
         per_task_usd: 5.0,
         daily_usd: 20.0,
+        won_per_usd: 1400.0,
         desktop_approval: DesktopApproval::AskOnce,
         sensitive_windows: Vec::new(),
         mcp_approval: Default::default(),
@@ -102,9 +102,6 @@ fn settings() -> Settings {
         compact_at_tokens: 150_000,
         max_images: 20,
         memory_approval: kairos_core::config::MemoryApproval::Guarded,
-        small_model: "claude-haiku-5-5".to_owned(),
-        auto_title: false,
-        agents: Default::default(),
         security: Default::default(),
     }
 }
@@ -112,7 +109,7 @@ fn settings() -> Settings {
 fn manager(root: &std::path::Path, factory: ClientFactory) -> TaskManager {
     let dirs = DataDirs::new(root.join("data"));
     dirs.ensure().expect("dirs");
-    TaskManager::new(settings(), testing::toolbox(), dirs, root.join("default"), factory, 3)
+    TaskManager::new(settings(), testing::toolbox(), dirs, root.join("default"), factory)
 }
 
 fn fixture(server: Option<&MockServer>) -> Fixture {
@@ -413,18 +410,11 @@ async fn plan_updates_are_kept_once_in_the_log_and_survive_a_restart() {
     ])
     .await;
     let fixture = fixture(Some(&server));
-    let body = json!({"prompt": "summarize", "workdir": fixture.workdir.display().to_string()});
-    let request = Request::post("/api/tasks")
-        .header(header::AUTHORIZATION, format!("Bearer {TOKEN}"))
-        .header(header::CONTENT_TYPE, "application/json")
-        .body(Body::from(body.to_string()))
-        .expect("request");
-    let response = fixture.app.clone().oneshot(request).await.expect("response");
-    let bytes = response.into_body().collect().await.expect("body").to_bytes();
-    let id = serde_json::from_slice::<Value>(&bytes).expect("json")["id"]
-        .as_str()
-        .expect("id")
-        .to_owned();
+    let manager = manager(fixture.temp.path(), fixture.factory.clone());
+    let state = AppState::new(manager, TOKEN.to_owned());
+    let app = router(state.clone());
+    let id = state.tasks().start_job("summarize", "").expect("job").id;
+    let fixture = Fixture { app, ..fixture };
 
     let snapshot = loop {
         let (_, snapshot) = api(&fixture.app, "GET", &format!("/api/tasks/{id}")).await;
@@ -445,14 +435,17 @@ async fn plan_updates_are_kept_once_in_the_log_and_survive_a_restart() {
     assert_eq!(loaded["plan"], snapshot["plan"]);
     assert_eq!(events_of(&loaded, "plan"), plans);
     let on_disk: Value = serde_json::from_str(
-        &fs::read_to_string(fixture.task_dir(&id).join("task.json")).expect("task.json"),
+        &fs::read_to_string(fixture.task_dir(&id).join("job.json")).expect("job.json"),
     )
     .expect("json");
     assert_eq!(on_disk["plan"], snapshot["plan"]);
+    // The log on disk keeps each plan as it came; it loads back as one entry.
+    let log = fs::read_to_string(fixture.task_dir(&id).join("events.jsonl")).expect("log");
+    assert_eq!(log.lines().filter(|l| l.contains("\"type\":\"plan\"")).count(), 2);
 }
 
 #[tokio::test]
-async fn screenshot_events_and_old_snapshots_load_and_delete_removes_the_screens() {
+async fn screenshot_events_and_old_snapshots_load_as_records() {
     let fixture = fixture(None);
     // Written before plans and screenshots existed: no `plan` field.
     fixture.write_task(
@@ -486,9 +479,8 @@ async fn screenshot_events_and_old_snapshots_load_and_delete_removes_the_screens
 
     let (status, _, _) = get(&app, &format!("/api/tasks/{ID}/screens/0001.png"), true).await;
     assert_eq!(status, StatusCode::OK);
+    // A record is read only: there is no way to delete it from here.
     let (status, _) = api(&app, "DELETE", &format!("/api/tasks/{ID}")).await;
-    assert_eq!(status, StatusCode::NO_CONTENT);
-    assert!(!screens.exists());
-    let (status, _, _) = get(&app, &format!("/api/tasks/{ID}/screens/0001.png"), true).await;
-    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED);
+    assert!(screens.exists());
 }

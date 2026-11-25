@@ -1,0 +1,828 @@
+//! The thread, the desk and the job lane against a scripted Messages API: the owner writes in
+//! one thread, the desk answers in its own session, long work goes to one job at a time, cards
+//! are records on disk that survive a restart, and nothing is lost when the process dies.
+
+use std::{
+    collections::VecDeque,
+    fs,
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex, PoisonError},
+    time::Duration,
+};
+
+use axum::{
+    Router,
+    body::Body,
+    http::{Request, StatusCode, header},
+};
+use http_body_util::BodyExt;
+use kairos_core::{
+    DataDirs,
+    agent::Settings,
+    config::Config,
+    prompt,
+    session::{self, Session},
+    testing,
+};
+use kairos_llm::{
+    Client, ClientOptions,
+    testing::{MockReply, MockServer, message_stream, message_stream_with},
+};
+use kairos_server::{AppState, TaskManager, router};
+use serde_json::{Value, json};
+use tokio::task::JoinHandle;
+use tower::ServiceExt;
+
+const TOKEN: &str = "0123456789abcdef0123456789abcdef";
+
+/// Replies per lane: the desk, the job and the handoff request each take their own script.
+#[derive(Default)]
+struct Lanes {
+    desk: Mutex<VecDeque<MockReply>>,
+    job: Mutex<VecDeque<MockReply>>,
+    handoff: Mutex<VecDeque<MockReply>>,
+}
+
+fn lane_of(body: &Value) -> &'static str {
+    let messages = body["messages"].as_array().cloned().unwrap_or_default();
+    let last_user = messages.iter().rev().find(|m| m["role"] == "user");
+    let texts: Vec<String> = last_user
+        .and_then(|m| m["content"].as_array().cloned())
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|b| b["text"].as_str().map(str::to_owned))
+        .collect();
+    if texts.iter().any(|t| t == prompt::HANDOFF_REQUEST) {
+        return "handoff";
+    }
+    let first = messages.first().map(|m| m["content"][0]["text"].as_str().unwrap_or("").to_owned());
+    if first.unwrap_or_default().contains("Lane: desk") { "desk" } else { "job" }
+}
+
+fn done(text: &str) -> MockReply {
+    MockReply::Stream(message_stream(vec![json!({"type": "text", "text": text})], "end_turn"))
+}
+
+fn calls(blocks: Vec<Value>) -> MockReply {
+    MockReply::Stream(message_stream(blocks, "tool_use"))
+}
+
+fn tool(id: &str, name: &str, input: Value) -> Value {
+    json!({"type": "tool_use", "id": id, "name": name, "input": input})
+}
+
+fn report(status: &str, did: &str) -> MockReply {
+    calls(vec![tool(
+        "toolu_report",
+        "report",
+        json!({"status": status, "did": did, "evidence": ["확인했어요."], "not_verified": [], "pending": [], "files": []}),
+    )])
+}
+
+struct Fixture {
+    temp: tempfile::TempDir,
+    server: MockServer,
+    lanes: Arc<Lanes>,
+    app: Router,
+    state: AppState,
+    loops: Vec<JoinHandle<()>>,
+    settings: Settings,
+}
+
+impl Fixture {
+    async fn new() -> Self {
+        Self::with_settings(Settings::from_config(&Config::default())).await
+    }
+
+    async fn with_settings(settings: Settings) -> Self {
+        let lanes = Arc::new(Lanes::default());
+        let script = lanes.clone();
+        let server = MockServer::start_with(move |body, _| {
+            let queue = match lane_of(body) {
+                "desk" => &script.desk,
+                "handoff" => &script.handoff,
+                _ => &script.job,
+            };
+            queue
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .pop_front()
+                .unwrap_or_else(|| done("네."))
+        })
+        .await;
+        let temp = tempfile::tempdir().expect("temp dir");
+        let (app, state, loops) = start(temp.path(), &server, &settings);
+        Self { temp, server, lanes, app, state, loops, settings }
+    }
+
+    fn desk(&self, replies: Vec<MockReply>) {
+        self.lanes.desk.lock().expect("lock").extend(replies);
+    }
+
+    fn job(&self, replies: Vec<MockReply>) {
+        self.lanes.job.lock().expect("lock").extend(replies);
+    }
+
+    fn handoff(&self, replies: Vec<MockReply>) {
+        self.lanes.handoff.lock().expect("lock").extend(replies);
+    }
+
+    /// Ends this process's loops and starts a new server over the same data, as after a kill.
+    fn restart(&mut self) {
+        for task in self.loops.drain(..) {
+            task.abort();
+        }
+        let (app, state, loops) = start(self.temp.path(), &self.server, &self.settings);
+        self.app = app;
+        self.state = state;
+        self.loops = loops;
+    }
+
+    fn data(&self) -> PathBuf {
+        self.temp.path().join("data")
+    }
+
+    fn requests(&self, lane: &str) -> Vec<Value> {
+        self.server.requests().into_iter().map(|r| r.body).filter(|b| lane_of(b) == lane).collect()
+    }
+
+    async fn post(&self, text: &str) -> u64 {
+        let (status, body) =
+            api(&self.app, "POST", "/api/thread/messages", Some(json!({"text": text}))).await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+        body["seq"].as_u64().expect("seq")
+    }
+
+    async fn entries(&self) -> Vec<Value> {
+        let (_, window) = api(&self.app, "GET", "/api/thread?limit=1000", None).await;
+        window["entries"].as_array().cloned().unwrap_or_default()
+    }
+
+    async fn state(&self) -> Value {
+        api(&self.app, "GET", "/api/thread/state", None).await.1
+    }
+
+    /// Polls the thread until `done` holds for its entries.
+    async fn until(&self, what: &str, done: impl Fn(&[Value]) -> bool) -> Vec<Value> {
+        for _ in 0..600 {
+            let entries = self.entries().await;
+            if done(&entries) {
+                return entries;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        panic!("the thread never showed {what}: {:#?}", self.entries().await);
+    }
+
+    async fn until_state(&self, what: &str, done: impl Fn(&Value) -> bool) -> Value {
+        for _ in 0..600 {
+            let state = self.state().await;
+            if done(&state) {
+                return state;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        panic!("the state never showed {what}: {:#}", self.state().await);
+    }
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        for task in &self.loops {
+            task.abort();
+        }
+    }
+}
+
+fn start(
+    root: &Path,
+    server: &MockServer,
+    settings: &Settings,
+) -> (Router, AppState, Vec<JoinHandle<()>>) {
+    let base_url = server.base_url.clone();
+    let dirs = DataDirs::new(root.join("data"));
+    dirs.ensure().expect("dirs");
+    let workdir = root.join("work");
+    fs::create_dir_all(&workdir).expect("workdir");
+    let manager = TaskManager::new(
+        settings.clone(),
+        testing::toolbox(),
+        dirs,
+        workdir,
+        Arc::new(move || {
+            let options = ClientOptions {
+                base_url: base_url.clone(),
+                max_retries: 0,
+                initial_backoff: Duration::ZERO,
+            };
+            Client::new("test-key", options).map_err(|e| e.to_string())
+        }),
+    );
+    let state = AppState::new(manager, TOKEN.to_owned());
+    let loops = state.tasks_arc().spawn_loops();
+    (router(state.clone()), state, loops)
+}
+
+async fn api(app: &Router, method: &str, path: &str, body: Option<Value>) -> (StatusCode, Value) {
+    let request = Request::builder()
+        .method(method)
+        .uri(path)
+        .header(header::AUTHORIZATION, format!("Bearer {TOKEN}"));
+    let request = match body {
+        Some(body) => request
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(body.to_string())),
+        None => request.body(Body::empty()),
+    }
+    .expect("request");
+    let response = app.clone().oneshot(request).await.expect("response");
+    let status = response.status();
+    let bytes = response.into_body().collect().await.expect("body").to_bytes();
+    (status, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
+}
+
+fn of(entries: &[Value], from: &str, kind: &str) -> Vec<Value> {
+    entries.iter().filter(|e| e["from"] == from && e["event"]["type"] == kind).cloned().collect()
+}
+
+fn texts(entries: &[Value], from: &str) -> Vec<String> {
+    of(entries, from, "text")
+        .iter()
+        .filter_map(|e| e["event"]["text"].as_str().map(str::to_owned))
+        .collect()
+}
+
+fn has_text(entries: &[Value], from: &str, text: &str) -> bool {
+    texts(entries, from).iter().any(|t| t == text)
+}
+
+fn request_texts(body: &Value) -> String {
+    body["messages"].to_string()
+}
+
+fn job_finished(entries: &[Value]) -> bool {
+    !of(entries, "job", "finished").is_empty()
+}
+
+#[tokio::test]
+async fn a_message_gets_a_reply_with_its_time_and_the_desk_keeps_its_own_session() {
+    let fixture = Fixture::new().await;
+    fixture.desk(vec![done("안녕하세요, 대표님.")]);
+    let seq = fixture.post("안녕").await;
+    let entries = fixture.until("the reply", |e| has_text(e, "desk", "안녕하세요, 대표님.")).await;
+    assert_eq!(entries[0]["seq"], seq);
+    assert_eq!(entries[0]["event"]["text"], "안녕");
+    for entry in &entries {
+        let at = entry["at"].as_str().expect("at");
+        assert!(chrono::DateTime::parse_from_rfc3339(at).is_ok(), "{at}");
+    }
+    let seqs: Vec<u64> = entries.iter().map(|e| e["seq"].as_u64().expect("seq")).collect();
+    assert!(seqs.windows(2).all(|w| w[0] < w[1]), "{seqs:?}");
+    // The thread is a file per month; the desk's conversation is a session of its own.
+    let month = chrono::Local::now().format("%Y-%m").to_string();
+    assert!(fixture.data().join("thread").join(format!("{month}.jsonl")).exists());
+    let session = Session::load(&fixture.data().join("sessions").join("1.jsonl")).expect("session");
+    let opener = session.messages[0].content[0].as_text().expect("opener");
+    assert!(opener.starts_with("[Kairos opener] Lane: desk") && opener.contains("No profile yet"));
+    assert_eq!(session.messages[0].content[1].as_text(), Some("안녕"));
+    let desk = &fixture.requests("desk")[0];
+    assert_eq!(desk["system"][0]["text"], prompt::system_prompt().as_str());
+    assert_eq!(desk["output_config"]["effort"], "low");
+    assert_eq!(desk["messages"][0]["content"][0]["cache_control"]["type"], "ephemeral");
+    let note =
+        desk["messages"].as_array().expect("messages").iter().find(|m| m["role"] == "system");
+    assert!(note.is_some_and(|n| {
+        n["content"].as_str().unwrap_or("").contains("Job lane: nothing running")
+    }));
+    let state = fixture.until_state("the desk idle", |s| s["desk"]["busy"] == false).await;
+    assert!(state["jobs"].as_array().expect("jobs").is_empty());
+}
+
+#[tokio::test]
+async fn the_desk_hands_work_to_a_job_whose_report_reaches_the_thread_as_it_is() {
+    let fixture = Fixture::new().await;
+    fixture.desk(vec![
+        calls(vec![tool(
+            "toolu_job",
+            "start_job",
+            json!({"goal": "거래처별 합계 보고서", "done_when": "보고서_11월.md가 있다"}),
+        )]),
+        done("네, 시작했어요. 20분쯤 걸려요."),
+    ]);
+    fixture.job(vec![
+        calls(vec![tool(
+            "toolu_w",
+            "str_replace_based_edit_tool",
+            json!({"command": "create", "path": "보고서_11월.md", "file_text": "합계 120"}),
+        )]),
+        report("done", "보고서_11월.md를 만들었어요."),
+        done("끝났어요."),
+    ]);
+    fixture.post("이 엑셀 거래처별로 정리해서 보고서 만들어줘").await;
+    let entries = fixture.until("the job's report", job_finished).await;
+    let finished = &of(&entries, "job", "finished")[0];
+    assert_eq!(finished["event"]["status"], "completed");
+    assert_eq!(finished["event"]["report"]["did"], "보고서_11월.md를 만들었어요.");
+    let job = finished["job"].as_str().expect("job id").to_owned();
+    let states: Vec<String> = of(&entries, "job", "job")
+        .iter()
+        .map(|e| e["event"]["state"].as_str().unwrap_or("").to_owned())
+        .collect();
+    assert_eq!(states, ["queued", "started"]);
+    assert!(has_text(&entries, "desk", "네, 시작했어요. 20분쯤 걸려요."));
+    assert!(fixture.temp.path().join("work").join("보고서_11월.md").exists());
+    // The job opened from the thread as it was said, and the goal.
+    let opener = fixture.requests("job")[0]["messages"][0]["content"][0]["text"]
+        .as_str()
+        .expect("opener")
+        .to_owned();
+    assert!(opener.contains("Lane: job"));
+    assert!(opener.contains("owner] 이 엑셀 거래처별로 정리해서 보고서 만들어줘"), "{opener}");
+    assert!(
+        opener.contains("# Goal\n거래처별 합계 보고서")
+            && opener.contains("# Done when\n보고서_11월.md가 있다")
+    );
+    assert_eq!(fixture.requests("job")[0]["output_config"]["effort"], "high");
+    // The job keeps its own log; the desk takes note of the end without a request.
+    let dir = fixture.data().join("workspaces").join(&job);
+    assert!(dir.join("job.json").exists() && dir.join("events.jsonl").exists());
+    let session_path = fixture.data().join("sessions").join("1.jsonl");
+    for _ in 0..200 {
+        if fs::read_to_string(&session_path).expect("session").contains("[Kairos event] Job") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(fs::read_to_string(&session_path).expect("session").contains("ended: done"));
+    assert_eq!(fixture.requests("desk").len(), 2, "the report took no desk request");
+    let (_, records) = api(&fixture.app, "GET", "/api/records", None).await;
+    assert_eq!(records[0]["id"], job.as_str());
+    assert_eq!(records[0]["kind"], "job");
+}
+
+#[tokio::test]
+async fn talk_during_a_job_gets_an_answer_from_its_state_and_a_correction_reaches_it_verbatim() {
+    let fixture = Fixture::new().await;
+    fixture.desk(vec![
+        calls(vec![tool(
+            "toolu_job",
+            "start_job",
+            json!({"goal": "PDF와 엑셀 정리", "done_when": "정리됨"}),
+        )]),
+        done("시작했어요."),
+        done("파일을 정리하는 중이에요."),
+        calls(vec![tool("toolu_tell", "tell_job", json!({}))]),
+        done("전했어요."),
+    ]);
+    fixture.job(vec![
+        calls(vec![tool(
+            "toolu_plan",
+            "update_plan",
+            json!({"steps": [
+                {"text": "파일 목록 만들기", "status": "done"},
+                {"text": "PDF 옮기기", "status": "in_progress"},
+                {"text": "엑셀 옮기기", "status": "pending"},
+            ]}),
+        )]),
+        // The long step: the job is busy while the owner talks.
+        MockReply::Delayed(Duration::from_millis(2500), Box::new(done("목록을 다 봤어요."))),
+        done("PDF만 정리했어요."),
+    ]);
+    fixture.post("다운로드 정리해줘").await;
+    fixture
+        .until_state("the job running", |s| {
+            s["jobs"][0]["status"] == "running"
+                && s["jobs"][0]["plan"].as_array().is_some_and(|p| !p.is_empty())
+        })
+        .await;
+    fixture.post("지금 뭐 해?").await;
+    let entries = fixture
+        .until("the desk's answer", |e| has_text(e, "desk", "파일을 정리하는 중이에요."))
+        .await;
+    assert!(!job_finished(&entries), "the answer came before the job ended");
+    let asked = fixture
+        .requests("desk")
+        .into_iter()
+        .find(|b| request_texts(b).contains("지금 뭐 해?"))
+        .expect("the desk request");
+    let now_block = request_texts(&asked);
+    assert!(
+        now_block.contains("running") && now_block.contains("plan step 2 of 3: \\\"PDF 옮기기\\\""),
+        "{now_block}"
+    );
+
+    fixture.post("아니 PDF만 해").await;
+    let entries = fixture.until("the job's end", job_finished).await;
+    let told: Vec<Value> =
+        of(&entries, "job", "job").into_iter().filter(|e| e["event"]["state"] == "told").collect();
+    assert_eq!(told.len(), 1);
+    let corrected = fixture.requests("job").into_iter().any(|b| {
+        b["messages"].as_array().into_iter().flatten().any(|m| {
+            m["content"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .any(|block| block["text"] == "아니 PDF만 해")
+        })
+    });
+    assert!(corrected, "his words reached the job as they are");
+}
+
+#[tokio::test]
+async fn a_second_job_waits_in_line_until_the_first_ends() {
+    let fixture = Fixture::new().await;
+    fixture.desk(vec![
+        calls(vec![
+            tool("toolu_a", "start_job", json!({"goal": "첫째 일", "done_when": "끝"})),
+            tool("toolu_b", "start_job", json!({"goal": "둘째 일", "done_when": "끝"})),
+        ]),
+        done("둘 다 맡았어요."),
+    ]);
+    fixture.job(vec![
+        MockReply::Delayed(Duration::from_millis(800), Box::new(done("첫째 끝."))),
+        done("둘째 끝."),
+    ]);
+    fixture.post("두 가지 해줘").await;
+    let state = fixture
+        .until_state("one running, one in line", |s| {
+            s["jobs"].as_array().is_some_and(|jobs| jobs.len() == 2)
+        })
+        .await;
+    assert_eq!(state["jobs"][0]["status"], "running");
+    assert_eq!(state["jobs"][1]["status"], "queued");
+    assert_eq!(state["jobs"][1]["title"], "둘째 일");
+    let entries = fixture.until("both reports", |e| of(e, "job", "finished").len() == 2).await;
+    let order: Vec<String> = of(&entries, "job", "finished")
+        .iter()
+        .map(|e| e["event"]["answer"].as_str().unwrap_or("").to_owned())
+        .collect();
+    assert_eq!(order, ["첫째 끝.", "둘째 끝."]);
+}
+
+#[tokio::test]
+async fn a_parked_question_survives_a_restart_and_his_answer_resumes_the_job() {
+    let mut fixture = Fixture::new().await;
+    fixture.desk(vec![
+        calls(vec![tool(
+            "toolu_job",
+            "start_job",
+            json!({"goal": "거래처 합치기", "done_when": "합쳐짐"}),
+        )]),
+        done("맡았어요."),
+    ]);
+    fixture.job(vec![
+        calls(vec![tool(
+            "toolu_q",
+            "ask_user",
+            json!({"question": "'(주)한빛'과 '한빛상사'가 같은 회사인가요?"}),
+        )]),
+        report("blocked", "답을 기다려요."),
+        done("답을 기다릴게요."),
+    ]);
+    fixture.post("거래처 합쳐줘").await;
+    let state = fixture
+        .until_state("the card", |s| {
+            s["pending"].as_array().is_some_and(|p| !p.is_empty())
+                && s["jobs"][0]["status"] == "waiting_answer"
+        })
+        .await;
+    let card = state["pending"][0]["id"].as_u64().expect("card id");
+    assert_eq!(state["pending"][0]["kind"], "question");
+    let entries = fixture.entries().await;
+    assert!(of(&entries, "job", "finished").is_empty(), "a parked job shows no report yet");
+    assert_eq!(of(&entries, "job", "question_asked")[0]["event"]["id"], card);
+    assert!(fixture.data().join("pending").join(format!("{card}.json")).exists());
+
+    fixture.restart();
+    let state = fixture.state().await;
+    assert_eq!(state["pending"][0]["id"], card, "the card is still there");
+    assert_eq!(state["jobs"][0]["status"], "waiting_answer");
+    fixture.job(vec![report("done", "같은 회사로 합쳤어요."), done("합쳤어요.")]);
+    let (status, _) = api(
+        &fixture.app,
+        "POST",
+        &format!("/api/pending/{card}/answer"),
+        Some(json!({"answer": "네, 같은 회사예요"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let entries = fixture.until("the report", job_finished).await;
+    assert_eq!(
+        of(&entries, "owner", "question_answered")[0]["event"]["answer"],
+        "네, 같은 회사예요"
+    );
+    let resumed = fixture.requests("job").last().cloned().expect("resumed request");
+    assert!(request_texts(&resumed).contains("네, 같은 회사예요"));
+    let (status, _) = api(
+        &fixture.app,
+        "POST",
+        &format!("/api/pending/{card}/answer"),
+        Some(json!({"answer": "또"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "answered once");
+}
+
+#[tokio::test]
+async fn an_approval_is_parked_and_the_same_call_goes_through_once_approved() {
+    let fixture = Fixture::new().await;
+    let doomed = fixture.temp.path().join("work").join("old-reports");
+    fs::create_dir_all(&doomed).expect("dir");
+    let command = if cfg!(windows) {
+        "Remove-Item -Recurse -Force old-reports"
+    } else {
+        "rm -rf old-reports"
+    };
+    fixture.desk(vec![
+        calls(vec![tool(
+            "toolu_job",
+            "start_job",
+            json!({"goal": "옛 보고서 지우기", "done_when": "폴더가 없다"}),
+        )]),
+        done("맡았어요."),
+    ]);
+    fixture.job(vec![
+        calls(vec![tool("toolu_rm", "shell", json!({"command": command}))]),
+        report("blocked", "허락을 기다려요."),
+        done("허락을 기다려요."),
+    ]);
+    fixture.post("옛 보고서 지워줘").await;
+    let state =
+        fixture.until_state("the approval", |s| s["jobs"][0]["status"] == "waiting_approval").await;
+    assert_eq!(state["pending"][0]["kind"], "approval");
+    assert!(state["pending"][0]["text"].as_str().expect("text").contains("old-reports"));
+    assert!(doomed.exists(), "nothing ran before his yes");
+    let card = state["pending"][0]["id"].as_u64().expect("id");
+    fixture.job(vec![
+        calls(vec![tool("toolu_rm2", "shell", json!({"command": command}))]),
+        report("done", "지웠어요."),
+        done("지웠어요."),
+    ]);
+    let (status, _) = api(
+        &fixture.app,
+        "POST",
+        &format!("/api/pending/{card}/approve"),
+        Some(json!({"approved": true})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let entries = fixture.until("the report", job_finished).await;
+    assert_eq!(of(&entries, "job", "finished")[0]["event"]["status"], "completed");
+    assert!(!doomed.exists(), "the approved call ran once");
+    assert_eq!(of(&entries, "owner", "approval_resolved")[0]["event"]["approved"], true);
+}
+
+#[tokio::test]
+async fn the_checkpoint_asks_in_won_and_his_no_stops_the_job() {
+    let mut settings = Settings::from_config(&Config::default());
+    settings.per_task_usd = 0.01;
+    let fixture = Fixture::with_settings(settings).await;
+    fixture.desk(vec![
+        calls(vec![tool("toolu_job", "start_job", json!({"goal": "큰 일", "done_when": "끝"}))]),
+        done("맡았어요."),
+    ]);
+    fixture.job(vec![MockReply::Stream(message_stream_with(
+        vec![tool("toolu_1", "shell", json!({"command": "echo step"}))],
+        json!({"stop_reason": "tool_use"}),
+        json!({"input_tokens": 100_000, "output_tokens": 10_000}),
+    ))]);
+    fixture.post("큰 일 해줘").await;
+    let state =
+        fixture.until_state("the checkpoint", |s| s["pending"][0]["kind"] == "checkpoint").await;
+    assert_eq!(state["pending"][0]["text"], "이 일에 1천 원쯤 썼어요. 계속할까요?");
+    assert_eq!(state["jobs"][0]["status"], "waiting_answer");
+    let card = state["pending"][0]["id"].as_u64().expect("id");
+    let (status, _) = api(
+        &fixture.app,
+        "POST",
+        &format!("/api/pending/{card}/approve"),
+        Some(json!({"approved": false})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let entries = fixture.until("the end", job_finished).await;
+    assert_eq!(of(&entries, "job", "finished")[0]["event"]["status"], "stopped");
+}
+
+#[tokio::test]
+async fn killing_the_process_mid_turn_loses_no_message_and_the_wake_is_answered_after() {
+    let mut fixture = Fixture::new().await;
+    fixture.desk(vec![MockReply::Delayed(Duration::from_secs(30), Box::new(done("늦은 답")))]);
+    let seq = fixture.post("견적 비교 끝났어?").await;
+    // Killed while the desk's request is out.
+    for _ in 0..500 {
+        if !fixture.requests("desk").is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(fixture.requests("desk").len(), 1);
+    fixture.restart();
+    fixture.desk(vec![done("네, 끝났어요. A사가 12% 싸요.")]);
+    let entries = fixture
+        .until("the answer after the restart", |e| {
+            has_text(e, "desk", "네, 끝났어요. A사가 12% 싸요.")
+        })
+        .await;
+    let owner: Vec<&Value> = entries.iter().filter(|e| e["from"] == "owner").collect();
+    assert_eq!(owner.len(), 1, "the message is there once");
+    assert_eq!(owner[0]["seq"], seq);
+    let session = Session::load(&fixture.data().join("sessions").join("1.jsonl")).expect("session");
+    let asked = session
+        .messages
+        .iter()
+        .filter(|m| m.content.iter().any(|b| b.as_text() == Some("견적 비교 끝났어?")))
+        .count();
+    assert_eq!(asked, 1, "the wake went into the session once");
+}
+
+#[tokio::test]
+async fn an_old_conversation_loads_read_only_as_a_record() {
+    let temp_fixture = Fixture::new().await;
+    let dir = temp_fixture.data().join("workspaces").join("20261101-090000-0001");
+    fs::create_dir_all(&dir).expect("dir");
+    let old = json!({
+        "task": {"id": "20261101-090000-0001", "prompt": "계약서 봐줘", "title": "계약서 봐줘", "title_manual": true,
+                 "starred": true, "project_id": "p1", "workdir": "C:/work", "status": "running",
+                 "created_at": "2026-11-01T09:00:00+09:00", "turns": 2, "cost_usd": 0.4,
+                 "ask_every_command": false, "origin": "user", "quiet": false},
+        "events": [{"type": "text", "text": "9조가 위험해요."}],
+    });
+    fs::write(dir.join("task.json"), old.to_string()).expect("write");
+    let before = fs::read(dir.join("task.json")).expect("read");
+    let mut fixture = temp_fixture;
+    fixture.restart();
+    let (_, records) = api(&fixture.app, "GET", "/api/records", None).await;
+    assert_eq!(records[0]["id"], "20261101-090000-0001");
+    assert_eq!(records[0]["kind"], "conversation");
+    assert_eq!(records[0]["status"], "interrupted");
+    let (status, snapshot) =
+        api(&fixture.app, "GET", "/api/tasks/20261101-090000-0001", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(snapshot["events"][0]["text"], "9조가 위험해요.");
+    let (status, _) =
+        api(&fixture.app, "POST", "/api/tasks/20261101-090000-0001/resume", None).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(fs::read(dir.join("task.json")).expect("read"), before, "nothing is written back");
+}
+
+#[tokio::test]
+async fn a_promise_that_comes_due_wakes_the_desk_in_the_thread() {
+    use kairos_core::proactive::{
+        Origin,
+        schedule::Rule,
+        schedules::{ScheduleSpec, ScheduleStore},
+    };
+    let fixture = Fixture::new().await;
+    let now = chrono::Utc::now();
+    let rule: Rule =
+        serde_json::from_value(json!({"kind": "interval", "minutes": 15})).expect("rule");
+    let store = ScheduleStore::new(&fixture.data());
+    store
+        .create(
+            ScheduleSpec::new("세무사 답장 확인", "세무사님 답장이 왔는지 봐줘", rule),
+            &Origin::user(),
+            now,
+            &chrono::Local,
+        )
+        .expect("schedule");
+    fixture.desk(vec![done("세무사님 답이 아직 없어요.")]);
+    fixture.state.tasks().scheduler_tick(now + chrono::Duration::minutes(16), &chrono::Local);
+    let entries = fixture
+        .until("the desk's word", |e| has_text(e, "desk", "세무사님 답이 아직 없어요."))
+        .await;
+    let notice = &of(&entries, "host", "notice")[0];
+    assert_eq!(notice["event"]["title"], "약속한 시간이에요: 세무사 답장 확인");
+    let desk = request_texts(&fixture.requests("desk")[0]);
+    assert!(desk.contains("A promise came due") && desk.contains("세무사님 답장이 왔는지 봐줘"));
+    assert!(
+        !fixture.data().join("workspaces").read_dir().is_ok_and(|mut d| d.next().is_some()),
+        "no separate conversation"
+    );
+}
+
+#[tokio::test]
+async fn the_first_presence_of_a_day_with_news_wakes_the_desk_once() {
+    let fixture = Fixture::new().await;
+    fixture.desk(vec![
+        calls(vec![tool("toolu_job", "start_job", json!({"goal": "정리", "done_when": "끝"}))]),
+        done("맡았어요."),
+        done("좋은 아침이에요. 어제 맡기신 정리는 끝냈어요."),
+    ]);
+    fixture.job(vec![done("정리했어요.")]);
+    fixture.post("정리해줘").await;
+    fixture.until("the job's end", job_finished).await;
+    fixture
+        .until_state("the desk idle", |s| s["desk"]["busy"] == false && s["desk"]["waiting"] == 0)
+        .await;
+    let yesterday = (chrono::Local::now() - chrono::Duration::days(1)).fixed_offset();
+    fs::write(
+        fixture.data().join("thread").join("presence.json"),
+        json!({"day": yesterday.format("%Y-%m-%d").to_string(), "at": yesterday.to_rfc3339()})
+            .to_string(),
+    )
+    .expect("presence");
+    for _ in 0..2 {
+        let (status, _) =
+            api(&fixture.app, "PUT", "/api/presence", Some(json!({"focused": true}))).await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+    }
+    fixture
+        .until("the morning word", |e| {
+            has_text(e, "desk", "좋은 아침이에요. 어제 맡기신 정리는 끝냈어요.")
+        })
+        .await;
+    let woke: Vec<Value> = fixture
+        .requests("desk")
+        .into_iter()
+        .filter(|b| request_texts(b).contains("first time today"))
+        .collect();
+    assert_eq!(woke.len(), 1);
+    assert!(request_texts(&woke[0]).contains("job \\\"정리\\\" ended: done"));
+}
+
+#[tokio::test]
+async fn the_desk_session_rolls_over_with_a_handoff_note_at_the_bound() {
+    let fixture = Fixture::new().await;
+    fixture.desk(vec![
+        MockReply::Stream(message_stream_with(
+            vec![json!({"type": "text", "text": "기억해 둘게요."})],
+            json!({"stop_reason": "end_turn"}),
+            json!({"input_tokens": 1000, "cache_read_input_tokens": 155_000, "output_tokens": 20}),
+        )),
+        done("12가 3456이에요."),
+    ]);
+    fixture.handoff(vec![done("He drives car 12가 3456.")]);
+    fixture.post("내 차 번호는 12가 3456이야").await;
+    let sessions = fixture.data().join("sessions");
+    for _ in 0..300 {
+        if Session::load(&sessions.join("1.jsonl")).is_ok_and(|s| s.handoff.is_some()) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let first = Session::load(&sessions.join("1.jsonl")).expect("first");
+    assert_eq!(first.handoff.as_deref(), Some("He drives car 12가 3456."));
+    fixture.post("내 차 번호 뭐였지?").await;
+    fixture.until("the answer", |e| has_text(e, "desk", "12가 3456이에요.")).await;
+    let second = Session::load(&sessions.join("2.jsonl")).expect("second");
+    let opener = second.messages[0].content[0].as_text().expect("opener");
+    assert!(
+        opener.contains("He drives car 12가 3456.")
+            && opener.contains("owner] 내 차 번호는 12가 3456이야"),
+        "{opener}"
+    );
+    let handoff = &fixture.requests("handoff")[0];
+    assert_eq!(
+        handoff["system"],
+        fixture.requests("desk")[0]["system"],
+        "the handoff reads the same prefix"
+    );
+}
+
+#[tokio::test]
+async fn a_session_past_the_cold_bound_rolls_over_when_its_cache_has_gone() {
+    let fixture = Fixture::new().await;
+    let path = fixture.data().join("sessions").join("1.jsonl");
+    let old = (chrono::Local::now() - chrono::Duration::hours(3)).to_rfc3339();
+    session::append(
+        &path,
+        &[
+            session::Line::Header {
+                n: 1,
+                started_at: old.clone(),
+                model: "claude-opus-5-5".to_owned(),
+            },
+            session::Line::Message {
+                message: kairos_llm::Message::user_text(
+                    "[Kairos opener] Lane: desk.\n\n어제 이야기",
+                ),
+            },
+            session::Line::Message {
+                message: kairos_llm::Message::assistant(vec![kairos_llm::Block::text("네.")]),
+            },
+            session::Line::Request {
+                at: old,
+                input_tokens: 500,
+                output_tokens: 10,
+                cache_read_input_tokens: 64_000,
+                cache_creation_input_tokens: 0,
+                system_sha256: String::new(),
+            },
+        ],
+    )
+    .expect("old session");
+    fixture.handoff(vec![done("Yesterday: small talk.")]);
+    fixture.desk(vec![done("안녕하세요.")]);
+    fixture.post("안녕").await;
+    fixture.until("the reply", |e| has_text(e, "desk", "안녕하세요.")).await;
+    assert_eq!(
+        Session::load(&path).expect("old").handoff.as_deref(),
+        Some("Yesterday: small talk.")
+    );
+    let second = Session::load(&fixture.data().join("sessions").join("2.jsonl")).expect("new");
+    assert!(
+        second.messages[0].content[0].as_text().expect("opener").contains("Yesterday: small talk.")
+    );
+    assert_eq!(second.messages[0].content[1].as_text(), Some("안녕"));
+}

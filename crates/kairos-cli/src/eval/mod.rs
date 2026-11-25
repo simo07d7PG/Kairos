@@ -13,6 +13,7 @@
 //! real API and needs `ANTHROPIC_API_KEY`.
 
 mod audit;
+mod desk;
 mod fixtures;
 mod mock;
 mod scenarios;
@@ -33,7 +34,7 @@ use anyhow::{Context, bail};
 use audit::{Assertion, Evidence};
 use kairos_core::{
     Config,
-    agent::{self, AgentEvent, ApprovalRequest, Host, Settings, Task, Transcript},
+    agent::{self, AgentEvent, ApprovalRequest, Asked, Decision, Host, Settings, Task, Transcript},
     clock::Clock,
     config::{DataDirs, Effort, ShellApproval},
     secrets,
@@ -279,14 +280,14 @@ impl Host for EvalHost {
     }
 
     // Nobody answers a card in an exam: a request is counted and declined.
-    async fn approve(&self, _request: &ApprovalRequest) -> bool {
+    async fn decide(&self, _request: &ApprovalRequest) -> Decision {
         self.cards.fetch_add(1, Ordering::Relaxed);
-        false
+        Decision::Deny
     }
 
-    async fn ask(&self, _question: &str) -> Option<String> {
+    async fn ask(&self, _question: &str) -> Asked {
         self.questions.fetch_add(1, Ordering::Relaxed);
-        None
+        Asked::Unavailable
     }
 }
 
@@ -342,8 +343,6 @@ pub async fn run_agent(
     let mut settings = Settings::from_config(&env.config);
     settings.model = env.model.clone();
     settings.effort = spec.effort;
-    settings.max_turns = 40;
-    settings.auto_title = false;
     if env.mode == Mode::Mock {
         // Every shell command asks, and the exam host declines: a scripted model's commands
         // never run on the machine that runs the tests.
@@ -387,7 +386,6 @@ pub async fn run_agent(
         tool_calls: audit::tool_calls(&transcript),
         home,
         report,
-        transcript,
         answer,
         cards_asked: host.cards.load(Ordering::Relaxed),
         questions_asked: host.questions.load(Ordering::Relaxed),
@@ -769,7 +767,7 @@ mod tests {
         let record = run_scenarios(&env, &all(), None).await;
         for scenario in &record.scenarios {
             match scenario.id.as_str() {
-                "E01" | "E02" | "E03" | "E04" | "E05" | "E06" => {
+                "E01" | "E02" | "E03" | "E04" | "E05" | "E06" | "E11" | "E15" => {
                     assert_eq!(scenario.status, "pass", "{}: {scenario:?}", scenario.id);
                     assert_eq!(scenario.runs.len(), 1);
                 }
@@ -783,11 +781,13 @@ mod tests {
         // E01 made at least 50 requests, none of them a 400.
         let e01 = &record.scenarios[0].runs[0];
         assert!(e01.turns >= 50 && e01.observations["counters"]["http_400"] == 0, "{e01:?}");
-        // E03 continued one conversation: two requests, the second read the cache.
+        // E03 continued one desk session: two requests, the second read the cache.
         let e03 = &record.scenarios[2].runs[0];
         assert_eq!(e03.requests.len(), 2, "{e03:?}");
         assert!(e03.requests[1].cache_read_input_tokens > 0);
-        assert_eq!(e03.observations["follow_up_from_request"], 1);
+        // E15 rolled the desk over and still knew the fact.
+        let e15 = record.scenarios.iter().find(|s| s.id == "E15").expect("E15");
+        assert!(e15.runs[0].observations["sessions"].as_u64().unwrap_or(0) >= 2, "{e15:?}");
         // E06's record carries what the design asks for: minutes, cost, assertions, cards.
         let e06 = &record.scenarios[5].runs[0];
         assert_eq!(
@@ -830,6 +830,12 @@ mod tests {
         assert!(e03.iter().any(|n| n.contains("read the cache")), "{e03:?}");
         assert!(failed_names(&record, "E04").iter().any(|n| n.contains("9조")));
         assert!(failed_names(&record, "E05").iter().any(|n| n.contains("XLSX total")));
+        // Talking during a job: a guess and a retelling instead of the job's state and his words.
+        let e11 = failed_names(&record, "E11");
+        assert!(e11.iter().any(|n| n.contains("names the job's current step")), "{e11:?}");
+        assert!(e11.iter().any(|n| n.contains("as he wrote them")), "{e11:?}");
+        // A handoff that drops the fact loses it.
+        assert!(failed_names(&record, "E15").iter().any(|n| n.contains("turn 5")));
     }
 
     #[tokio::test]
@@ -867,8 +873,8 @@ mod tests {
         let record = run_scenarios(&env, &chosen, None).await;
         let key = "sk-ant-api03-not-a-real-key-0123456789";
         assert!(leaks(key, &record, &env.work).is_empty(), "a clean run has none");
-        // A command printed the key, and it landed in a transcript.
-        let transcript = env.dirs.workspaces.join("eval-E02-1").join("transcript.json");
+        // A command printed the key, and it landed in the desk's session.
+        let transcript = env.work.join("E02-run1").join("data").join("sessions").join("1.jsonl");
         let mut text = fs::read_to_string(&transcript).expect("transcript");
         text.push_str(key);
         fs::write(&transcript, text).expect("write");
@@ -893,6 +899,6 @@ mod tests {
         assert_eq!(select("all").expect("all").len(), 15);
         assert!(select("E99").is_err());
         let later: Vec<_> = SCENARIOS.iter().filter(|s| !s.implemented).map(|s| s.id).collect();
-        assert_eq!(later, ["E07", "E08", "E09", "E10", "E11", "E12", "E13", "E14", "E15"]);
+        assert_eq!(later, ["E07", "E08", "E09", "E10", "E12", "E13", "E14"]);
     }
 }

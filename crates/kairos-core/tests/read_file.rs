@@ -6,7 +6,7 @@ use std::{fs, path::PathBuf, time::Duration};
 use base64::Engine;
 use kairos_core::{
     DataDirs,
-    agent::{self, AgentEvent, ApprovalRequest, Host, Settings, Task},
+    agent::{self, AgentEvent, ApprovalRequest, Asked, Decision, Host, Settings, Task},
     config::{
         ApprovalCategory, DesktopApproval, Effort, McpApproval, MemoryApproval, ShellApproval,
     },
@@ -24,12 +24,12 @@ struct QuietHost;
 impl Host for QuietHost {
     fn event(&self, _event: AgentEvent<'_>) {}
 
-    async fn approve(&self, _request: &ApprovalRequest) -> bool {
-        true
+    async fn decide(&self, _request: &ApprovalRequest) -> Decision {
+        Decision::Allow
     }
 
-    async fn ask(&self, _question: &str) -> Option<String> {
-        None
+    async fn ask(&self, _question: &str) -> Asked {
+        Asked::Unavailable
     }
 }
 
@@ -50,13 +50,13 @@ fn fixture(model: &str) -> Fixture {
         model: model.to_owned(),
         effort: Effort::High,
         max_tokens: 64_000,
-        max_turns: 10,
         refusal_fallback: true,
         shell_timeout: Duration::from_secs(60),
         shell_approval: ShellApproval::Auto,
         require_approval: vec![ApprovalCategory::Delete, ApprovalCategory::Send],
         per_task_usd: 5.0,
         daily_usd: 20.0,
+        won_per_usd: 1400.0,
         desktop_approval: DesktopApproval::AskOnce,
         sensitive_windows: Vec::new(),
         mcp_approval: Default::default(),
@@ -65,9 +65,6 @@ fn fixture(model: &str) -> Fixture {
         compact_at_tokens: 150_000,
         max_images: 20,
         memory_approval: MemoryApproval::Guarded,
-        small_model: "claude-haiku-5-5".to_owned(),
-        auto_title: false,
-        agents: Default::default(),
         security: Default::default(),
     };
     Fixture { _temp: temp, workdir, dirs, settings }
@@ -330,7 +327,6 @@ async fn documents_of_earlier_runs_and_attachments_count_against_the_budget() {
     ];
     let resume = agent::Resume {
         messages: earlier,
-        system: None,
         turns: 2,
         cost_usd: 0.0,
         started_at: None,
@@ -380,7 +376,6 @@ async fn a_history_over_the_request_limit_loses_its_oldest_documents_first() {
     }
     let resume = agent::Resume {
         messages,
-        system: None,
         turns: 3,
         cost_usd: 0.0,
         started_at: None,

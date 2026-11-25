@@ -1,0 +1,474 @@
+//! The desk: the lane that talks with the owner, one wake at a time.
+//!
+//! The desk keeps bounded sessions (`sessions/<n>.jsonl`): an opener (environment, profile,
+//! memory and skill index, the previous session's handoff note and the last ten messages of
+//! the thread), then the session's messages, appended. Each wake adds its event as a user
+//! message and the loop adds the now-block. A session rolls over, never in the middle of a
+//! turn, when its requests reach 150k input tokens, or 60k with a cold cache: the model writes
+//! a handoff note in the old session and the next one opens from it.
+
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    sync::{
+        Arc, Mutex, PoisonError,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
+
+use kairos_core::{
+    agent::{self, Lane, Resume, Settings, Task},
+    prompt,
+    session::{self, Line, Session},
+    toolbox::Toolbox,
+};
+use kairos_llm::{Client, Message, Role, models};
+use serde::{Deserialize, Serialize};
+
+use crate::{
+    attachments::{self, AttachmentInfo},
+    events::{Status, TaskEvent},
+    host::DeskHost,
+    jobs::{PROFILE_FILE, TaskManager, finished_event},
+    pending,
+    thread::Speaker,
+    wake::{Wake, WakeKind},
+};
+
+pub const DIR: &str = "sessions";
+/// A session rolls over once a request carries this many input tokens.
+pub const ROLL_AT: u64 = 150_000;
+/// A session rolls over at this many input tokens when its cache has gone cold.
+pub const COLD_ROLL_AT: u64 = 60_000;
+/// Thread messages a new session opens with.
+const OPENER_RECENT: usize = 10;
+/// Memory files an opener lists.
+const MAX_NOTES: usize = 60;
+const PRESENCE_FILE: &str = "presence.json";
+
+/// The desk's live state.
+pub(crate) struct Desk {
+    dir: PathBuf,
+    busy: AtomicBool,
+    step: Mutex<Option<(String, String)>>,
+    presence: Mutex<()>,
+}
+
+impl Desk {
+    pub fn new(root: &Path) -> Self {
+        Self {
+            dir: root.join(DIR),
+            busy: AtomicBool::new(false),
+            step: Mutex::new(None),
+            presence: Mutex::new(()),
+        }
+    }
+
+    pub fn busy(&self) -> bool {
+        self.busy.load(Ordering::Acquire)
+    }
+
+    fn set_busy(&self, busy: bool) {
+        self.busy.store(busy, Ordering::Release);
+    }
+
+    pub fn step(&self) -> Option<(String, String)> {
+        self.step.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
+    pub fn set_step(&self, step: Option<(String, String)>) {
+        *self.step.lock().unwrap_or_else(PoisonError::into_inner) = step;
+    }
+
+    /// The newest session's number and file; 0 when there is none yet.
+    fn newest(&self) -> (u64, PathBuf) {
+        let n = fs::read_dir(&self.dir)
+            .map(|entries| {
+                entries
+                    .flatten()
+                    .filter_map(|entry| {
+                        let name = entry.file_name().to_string_lossy().into_owned();
+                        name.strip_suffix(".jsonl")?.parse::<u64>().ok()
+                    })
+                    .max()
+                    .unwrap_or(0)
+            })
+            .unwrap_or(0);
+        (n, self.path(n))
+    }
+
+    fn path(&self, n: u64) -> PathBuf {
+        self.dir.join(format!("{n}.jsonl"))
+    }
+
+    /// The directory the desk's runs keep their backups in.
+    fn work_dir(&self) -> PathBuf {
+        self.dir.join("desk")
+    }
+}
+
+#[derive(Default, Serialize, Deserialize)]
+struct PresenceRecord {
+    /// The local day he was last at the PC, `YYYY-MM-DD`.
+    day: String,
+    /// When (RFC 3339).
+    at: String,
+}
+
+impl TaskManager {
+    /// The one consumer of the wake queue.
+    pub(crate) async fn desk_loop(self: Arc<Self>) {
+        loop {
+            let wake = self.wakes().next().await;
+            self.handle_wake(&wake).await;
+            self.wakes().done(wake.id);
+        }
+    }
+
+    /// Handles one wake: a turn of the desk, or a note it takes without a request.
+    pub async fn handle_wake(self: &Arc<Self>, wake: &Wake) {
+        match &wake.kind {
+            WakeKind::Owner { text, attachments, .. } => {
+                let latest = Some((text.clone(), attachments.clone()));
+                self.desk_turn(wake.id, text, attachments, latest).await;
+            }
+            WakeKind::JobReport { text, .. } => self.desk_note(wake.id, text),
+            WakeKind::Decided { owner, text, .. } if owner == pending::DESK => {
+                self.desk_turn(wake.id, text, &[], None).await;
+            }
+            WakeKind::Decided { text, .. } => self.desk_note(wake.id, text),
+            WakeKind::FollowUp { name, prompt, due_at, .. } => {
+                let text = format!(
+                    "[Kairos event] A promise came due: \"{name}\", set for {due_at}. What the owner asked \
+                     to be done then, in his words:\n\n{prompt}"
+                );
+                self.desk_turn(wake.id, &text, &[], None).await;
+            }
+            WakeKind::FirstPresence { text } => self.desk_turn(wake.id, text, &[], None).await,
+        }
+    }
+
+    /// Adds an event to the desk's session without asking the model: the next turn reads it.
+    fn desk_note(&self, wake: u64, text: &str) {
+        let (_, path) = self.desk().newest();
+        let Ok(session) = Session::load(&path) else { return };
+        if session.handoff.is_some() || session.wakes.contains(&wake) {
+            return;
+        }
+        let mut messages = session.messages.clone();
+        match messages.last_mut() {
+            Some(last) if last.role == Role::User => {
+                last.content.push(kairos_llm::Block::text(text))
+            }
+            _ => messages.push(Message::user_text(text)),
+        }
+        let mut saved = session.messages;
+        let written = session::record(&path, &mut saved, &messages)
+            .and_then(|()| session::append(&path, &[Line::Wake { id: wake }]));
+        if let Err(error) = written {
+            tracing::warn!(%error, "cannot add a note to the desk session");
+        }
+    }
+
+    /// One turn of the desk for a wake whose event is `text`.
+    async fn desk_turn(
+        self: &Arc<Self>,
+        wake: u64,
+        text: &str,
+        files: &[AttachmentInfo],
+        latest: Option<(String, Vec<AttachmentInfo>)>,
+    ) {
+        let client = match (self.client_factory())() {
+            Ok(client) => client,
+            Err(message) => {
+                self.desk_failed(&format!("답하지 못했어요: {message}"));
+                return;
+            }
+        };
+        self.desk().set_busy(true);
+        self.state_changed();
+        let settings = self.settings_for(Lane::Desk);
+        let toolbox = self.toolbox();
+        let (path, session) = self.desk_session(&client, &settings, &toolbox).await;
+        let follow_up = if session.wakes.contains(&wake) {
+            // The process went away during this wake. A reply that was complete stands; an
+            // event already in the session is resumed, one that never reached it is added.
+            if session.messages.last().is_some_and(|m| m.role == Role::Assistant) {
+                self.desk().set_busy(false);
+                self.state_changed();
+                return;
+            }
+            let present = session.messages.iter().any(|m| {
+                m.role == Role::User && m.content.iter().any(|b| b.as_text() == Some(text))
+            });
+            (!present).then(|| text.to_owned())
+        } else {
+            if let Err(error) = session::append(&path, &[Line::Wake { id: wake }]) {
+                tracing::warn!(%error, "cannot record the wake in the session");
+            }
+            Some(text.to_owned())
+        };
+        let content =
+            attachments::claude_content(&attachments::describe(self.thread().dir(), files));
+        let host = DeskHost { manager: self.clone(), wake, latest: Mutex::new(latest) };
+        let workdir = self.desk_workdir();
+        let task = Task {
+            id: Some("desk"),
+            lane: Lane::Desk,
+            session: Some(path.clone()),
+            dir: Some(self.desk().work_dir()),
+            pin: Some((0, 0)),
+            resume: Some(Resume {
+                messages: session.messages,
+                turns: 0,
+                cost_usd: 0.0,
+                started_at: None,
+                follow_up,
+                follow_up_content: content,
+            }),
+            ..Task::new(text, &workdir)
+        };
+        let result = agent::run(&client, &settings, &toolbox, &host, self.dirs(), task).await;
+        self.thread().flush();
+        let finished = finished_event(result);
+        if let TaskEvent::Finished { status: Status::Failed, message, .. } = &finished {
+            tracing::warn!(%message, "the desk turn failed");
+        }
+        self.thread().append(Speaker::Desk, None, finished);
+        self.desk().set_step(None);
+        self.desk().set_busy(false);
+        self.state_changed();
+        // At the hard bound the session rolls over now, between turns.
+        if let Ok(session) = Session::load(&path)
+            && session.last_request().is_some_and(|r| r.input_total() >= ROLL_AT)
+        {
+            self.roll_over(&client, &settings, &toolbox, &path, &session).await;
+        }
+    }
+
+    fn desk_failed(&self, message: &str) {
+        self.thread().append(
+            Speaker::Desk,
+            None,
+            TaskEvent::Finished {
+                status: Status::Failed,
+                message: message.to_owned(),
+                answer: None,
+                transcript: None,
+                report: None,
+                reason: None,
+            },
+        );
+        self.state_changed();
+    }
+
+    fn desk_workdir(&self) -> PathBuf {
+        let _ = fs::create_dir_all(self.default_workdir());
+        self.default_workdir()
+            .canonicalize()
+            .map(crate::store::strip_verbatim)
+            .unwrap_or_else(|_| self.default_workdir().clone())
+    }
+
+    /// The session this wake goes into: the newest, unless it closed, grew past the bound, or
+    /// is past the cold bound with its cache gone.
+    async fn desk_session(
+        &self,
+        client: &Client,
+        settings: &Settings,
+        toolbox: &Toolbox,
+    ) -> (PathBuf, Session) {
+        let (n, path) = self.desk().newest();
+        if n == 0 {
+            return self.open_session(1, None, settings, toolbox);
+        }
+        let session = Session::load(&path).unwrap_or_default();
+        if let Some(note) = &session.handoff {
+            return self.open_session(n + 1, Some(note), settings, toolbox);
+        }
+        if let Some(last) = session.last_request() {
+            let total = last.input_total();
+            let idle = chrono::DateTime::parse_from_rfc3339(&last.at)
+                .map(|at| chrono::Local::now().signed_duration_since(at))
+                .ok()
+                .and_then(|idle| idle.to_std().ok())
+                .unwrap_or(Duration::ZERO);
+            let ttl = if models::find(&settings.model).cache_1h {
+                Duration::from_secs(3600)
+            } else {
+                Duration::from_secs(300)
+            };
+            if total >= ROLL_AT || (total >= COLD_ROLL_AT && idle > ttl) {
+                let note = self.roll_over(client, settings, toolbox, &path, &session).await;
+                return self.open_session(n + 1, Some(&note), settings, toolbox);
+            }
+        }
+        (path, session)
+    }
+
+    /// Closes a session with the model's handoff note and returns the note.
+    async fn roll_over(
+        &self,
+        client: &Client,
+        settings: &Settings,
+        toolbox: &Toolbox,
+        path: &Path,
+        session: &Session,
+    ) -> String {
+        let note = match agent::handoff(
+            client,
+            settings,
+            toolbox,
+            self.dirs(),
+            session.messages.clone(),
+            Some((0, 0)),
+        )
+        .await
+        {
+            Ok((note, _)) if !note.trim().is_empty() => note,
+            Ok(_) => "(The model wrote no handoff note; the last messages of the thread follow.)"
+                .to_owned(),
+            Err(error) => format!(
+                "(The handoff note could not be written: {error}. The last messages of the thread follow.)"
+            ),
+        };
+        let line = Line::Handoff { at: chrono::Local::now().to_rfc3339(), note: note.clone() };
+        if let Err(error) = session::append(path, &[line]) {
+            tracing::warn!(%error, "cannot close the desk session");
+        }
+        tracing::info!(session = session.n, "desk session rolled over");
+        note
+    }
+
+    /// Starts session `n`: its header and its opener.
+    fn open_session(
+        &self,
+        n: u64,
+        handoff: Option<&str>,
+        settings: &Settings,
+        toolbox: &Toolbox,
+    ) -> (PathBuf, Session) {
+        let path = self.desk().path(n);
+        let env = agent::environment_text(settings, toolbox, &self.desk_workdir());
+        let profile = fs::read_to_string(self.dirs().root.join(PROFILE_FILE)).ok();
+        let notes = toolbox.memory.as_ref().map(|root| memory_files(root));
+        let skills = agent::trusted_skills(toolbox);
+        let said = self.thread().recent_said(OPENER_RECENT);
+        let recent: Vec<prompt::Quoted<'_>> =
+            said.iter().map(|s| prompt::Quoted { at: &s.at, who: s.who, text: &s.text }).collect();
+        let opener = prompt::desk_opener(&prompt::DeskOpener {
+            env: &env,
+            profile: profile.as_deref(),
+            notes: notes.as_deref(),
+            skills: skills.as_deref(),
+            handoff,
+            recent: &recent,
+        });
+        let header = Line::Header {
+            n,
+            started_at: chrono::Local::now().to_rfc3339(),
+            model: settings.model.clone(),
+        };
+        let message = Message::user_text(opener);
+        if let Err(error) =
+            session::append(&path, &[header, Line::Message { message: message.clone() }])
+        {
+            tracing::warn!(%error, "cannot start a desk session");
+        }
+        let session = Session { n, messages: vec![message], ..Session::default() };
+        (path, session)
+    }
+
+    /// He is at the PC. The first time on a new day, with something to tell, wakes the desk.
+    pub fn presence(&self, focused: bool) {
+        if !focused {
+            return;
+        }
+        let _one = self.desk().presence.lock().unwrap_or_else(PoisonError::into_inner);
+        let path = self.thread().dir().join(PRESENCE_FILE);
+        let now = chrono::Local::now();
+        let today = now.format("%Y-%m-%d").to_string();
+        let record: Option<PresenceRecord> =
+            fs::read_to_string(&path).ok().and_then(|text| serde_json::from_str(&text).ok());
+        if record.as_ref().is_some_and(|record| record.day == today) {
+            return;
+        }
+        let saved = PresenceRecord { day: today, at: now.to_rfc3339() };
+        let written = fs::create_dir_all(self.thread().dir())
+            .and_then(|()| crate::store::write_atomic(&path, &saved));
+        if let Err(error) = written {
+            tracing::warn!(%error, "cannot record presence");
+        }
+        // The first presence ever has nothing to report.
+        let Some(record) = record else { return };
+        if let Some(text) = self.since_digest(&record.at) {
+            self.wakes().push(WakeKind::FirstPresence { text });
+        }
+    }
+
+    /// What happened since `since` and what waits, for his first presence of the day, or
+    /// `None` when there is nothing.
+    fn since_digest(&self, since: &str) -> Option<String> {
+        let since_at = chrono::DateTime::parse_from_rfc3339(since).ok()?;
+        let ended: Vec<String> = self
+            .records()
+            .into_iter()
+            .filter(|task| task.kind == crate::events::TaskKind::Job)
+            .filter(|task| {
+                task.finished_at
+                    .as_deref()
+                    .and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok())
+                    .is_some_and(|at| at > since_at)
+            })
+            .map(|task| {
+                format!("job \"{}\" ended: {}", task.title, crate::host::status_word(task.status))
+            })
+            .collect();
+        let waiting = self.pending().open().len();
+        if ended.is_empty() && waiting == 0 {
+            return None;
+        }
+        let mut text = format!(
+            "[Kairos event] The owner is at the PC for the first time today; he was last here at {}.",
+            since_at.with_timezone(&chrono::Local).format("%m-%d %H:%M")
+        );
+        if !ended.is_empty() {
+            text.push_str(&format!(" Since then: {}.", ended.join("; ")));
+        }
+        if waiting > 0 {
+            text.push_str(&format!(" {waiting} card(s) wait for him; the newest note lists them."));
+        }
+        text.push_str(
+            " In two or three sentences, tell him what happened while he was away and what waits. \
+             Do not retell the reports or the cards; they are in the thread as they are.",
+        );
+        Some(text)
+    }
+}
+
+/// The memory files, relative to the memory folder, newest first.
+fn memory_files(root: &Path) -> Vec<String> {
+    let mut files: Vec<(std::time::SystemTime, String)> = Vec::new();
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = fs::read_dir(&dir) else { continue };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                stack.push(path);
+            } else if let Ok(relative) = path.strip_prefix(root) {
+                let modified =
+                    entry.metadata().and_then(|m| m.modified()).unwrap_or(std::time::UNIX_EPOCH);
+                let name = relative
+                    .components()
+                    .map(|c| c.as_os_str().to_string_lossy())
+                    .collect::<Vec<_>>()
+                    .join("/");
+                files.push((modified, name));
+            }
+        }
+    }
+    files.sort_by_key(|a| std::cmp::Reverse(a.0));
+    files.into_iter().take(MAX_NOTES).map(|(_, name)| name).collect()
+}

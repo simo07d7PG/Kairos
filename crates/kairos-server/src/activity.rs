@@ -23,7 +23,7 @@ use kairos_core::{
 use serde::Serialize;
 use tokio::sync::{broadcast, watch};
 
-use crate::tasks::Status;
+use crate::events::Status;
 
 const BUFFER: usize = 256;
 /// More toasts than this in a minute are dropped (requests for the user excepted).

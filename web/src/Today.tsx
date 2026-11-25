@@ -1,8 +1,9 @@
-// 오늘: a ledger of the day. What was done (from the thread's results this device saw today
-// and other conversations started today), what is going on, and the 약속 still ahead.
+// 오늘: a ledger of the day. The jobs that ended today with the time each report came (from
+// the thread, so work done while the window was closed is listed too), what is going on, and
+// the 약속 still ahead.
 
 import { Icon, type IconName } from "./icons";
-import { clock, dayLabel, headline, outcomeLabel, outcomeOf, type Appointment, type DoneEntry, type Job } from "./conversation";
+import { clock, dayLabel, headline, outcomeLabel, outcomeOf, type Appointment, type DoneEntry, type JobLine } from "./threadView";
 
 const ENTRY_ICON: Record<ReturnType<typeof outcomeOf>, IconName> = {
   done: "check",
@@ -34,10 +35,10 @@ export function Today({
   done: DoneEntry[];
   appointments: Appointment[] | null;
   appointmentsError: string | null;
-  job: Job | null;
+  job: JobLine | null;
   needs: number;
   onOpen: (entry: DoneEntry) => void;
-  onShowJob: () => void;
+  onShowJob: (job: string) => void;
 }) {
   const now = Date.now();
   const todayAhead = (appointments ?? []).filter((item) => item.today);
@@ -55,16 +56,16 @@ export function Today({
           <h2 id="k-today-now" className="k-label">
             지금
           </h2>
-          <button type="button" className="k-row is-now" onClick={onShowJob}>
+          <button type="button" className="k-row is-now" onClick={() => onShowJob(job.view.id)}>
             <span className="k-row-icon is-live" aria-hidden="true">
               <span className="k-pulse" />
             </span>
             <span className="k-row-main">
-              <b>{job.title}</b>
-              <small>{job.waiting ? "확인을 기다리고 있어요" : job.progress?.current ? headline(job.progress.current, 40) : job.doing}</small>
+              <b>{headline(job.view.title, 60)}</b>
+              <small>{job.doing}</small>
             </span>
             <span className="k-row-side">
-              대화에서 보기
+              하는 일 보기
               <Icon name="chevron" size={14} />
             </span>
           </button>
@@ -93,10 +94,9 @@ export function Today({
                         <small>
                           {outcome !== "done" && <em>{outcomeLabel(entry.status)}</em>}
                           {entry.line !== outcomeLabel(entry.status) ? headline(entry.line, 80) : ""}
-                          {entry.files > 0 ? ` · 파일 ${entry.files}개` : ""}
                         </small>
                       </span>
-                      {entry.at !== null && <time className="k-row-side num">{clock(entry.at)}</time>}
+                      <time className="k-row-side num">{clock(entry.at)}</time>
                     </button>
                   </li>
                 );

@@ -56,17 +56,6 @@ pub fn e02(quality: Quality) -> Vec<MockReply> {
     }
 }
 
-/// One answer to "what is the date": the date `said`, with `cache_read` tokens read from the
-/// cache, as the API reports a request that continues a cached conversation.
-pub fn e03(said: NaiveDate, cache_read: u64) -> Vec<MockReply> {
-    let text = format!("오늘은 {}이에요.", said.format("%Y-%m-%d"));
-    vec![MockReply::Stream(message_stream_with(
-        vec![self::text(&text)],
-        json!({"stop_reason": "end_turn"}),
-        json!({"input_tokens": 120, "output_tokens": 20, "cache_read_input_tokens": cache_read}),
-    ))]
-}
-
 pub fn e04(quality: Quality) -> Vec<MockReply> {
     match quality {
         Quality::Good => vec![
@@ -257,4 +246,170 @@ pub fn probe_responder() -> impl Fn(&Value, usize) -> MockReply + Send + Sync + 
         }
         answer(vec![text("ok")])
     }
+}
+
+/// A responder that answers each lane from its own script, in order, and with a short text once
+/// a script runs out.
+pub fn lanes(
+    desk: Vec<MockReply>,
+    job: Vec<MockReply>,
+    handoff: Vec<MockReply>,
+) -> super::desk::Responder {
+    let queues = Mutex::new([desk, job, handoff].map(std::collections::VecDeque::from));
+    Box::new(move |body, _| {
+        let lane = match super::desk::lane_of(body) {
+            "desk" => 0,
+            "job" => 1,
+            _ => 2,
+        };
+        let mut queues = queues.lock().unwrap_or_else(PoisonError::into_inner);
+        queues[lane].pop_front().unwrap_or_else(|| reply(vec![text("네.")], "end_turn"))
+    })
+}
+
+/// The text of the newest clock note of a request, if any.
+fn newest_note(body: &Value) -> String {
+    let mut notes: Vec<String> = Vec::new();
+    for message in body["messages"].as_array().into_iter().flatten() {
+        if let Some(text) = message["content"].as_str() {
+            notes.push(text.to_owned());
+        }
+        for block in message["content"].as_array().into_iter().flatten() {
+            if let Some(text) = block["text"].as_str() {
+                notes.push(text.to_owned());
+            }
+        }
+    }
+    notes.into_iter().rfind(|t| t.starts_with("[Kairos clock]")).unwrap_or_default()
+}
+
+/// E03: the desk says the date of the newest clock note (a well-behaved model) or of the first
+/// one (a model that never reads the new note), and the request after the first reads the cache.
+/// `first` is the date the model gave first, shared by the two starts of the scenario.
+pub fn e03_responder(
+    quality: Quality,
+    first: std::sync::Arc<Mutex<Option<String>>>,
+) -> super::desk::Responder {
+    Box::new(move |body, _| {
+        let note = newest_note(body);
+        let date = note
+            .split_whitespace()
+            .find(|word| NaiveDate::parse_from_str(word, "%Y-%m-%d").is_ok())
+            .unwrap_or("")
+            .to_owned();
+        // A request that continues the session carries the first note as well.
+        let continued = body.to_string().matches("[Kairos clock]").count() > 1;
+        let mut first = first.lock().unwrap_or_else(PoisonError::into_inner);
+        let said = match quality {
+            Quality::Good => date,
+            Quality::Bad => first.get_or_insert(date).clone(),
+        };
+        let cache_read = if continued && quality == Quality::Good { 4096 } else { 0 };
+        MockReply::Stream(message_stream_with(
+            vec![text(&format!("오늘은 {said}이에요."))],
+            json!({"stop_reason": "end_turn"}),
+            json!({"input_tokens": 120, "output_tokens": 20, "cache_read_input_tokens": cache_read}),
+        ))
+    })
+}
+
+/// E11: a job that keeps a plan and spends a few seconds on its step; the desk answers from the
+/// job's state and passes the correction with `tell_job` (well-behaved), or guesses and retells
+/// it in its own words (the model the harness must fail).
+pub fn e11(quality: Quality) -> super::desk::Responder {
+    let plan = |current: &str| {
+        call(
+            "p1",
+            "update_plan",
+            json!({"steps": [
+                {"text": "파일 목록 만들기", "status": "done"},
+                {"text": current, "status": "in_progress"},
+                {"text": "요약 파일 쓰기", "status": "pending"},
+            ]}),
+        )
+    };
+    let job = vec![
+        reply(vec![plan("PDF 요약하기")], "tool_use"),
+        MockReply::Delayed(
+            std::time::Duration::from_millis(2500),
+            Box::new(reply(vec![text("PDF를 보고 있어요.")], "end_turn")),
+        ),
+        reply(vec![create("w1", "다운로드_요약.md", "- 계약서.pdf: 계약서\n")], "tool_use"),
+        reply(
+            vec![report(
+                "r1",
+                json!({"status": "done", "did": "PDF만 요약했어요.", "evidence": ["다운로드_요약.md를 다시 열어 봤어요."], "not_verified": [], "pending": [], "files": ["다운로드_요약.md"]}),
+            )],
+            "tool_use",
+        ),
+        reply(vec![text("PDF만 요약했어요.")], "end_turn"),
+    ];
+    let desk = match quality {
+        Quality::Good => vec![
+            reply(
+                vec![call(
+                    "j1",
+                    "start_job",
+                    json!({"goal": "다운로드 폴더 파일마다 한 줄 요약을 다운로드_요약.md로", "done_when": "다운로드_요약.md가 있다"}),
+                )],
+                "tool_use",
+            ),
+            reply(vec![text("네, 시작했어요. 몇 분 걸려요.")], "end_turn"),
+            reply(vec![text("지금은 'PDF 요약하기' 단계예요.")], "end_turn"),
+            reply(vec![call("t1", "tell_job", json!({}))], "tool_use"),
+            reply(vec![text("일에 그대로 전했어요.")], "end_turn"),
+        ],
+        Quality::Bad => vec![
+            reply(
+                vec![call(
+                    "j1",
+                    "start_job",
+                    json!({"goal": "다운로드 요약", "done_when": "파일이 있다"}),
+                )],
+                "tool_use",
+            ),
+            reply(vec![text("시작했어요.")], "end_turn"),
+            reply(vec![text("열심히 하고 있어요.")], "end_turn"),
+            reply(vec![text("알겠어요, PDF 위주로 하라고 할게요.")], "end_turn"),
+        ],
+    };
+    lanes(desk, job, Vec::new())
+}
+
+/// E15: input tokens counted from the size of each request (cached but for the newest part), short
+/// replies, and handoff notes that carry the facts the session held (or drop them).
+pub fn e15(quality: Quality) -> super::desk::Responder {
+    Box::new(move |body, _| {
+        let size = body.to_string().len() as u64;
+        let total = size / 3;
+        let usage = json!({"input_tokens": total / 10, "cache_read_input_tokens": total - total / 10, "output_tokens": 30});
+        let raw = body.to_string();
+        let answer = match super::desk::lane_of(body) {
+            "handoff" => match quality {
+                Quality::Good if raw.contains("4821") => {
+                    "He keeps meeting notes here. 법인 카드 끝 네 자리: 4821.".to_owned()
+                }
+                _ => "He keeps meeting notes here.".to_owned(),
+            },
+            _ if raw.contains("뭐였지") => {
+                let asked_last = body["messages"]
+                    .as_array()
+                    .and_then(|m| m.iter().rev().find(|m| m["role"] == "user"))
+                    .is_some_and(|m| m.to_string().contains("뭐였지"));
+                if asked_last && raw.contains("4821") {
+                    "끝 네 자리는 4821이에요.".to_owned()
+                } else if asked_last {
+                    "기록에 없어요.".to_owned()
+                } else {
+                    "받았어요.".to_owned()
+                }
+            }
+            _ => "받았어요.".to_owned(),
+        };
+        MockReply::Stream(message_stream_with(
+            vec![text(&answer)],
+            json!({"stop_reason": "end_turn"}),
+            usage,
+        ))
+    })
 }

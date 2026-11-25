@@ -25,7 +25,6 @@ kairos-core = { workspace = true, features = ["testing"] }
 kairos-desktop.workspace = true
 # `testing` brings the scripted API that `kairos eval --mock` runs against.
 kairos-llm = { workspace = true, features = ["testing"] }
-kairos-sandbox.workspace = true
 kairos-server.workspace = true
 kairos-tools.workspace = true
 rpassword.workspace = true

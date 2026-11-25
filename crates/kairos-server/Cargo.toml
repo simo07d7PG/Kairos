@@ -23,15 +23,10 @@ kairos-core.workspace = true
 kairos-desktop.workspace = true
 kairos-llm.workspace = true
 kairos-tools.workspace = true
-qrcode.workspace = true
-rcgen.workspace = true
-rustls.workspace = true
-semver.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2 = "0.11"
 tokio.workspace = true
-tokio-rustls.workspace = true
 tokio-stream.workspace = true
 tracing.workspace = true
 zip.workspace = true
@@ -45,10 +40,5 @@ tower.workspace = true
 ts-rs.workspace = true
 
 # The native folder dialog is only used on Windows, so Linux builds need no GTK or portal stack.
-# TLS for the optional version check is chosen like in kairos-llm.
 [target.'cfg(windows)'.dependencies]
-reqwest = { workspace = true, features = ["native-tls"] }
 rfd = { version = "0.17", default-features = false }
-
-[target.'cfg(not(windows))'.dependencies]
-reqwest = { workspace = true, features = ["rustls"] }

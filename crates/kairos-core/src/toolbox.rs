@@ -4,15 +4,11 @@
 use std::{path::PathBuf, sync::Arc, time::Duration};
 
 use kairos_desktop::{Desktop, Support};
-use kairos_tools::{
-    isolation::{Isolation, SystemIsolation, Unavailable},
-    mcp::vault::Vault,
-    wsl::Wsl,
-};
+use kairos_tools::{mcp::vault::Vault, wsl::Wsl};
 
 use crate::{
     clock::Clock,
-    config::{Config, IsolationMode, WslMode},
+    config::{Config, WslMode},
     connections::Connections,
     secrets,
 };
@@ -32,12 +28,12 @@ pub struct Toolbox {
     pub memory: Option<PathBuf>,
     /// Directory behind the skill tool, when skills are on.
     pub skills: Option<PathBuf>,
-    /// Offer the backlog, schedule and watcher tools.
-    pub proactive: bool,
+    /// Offer the schedule tool.
+    pub schedules: bool,
+    /// Offer `start_job` and `tell_job`: runs belong to the server's desk and job lanes.
+    pub jobs: bool,
     /// The WSL distro behind the `bash` tool, when it is offered.
     pub wsl: Option<Wsl>,
-    /// Process isolation for shell commands: probed once at start.
-    pub isolation: Arc<dyn Isolation>,
     /// Where the current time comes from; fixed in tests.
     pub clock: Clock,
 }
@@ -50,9 +46,9 @@ impl std::fmt::Debug for Toolbox {
             .field("web", &self.web)
             .field("memory", &self.memory)
             .field("skills", &self.skills)
-            .field("proactive", &self.proactive)
+            .field("schedules", &self.schedules)
+            .field("jobs", &self.jobs)
             .field("wsl", &self.wsl)
-            .field("isolation", &self.isolation.status())
             .field("clock", &self.clock)
             .finish()
     }
@@ -69,9 +65,9 @@ impl Default for Toolbox {
             web: false,
             memory: None,
             skills: None,
-            proactive: false,
+            schedules: false,
+            jobs: false,
             wsl: None,
-            isolation: Arc::new(Unavailable::because("not checked")),
             clock: Clock::default(),
         }
     }
@@ -111,14 +107,6 @@ impl Toolbox {
             WslMode::Off => None,
         };
         let dirs = config.data_dirs();
-        // Probed once per launch, off the async runtime, within a bounded time.
-        let isolation: Arc<dyn Isolation> = match config.policy.isolation {
-            IsolationMode::Off => Arc::new(Unavailable::because("turned off in the settings")),
-            IsolationMode::Auto => tokio::task::spawn_blocking(SystemIsolation::probe)
-                .await
-                .map(|found| Arc::new(found) as Arc<dyn Isolation>)
-                .unwrap_or_else(|_| Arc::new(Unavailable::because("the check failed"))),
-        };
         let memory = config.tools.memory.then_some(dirs.memories);
         let skills = config.tools.skills.then_some(dirs.skills);
         Self {
@@ -128,9 +116,9 @@ impl Toolbox {
             web: config.tools.web,
             memory,
             skills,
-            proactive: true,
+            schedules: true,
+            jobs: false,
             wsl,
-            isolation,
             clock: Clock::default(),
         }
     }

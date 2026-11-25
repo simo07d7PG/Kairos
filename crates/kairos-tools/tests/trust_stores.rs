@@ -16,7 +16,7 @@ fn memory_writes_through_the_tool_are_recorded_and_others_are_not() {
     let root = dir.path().join("memories");
     fs::create_dir_all(&root).expect("root");
     trust::watch(Kind::Memory, &root);
-    let (_task, _) = trust::task_started();
+    let (_task, _) = trust::call_started();
     let memory = Memory::new(root.clone());
     memory
         .execute(&json!({"command": "create", "path": "/memories/a.md", "file_text": "one"}))
@@ -41,7 +41,7 @@ fn skill_saves_and_deletes_through_the_tool_are_recorded() {
     let root = dir.path().join("skills");
     fs::create_dir_all(&root).expect("root");
     trust::watch(Kind::Skills, &root);
-    let (_task, _) = trust::task_started();
+    let (_task, _) = trust::call_started();
     let skills = Skills::new(root.clone());
     skills
         .execute(&json!({"command": "save", "name": "deploy", "description": "Deploys.", "content": "Steps."}))

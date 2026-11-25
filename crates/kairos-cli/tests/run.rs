@@ -76,7 +76,12 @@ async fn run_completes_a_task_and_reports() {
     let requests = server.requests();
     assert_eq!(requests.len(), 3);
     assert_eq!(requests[0].header("x-api-key"), Some("test-key"));
-    assert_eq!(requests[0].conversation()[0]["content"][0]["text"], "보고서 파일을 만들어줘");
+    // The first message opens with the environment, then carries the task as it was typed.
+    let first = &requests[0].conversation()[0]["content"];
+    assert!(first[0]["text"].as_str().expect("opener").starts_with("[Kairos opener] Lane: job."));
+    let said =
+        first.as_array().expect("blocks").iter().any(|b| b["text"] == "보고서 파일을 만들어줘");
+    assert!(said, "{first}");
 }
 
 #[tokio::test]

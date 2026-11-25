@@ -96,5 +96,5 @@ fn nothing_is_run_without_a_choice_and_unknown_ids_are_refused() {
     assert!(!output.status.success());
     assert!(String::from_utf8_lossy(&output.stderr).contains("no scenario"));
     let output = kairos(&config, &["--list"]);
-    assert!(String::from_utf8_lossy(&output.stdout).contains("E15  not implemented"));
+    assert!(String::from_utf8_lossy(&output.stdout).contains("E14  not implemented"));
 }

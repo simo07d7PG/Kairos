@@ -1,33 +1,33 @@
-// The one input. It is never disabled: while Kairos works, what is typed waits for the next
-// safe point; when one question is pending, what is typed answers it.
+// The one input. It is never disabled: what is typed goes to the desk, which answers at once
+// even while a job runs and passes words meant for the job on as they are. After 답하기 on a
+// question card, what is typed answers that card.
 
 import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent, type ReactNode } from "react";
 import { AttachButton, StagedChips, blockedReason, pasteImages, useAttachments, useDropZone } from "./Attachments";
 import { Icon } from "./icons";
-import { headline } from "./conversation";
+import { headline } from "./threadView";
 import type { Info } from "./types";
 import { isSendKey, useAutoGrow } from "./useAutoGrow";
 import { VoiceButton, VoiceStatus, useVoice } from "./Voice";
-
-export type SendMode = "message" | "answer";
 
 interface Props {
   info: Info | null;
   /** The question the next send answers, if any. */
   reply: { question: string } | null;
   onPlainMessage: () => void;
-  /** Kairos waits for an approval: a message is delivered after it. */
-  waitingApproval: boolean;
+  /** A job is at work: the desk still answers, and can pass words on to it. */
+  jobRunning: boolean;
   placeholder: string;
   /** Changes when something asks the composer to take the focus. */
   focusSignal: number;
   error: string | null;
   /** Shown above the input, e.g. that this is an older conversation. */
   context?: ReactNode;
-  onSend: (text: string, uploads: string[], mode: SendMode) => Promise<boolean>;
+  /** `answering`: the text answers the question card the composer is set to. */
+  onSend: (text: string, uploads: string[], answering: boolean) => Promise<boolean>;
 }
 
-export function Composer({ info, reply, onPlainMessage, waitingApproval, placeholder, focusSignal, error, context, onSend }: Props) {
+export function Composer({ info, reply, onPlainMessage, jobRunning, placeholder, focusSignal, error, context, onSend }: Props) {
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
   const input = useRef<HTMLTextAreaElement>(null);
@@ -48,7 +48,7 @@ export function Composer({ info, reply, onPlainMessage, waitingApproval, placeho
     voice.stop();
     setBusy(true);
     try {
-      if (await onSend(text, attachments.ids, answering ? "answer" : "message")) {
+      if (await onSend(text, attachments.ids, answering)) {
         setText("");
         attachments.clear();
       }
@@ -81,8 +81,8 @@ export function Composer({ info, reply, onPlainMessage, waitingApproval, placeho
     );
   } else if (reply) {
     note = <p className="k-composer-note">파일이 있어서 답이 아니라 말로 보낼게요. 질문은 그대로 남아 있어요.</p>;
-  } else if (waitingApproval) {
-    note = <p className="k-composer-note">허락을 기다리는 중이에요. 지금 쓰시는 말은 그 뒤에 전할게요.</p>;
+  } else if (jobRunning) {
+    note = <p className="k-composer-note">일하는 중에도 말씀하시면 바로 답해요.</p>;
   }
 
   return (

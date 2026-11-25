@@ -1,12 +1,15 @@
 //! Tamper detection for the files that grant power or that later runs trust:
-//! approval rules, schedules, watchers, the config file, skills and memory.
+//! approval rules, schedules, the config file, skills and memory.
 //!
 //! Text matching on shell commands can be bypassed, so this is the second
 //! line: when Kairos (or the user, through the UI) writes one of these, it
 //! records a fingerprint and a copy in memory. After a call that runs code
-//! the registry is compared again. A file that changed while a task was
-//! running, without Kairos having written it, is marked untrusted until the
-//! user decides: keep the change, or put the recorded copy back.
+//! the registry is compared again. A file that changed while such a call was
+//! in flight, without Kairos having written it, is marked untrusted until the
+//! user decides: keep the change, or put the recorded copy back. A change made
+//! between calls (the owner editing a note while Kairos waits for the model)
+//! is his own and is adopted when the next call starts, so a run that stays
+//! open all day does not turn every edit of his into an alert.
 //!
 //! The record lives only in this process on purpose: a file on disk could be
 //! edited by the very command being checked. The cost is that a change made
@@ -29,7 +32,6 @@ use std::{
 pub enum Kind {
     Rules,
     Schedules,
-    Watchers,
     Config,
     Skills,
     Memory,
@@ -40,7 +42,6 @@ impl Kind {
         match self {
             Self::Rules => "rules",
             Self::Schedules => "schedules",
-            Self::Watchers => "watchers",
             Self::Config => "config",
             Self::Skills => "skills",
             Self::Memory => "memory",
@@ -114,26 +115,26 @@ fn registry() -> MutexGuard<'static, HashMap<PathBuf, Entry>> {
     REGISTRY.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Counts a running task for as long as it lives.
+/// Counts a call that runs code (a command, a connected tool) for as long as it lives.
 #[derive(Debug)]
-pub struct TaskGuard(());
+pub struct CallGuard(());
 
-impl Drop for TaskGuard {
+impl Drop for CallGuard {
     fn drop(&mut self) {
         RUNNING.fetch_sub(1, Ordering::AcqRel);
     }
 }
 
-/// Registers a running task. The flag tells whether it is the only one.
-pub fn task_started() -> (TaskGuard, bool) {
+/// Registers a call that runs code. The flag tells whether it is the only one in flight.
+pub fn call_started() -> (CallGuard, bool) {
     let before = RUNNING.fetch_add(1, Ordering::AcqRel);
-    (TaskGuard(()), before == 0)
+    (CallGuard(()), before == 0)
 }
 
-/// Like [`task_started`], and when it is the only task, adopts what changed in
-/// `paths` since it last looked: nothing else was running, so those are the
-/// user's own edits. Returns what was adopted.
-pub fn task_started_adopting(paths: &[PathBuf]) -> (TaskGuard, Vec<Change>) {
+/// Like [`call_started`], and when no other call is in flight, adopts what changed in
+/// `paths` since it last looked: no code of Kairos was running, so those are the
+/// owner's own edits. Returns what was adopted.
+pub fn call_started_adopting(paths: &[PathBuf]) -> (CallGuard, Vec<Change>) {
     let mut map = registry();
     let before = RUNNING.fetch_add(1, Ordering::AcqRel);
     let mut adopted = Vec::new();
@@ -146,11 +147,11 @@ pub fn task_started_adopting(paths: &[PathBuf]) -> (TaskGuard, Vec<Change>) {
             }
         }
     }
-    (TaskGuard(()), adopted)
+    (CallGuard(()), adopted)
 }
 
-/// Whether any task is running in this process.
-pub fn task_running() -> bool {
+/// Whether a call that runs code is in flight in this process.
+pub fn call_running() -> bool {
     RUNNING.load(Ordering::Acquire) > 0
 }
 
@@ -194,7 +195,7 @@ pub fn guard_read(path: &Path) -> bool {
     if entry.open.is_some() {
         return false;
     }
-    if task_running() && differs(path, &entry.baseline) {
+    if call_running() && differs(path, &entry.baseline) {
         let change = describe(entry.kind, path, &entry.baseline);
         entry.open = Some(Open { change, reported: false });
         return false;
@@ -216,7 +217,7 @@ pub fn changed_files(path: &Path) -> Vec<String> {
 /// untrusted and are reported once; changes found with no task running are
 /// adopted. Also returns changes that were marked by [`guard_read`] but not yet reported.
 pub fn scan(paths: &[PathBuf]) -> Vec<Report> {
-    let running = task_running();
+    let running = call_running();
     let mut reports = Vec::new();
     let mut map = registry();
     for path in paths {
@@ -509,8 +510,8 @@ fn line_diff(before: &str, after: &str) -> String {
 mod tests {
     use super::*;
 
-    fn guard() -> TaskGuard {
-        task_started().0
+    fn guard() -> CallGuard {
+        call_started().0
     }
 
     #[test]
@@ -590,13 +591,13 @@ mod tests {
     }
 
     #[test]
-    fn a_change_with_no_task_running_is_adopted_quietly() {
+    fn a_change_with_no_call_in_flight_is_adopted_quietly() {
         let dir = tempfile::tempdir().expect("temp dir");
         let file = dir.path().join("config.toml");
         fs::write(&file, "a").expect("write");
         watch(Kind::Config, &file);
         // Other tests may have tasks running; this only holds without one.
-        if task_running() {
+        if call_running() {
             return;
         }
         fs::write(&file, "b").expect("user edit");

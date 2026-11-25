@@ -43,10 +43,6 @@ pub struct RunArgs {
     #[arg(long)]
     pub effort: Option<Effort>,
 
-    /// Most model turns the task may take.
-    #[arg(long, value_name = "N")]
-    pub max_turns: Option<u32>,
-
     /// Ask before every shell command.
     #[arg(long, conflicts_with = "approve_all")]
     pub ask: bool,
@@ -58,17 +54,13 @@ pub struct RunArgs {
 
 #[derive(Debug, clap::Args)]
 pub struct ResumeArgs {
-    /// Task ID, as shown by `kairos tasks`.
+    /// Task ID, as `kairos run` printed it.
     #[arg(value_name = "ID")]
     pub id: String,
 
     /// A follow-up instruction. With one, a finished task can be continued too.
     #[arg(value_name = "MESSAGE")]
     pub message: Vec<String>,
-
-    /// Most further model turns the task may take.
-    #[arg(long, value_name = "N")]
-    pub max_turns: Option<u32>,
 
     /// Ask before every shell command.
     #[arg(long, conflicts_with = "approve_all")]
@@ -87,13 +79,7 @@ struct Job {
     resume: Option<Resume>,
 }
 
-fn adjust(settings: &mut Settings, max_turns: Option<u32>, ask: bool) -> anyhow::Result<()> {
-    if let Some(turns) = max_turns {
-        if turns == 0 {
-            bail!("--max-turns must be at least 1");
-        }
-        settings.max_turns = turns;
-    }
+fn adjust(settings: &mut Settings, ask: bool) -> anyhow::Result<()> {
     if ask {
         settings.shell_approval = ShellApproval::Ask;
     }
@@ -108,7 +94,7 @@ pub fn run(args: RunArgs, config: Config) -> anyhow::Result<ExitCode> {
     if let Some(effort) = args.effort {
         settings.effort = effort;
     }
-    adjust(&mut settings, args.max_turns, args.ask)?;
+    adjust(&mut settings, args.ask)?;
 
     let workdir = match args.dir {
         Some(dir) => dir,
@@ -132,11 +118,11 @@ pub fn run(args: RunArgs, config: Config) -> anyhow::Result<ExitCode> {
 
 pub fn resume(args: ResumeArgs, config: Config) -> anyhow::Result<ExitCode> {
     let mut settings = Settings::from_config(&config);
-    adjust(&mut settings, args.max_turns, args.ask)?;
+    adjust(&mut settings, args.ask)?;
     let dirs = config.data_dirs();
     let task_dir = dirs.workspaces.join(&args.id);
     if args.id.contains(['/', '\\']) || args.id.starts_with('.') || !task_dir.is_dir() {
-        bail!("no task {} (see `kairos tasks`)", args.id);
+        bail!("no task {} in the data folder's workspaces", args.id);
     }
     let transcript = Transcript::load(&task_dir).map_err(anyhow::Error::msg)?;
     let message = args.message.join(" ");
@@ -231,8 +217,14 @@ fn execute(
     }
     let toolbox = runtime.block_on(Toolbox::from_config(config));
     describe_toolbox(&toolbox);
-    let task =
-        Task { id: Some(&job.id), resume: job.resume, ..Task::new(&job.prompt, &job.workdir) };
+    let opener =
+        job.resume.is_none().then(|| agent::plain_opener(&settings, &toolbox, &job.workdir));
+    let task = Task {
+        id: Some(&job.id),
+        resume: job.resume,
+        opener,
+        ..Task::new(&job.prompt, &job.workdir)
+    };
     let result = runtime.block_on(async {
         tokio::select! {
             result = agent::run(&client, &settings, &toolbox, &host, &dirs, task) => Some(result),
@@ -289,8 +281,12 @@ fn execute(
             )
         }
         Outcome::TurnLimit { turns } => {
-            (format!("■ Stopped after {turns} turns (llm.max_turns)"), ExitCode::FAILURE)
+            (format!("■ Stopped after {turns} turns"), ExitCode::FAILURE)
         }
+        Outcome::Checkpoint { spent_usd } => (
+            format!("■ Checkpoint: about ${spent_usd:.2} spent; continue with `kairos resume`"),
+            ExitCode::FAILURE,
+        ),
         Outcome::Stopped { reason } => (format!("■ {reason}"), ExitCode::from(130)),
     };
     println!("{BOLD}{headline}{BOLD:#}  {DIM}{footer}{DIM:#}");
@@ -314,6 +310,7 @@ fn confirm_reason(reason: &ConfirmReason) -> String {
             format!("the model stopped early (stop reason {stop_reason})")
         }
         ConfirmReason::Empty => "it ended without saying anything".to_owned(),
+        ConfirmReason::DeskLimit => "the desk reached its limit".to_owned(),
     }
 }
 

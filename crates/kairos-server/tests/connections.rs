@@ -70,13 +70,13 @@ fn settings() -> Settings {
         model: "claude-opus-5-5".to_owned(),
         effort: Effort::High,
         max_tokens: 64_000,
-        max_turns: 10,
         refusal_fallback: false,
         shell_timeout: Duration::from_secs(60),
         shell_approval: ShellApproval::Auto,
         require_approval: vec![ApprovalCategory::Delete],
         per_task_usd: 5.0,
         daily_usd: 20.0,
+        won_per_usd: 1400.0,
         desktop_approval: DesktopApproval::AskOnce,
         sensitive_windows: Vec::new(),
         mcp_approval: Default::default(),
@@ -85,9 +85,6 @@ fn settings() -> Settings {
         compact_at_tokens: 150_000,
         max_images: 20,
         memory_approval: MemoryApproval::Guarded,
-        small_model: "claude-haiku-5-5".to_owned(),
-        auto_title: false,
-        agents: Default::default(),
         security: Default::default(),
     }
 }
@@ -114,10 +111,9 @@ fn setup_with(
     let factory: ClientFactory = Arc::new(|| {
         Client::new("test-key", ClientOptions::default()).map_err(|error| error.to_string())
     });
-    let manager =
-        TaskManager::new(settings(), toolbox, dirs, temp.path().join("default"), factory, 5)
-            .with_desktop_support(None)
-            .with_config(config, file);
+    let manager = TaskManager::new(settings(), toolbox, dirs, temp.path().join("default"), factory)
+        .with_desktop_support(None)
+        .with_config(config, file);
     let opened = Arc::new(Mutex::new(Vec::new()));
     let state = AppState::new(manager, TOKEN.to_owned())
         .with_browser(Arc::new(RecordingBrowser(opened.clone())))
