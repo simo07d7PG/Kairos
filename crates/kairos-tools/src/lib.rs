@@ -6,8 +6,10 @@
 //! saved skills, CLI and scripts, then GUI control as the last resort.
 
 pub mod editor;
+pub mod files;
 #[doc(hidden)]
 pub mod fixtures;
+pub mod held;
 pub mod history;
 pub mod mcp;
 pub mod memory;
@@ -18,4 +20,5 @@ pub mod skills;
 #[doc(hidden)]
 pub mod testing;
 pub mod trust;
+pub mod undo;
 pub mod wsl;

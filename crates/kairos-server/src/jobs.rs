@@ -2,9 +2,10 @@
 //!
 //! The owner writes in the thread; each message is a wake, and the desk (one consumer, see
 //! `desk.rs`) answers it. Longer work goes to the job lane: one job runs at a time on
-//! `agent::run`, the next waits in line. A job's questions, approvals and checkpoints are
-//! cards on disk; a parked job has ended its run and frees the lane, and his answer puts it
-//! back in line with his words. Nothing waits in memory, so a restart loses no message and no
+//! `agent::run`, the next waits in line. A job's questions, acts that need his yes and
+//! checkpoints are decision records on disk; a parked job has ended its run and frees the
+//! lane, and his answer puts it back in line with his words (or with the result of the act,
+//! which the host runs once). Nothing waits in memory, so a restart loses no message and no
 //! card.
 
 use std::{
@@ -19,17 +20,21 @@ use kairos_core::{
     Config, DataDirs,
     agent::{self, Lane, Outcome, Settings, Task, Transcript},
     config::Effort,
+    grants::{self, GrantStore},
     notify::Kind as NoticeKind,
     proactive::{schedule::Due, schedules::ScheduleStore},
     prompt,
-    rules::RuleStore,
     security::{self, LogEntry},
     task_lock::TaskLock,
     toolbox::Toolbox,
 };
 use kairos_desktop::Desktop;
 use kairos_llm::Client;
-use kairos_tools::trust;
+use kairos_tools::{
+    held::HeldStore,
+    trust,
+    undo::{self, Change, Journal},
+};
 use serde::Serialize;
 use tokio::{sync::watch, task::JoinHandle};
 
@@ -37,14 +42,14 @@ use crate::{
     activity::Activity,
     attachments::{self, ATTACHMENTS_DIR, AttachmentInfo, Staging, Upload, UploadError},
     changes,
+    decisions::{self, Ask, DecisionStore, Record, State},
     desk::Desk,
     events::{
         PlanStep, QueuedMessage, ReportView, Status, TaskError, TaskEvent, TaskKind, TaskSnapshot,
-        TaskSummary,
+        TaskSummary, UndoRef, UndoView,
     },
     host::{self, JobHost},
-    pending::{self, Answer, Ask, Pending, PendingStore},
-    rules_api::Remember,
+    rules_api::{Remember, RuleOfferView},
     store::{self, FollowUp, JobState, TaskEntry},
     thread::{Speaker, ThreadStore},
     wake::{WakeKind, WakeQueue},
@@ -121,6 +126,8 @@ pub struct JobView {
     pub cost_usd: f64,
     /// Words of the owner waiting to reach it.
     pub queued: Vec<QueuedMessage>,
+    /// He asked it to pause; it stops at its next step.
+    pub pausing: bool,
 }
 
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -128,11 +135,11 @@ pub struct JobView {
 pub struct PendingView {
     #[cfg_attr(test, ts(type = "number"))]
     pub id: u64,
-    /// `A-7` or `Q-3`.
+    /// `D-7` or `Q-3`.
     pub label: String,
     /// `approval`, `question` or `checkpoint`.
     pub kind: String,
-    /// The action, the question, or the checkpoint sentence.
+    /// The act's line, the question, or the checkpoint sentence.
     pub text: String,
     /// The job it belongs to; none for the desk's own.
     #[cfg_attr(test, ts(optional = nullable))]
@@ -140,6 +147,23 @@ pub struct PendingView {
     #[cfg_attr(test, ts(optional = nullable))]
     pub job_title: Option<String>,
     pub created_at: String,
+    /// An act: what it does to the world (`outward`, `irreversible`, ...).
+    #[cfg_attr(test, ts(optional = nullable))]
+    pub effect: Option<String>,
+    /// An act: the exact call.
+    #[cfg_attr(test, ts(optional = nullable))]
+    pub tool: Option<String>,
+    #[cfg_attr(test, ts(optional = nullable, type = "unknown"))]
+    pub input: Option<serde_json::Value>,
+    pub reasons: Vec<String>,
+    #[cfg_attr(test, ts(optional = nullable))]
+    pub offer: Option<RuleOfferView>,
+    /// A grant may cover this kind of act ("이런 건 앞으로 묻지 말고").
+    pub grantable: bool,
+    #[cfg_attr(test, ts(optional = nullable))]
+    pub expires_at: Option<String>,
+    /// He may answer it with a short yes in the thread: it is the only card and the last item.
+    pub typed: bool,
 }
 
 pub struct TaskManager {
@@ -154,14 +178,15 @@ pub struct TaskManager {
     default_workdir: PathBuf,
     client: ClientFactory,
     config: Mutex<Option<ConfigState>>,
-    rules: RuleStore,
+    grants: GrantStore,
+    held: HeldStore,
     staging: Staging,
     tasks: Mutex<Vec<Arc<TaskEntry>>>,
     /// Lets work that ends start what comes next.
     me: OnceLock<Weak<TaskManager>>,
     activity: Arc<Activity>,
     thread: ThreadStore,
-    pending: PendingStore,
+    decisions: DecisionStore,
     wakes: WakeQueue,
     desk: Desk,
     /// Bumped whenever the job lane, the desk or the cards change.
@@ -192,7 +217,7 @@ impl TaskManager {
                 .filter(|d| d.support() == kairos_desktop::Support::Ready)
         });
         let thread = ThreadStore::load(&dirs.root);
-        let pending = PendingStore::load(&dirs.root);
+        let decisions = DecisionStore::load(&dirs.root);
         let wakes = WakeQueue::load(&dirs.root);
         let desk = Desk::new(&dirs.root);
         let toolbox = Toolbox { jobs: true, ..toolbox };
@@ -201,7 +226,8 @@ impl TaskManager {
             wsl_capable: toolbox.wsl.clone(),
             toolbox: RwLock::new(Arc::new(toolbox)),
             desktop_capable,
-            rules: RuleStore::new(&dirs.root),
+            grants: GrantStore::open(&dirs.root),
+            held: HeldStore::new(&dirs.root),
             default_workdir,
             client,
             config: Mutex::new(None),
@@ -210,7 +236,7 @@ impl TaskManager {
             me: OnceLock::new(),
             activity,
             thread,
-            pending,
+            decisions,
             wakes,
             desk,
             state: watch::channel(0).0,
@@ -240,6 +266,7 @@ impl TaskManager {
                     transcript: store::transcript_path(&entry.dir),
                     report: None,
                     reason: None,
+                    undo: None,
                 };
                 let (id, title) = {
                     let mut state = entry.lock();
@@ -256,8 +283,8 @@ impl TaskManager {
             entries.push(entry);
         }
         // Cards of work that is gone or ended cannot be answered usefully.
-        for card in self.pending.open() {
-            if card.owner == pending::DESK {
+        for card in self.decisions.open() {
+            if card.owner == decisions::DESK {
                 continue;
             }
             let alive = entries.iter().any(|entry| {
@@ -265,10 +292,25 @@ impl TaskManager {
                 state.summary.id == card.owner && state.summary.status.is_active()
             });
             if !alive {
-                self.pending.close_for(&card.owner);
+                self.decisions.close_for(&card.owner);
             }
         }
         *self.tasks() = entries;
+        // An act that was running when the process went away: whether it happened is not
+        // known, and it is never run again. The work it belongs to is told so.
+        for id in self.decisions.turned_unknown() {
+            let Some(card) = self.decisions.get(id) else { continue };
+            self.draw_decision(&card);
+            let words = format!(
+                "[Kairos] {} ({}) was running when the app closed. Whether it happened is not known, and \
+                 Kairos will not run it again. Check whether it happened if you can, and tell the owner \
+                 plainly; do not make the call again.",
+                card.label(),
+                clip(&action_label(&card), 300)
+            );
+            self.deliver(&card, words, false);
+        }
+        self.expire_due();
     }
 
     pub(crate) fn client_factory(&self) -> &ClientFactory {
@@ -284,8 +326,16 @@ impl TaskManager {
         &self.thread
     }
 
-    pub(crate) fn pending(&self) -> &PendingStore {
-        &self.pending
+    pub(crate) fn decisions(&self) -> &DecisionStore {
+        &self.decisions
+    }
+
+    pub fn grants(&self) -> &GrantStore {
+        &self.grants
+    }
+
+    pub fn held(&self) -> &HeldStore {
+        &self.held
     }
 
     pub(crate) fn wakes(&self) -> &WakeQueue {
@@ -393,10 +443,6 @@ impl TaskManager {
     /// Whether this PC can control the screen at all.
     pub fn desktop_supported(&self) -> bool {
         self.desktop_capable.is_some()
-    }
-
-    pub fn rules(&self) -> &RuleStore {
-        &self.rules
     }
 
     /// Adds an event to a run's log (and tells its viewers). Returns whether there is such a run.
@@ -584,10 +630,35 @@ impl TaskManager {
             attachments: files.clone(),
             steered: false,
         };
+        // A short yes right after the only card answers that card: the harness takes it, not
+        // the model.
+        let typed = (files.is_empty()).then(|| self.typed_card(&text)).flatten();
         let seq = self.thread.append(Speaker::Owner, None, event).unwrap_or(0);
+        if let Some(id) = typed {
+            match self.decide(id, true, false, None, "typed") {
+                Ok(()) => {
+                    self.state_changed();
+                    return Ok(seq);
+                }
+                Err(error) => tracing::info!(id, ?error, "a typed yes did not decide the card"),
+            }
+        }
         self.wakes.push(WakeKind::Owner { seq, text, attachments: files });
         self.state_changed();
         Ok(seq)
+    }
+
+    /// The card a typed message approves: only when the whole message is a short yes, exactly
+    /// one card waits, it is not a question, and it is the last thing in the thread.
+    fn typed_card(&self, text: &str) -> Option<u64> {
+        if !is_typed_yes(text) {
+            return None;
+        }
+        let [card] = self.decisions.open().try_into().ok()?;
+        if card.is_question() || self.thread.last_card() != Some(card.id) {
+            return None;
+        }
+        Some(card.id)
     }
 
     /// The job lane, the desk and the cards.
@@ -614,6 +685,7 @@ impl TaskManager {
                         screen: state.screen.clone(),
                         cost_usd: state.summary.cost_usd,
                         queued: state.queued.clone(),
+                        pausing: state.pause,
                     },
                 )
             })
@@ -621,35 +693,70 @@ impl TaskManager {
         let rank = |status: Status| match status {
             Status::Running => 0,
             Status::WaitingApproval | Status::WaitingAnswer => 1,
-            _ => 2,
+            Status::Paused => 2,
+            _ => 3,
+        };
+        let line_order = |id: &str| {
+            self.find(id)
+                .ok()
+                .and_then(|entry| entry.lock().job.queued_at.clone())
+                .unwrap_or_default()
         };
         jobs.sort_by(|a, b| {
-            rank(a.status).cmp(&rank(b.status)).then(a.created_at.cmp(&b.created_at))
+            rank(a.status)
+                .cmp(&rank(b.status))
+                .then_with(|| line_order(&a.id).cmp(&line_order(&b.id)))
+                .then(a.created_at.cmp(&b.created_at))
         });
-        let pending = self
-            .pending
-            .open()
+        let open = self.decisions.open();
+        let last = self.thread.last_card();
+        let pending = open
             .iter()
             .map(|card| {
-                let job = (card.owner != pending::DESK).then(|| card.owner.clone());
+                let job = (card.owner != decisions::DESK).then(|| card.owner.clone());
                 let job_title = job
                     .as_ref()
                     .and_then(|id| self.find(id).ok())
                     .map(|entry| entry.lock().summary.title.clone());
-                let (kind, text) = match &card.ask {
-                    Ask::Approval { action, .. } => ("approval", action.clone()),
-                    Ask::Question { question } => ("question", question.clone()),
-                    Ask::Checkpoint { won, .. } => ("checkpoint", checkpoint_sentence(*won)),
-                };
-                PendingView {
+                let mut view = PendingView {
                     id: card.id,
                     label: card.label(),
-                    kind: kind.to_owned(),
-                    text,
+                    kind: String::new(),
+                    text: String::new(),
                     job,
                     job_title,
                     created_at: card.created_at.clone(),
+                    effect: None,
+                    tool: None,
+                    input: None,
+                    reasons: Vec::new(),
+                    offer: None,
+                    grantable: false,
+                    expires_at: card.expires_at.clone(),
+                    typed: open.len() == 1 && !card.is_question() && last == Some(card.id),
+                };
+                match &card.ask {
+                    Ask::Action { tool, input, effect, label, reasons, offer, .. } => {
+                        view.kind = "approval".to_owned();
+                        view.text = label.clone();
+                        view.effect = Some(effect.as_str().to_owned());
+                        view.tool = Some(tool.clone());
+                        view.input = Some(input.clone());
+                        view.reasons = reasons.clone();
+                        view.offer = offer.as_ref().map(RuleOfferView::from);
+                        view.grantable =
+                            offer.as_ref().is_some_and(|o| o.always && grants::grantable(&o.spec));
+                    }
+                    Ask::Question { question } => {
+                        view.kind = "question".to_owned();
+                        view.text = question.clone();
+                    }
+                    Ask::Checkpoint { won, .. } => {
+                        view.kind = "checkpoint".to_owned();
+                        view.text = checkpoint_sentence(*won);
+                    }
                 }
+                view
             })
             .collect();
         ThreadState {
@@ -705,7 +812,8 @@ impl TaskManager {
                 .as_ref()
                 .map_or_else(|| "the desk".to_owned(), |t| format!("job \"{t}\""));
             lines.push(format!(
-                "Waiting for the owner: {} ({}) of {whose}: {}. He answers on its card; do not repeat it.",
+                "Waiting for the owner: {} ({}) of {whose}: {}. He answers on its card (or with a short yes \
+                 typed right after it); do not repeat it.",
                 card.label,
                 card.kind,
                 clip(&card.text, 200)
@@ -849,7 +957,9 @@ impl TaskManager {
             let state = target.lock();
             (state.summary.id.clone(), state.summary.title.clone(), state.summary.status)
         };
-        if status == Status::Running {
+        // His words wait in the job's queue, where he can still take them back, until it
+        // reads them: at its next step when it runs, else when it runs again.
+        {
             let mut state = target.lock();
             if state.queued.len() >= MAX_QUEUED {
                 return Err(TaskError::Conflict(
@@ -865,12 +975,6 @@ impl TaskManager {
             let queued = state.queued.clone();
             drop(state);
             target.live(TaskEvent::Queue { messages: queued });
-        } else {
-            target.lock().job.follow_ups.push(FollowUp {
-                text: format!("{}\n\n{text}", host::OWNER_THROUGH_DESK),
-                owner: true,
-            });
-            target.save();
         }
         self.thread.append(
             Speaker::Job,
@@ -948,6 +1052,7 @@ impl TaskManager {
             transcript: None,
             report: None,
             reason: None,
+            undo: None,
         };
         Some((entry, finished))
     }
@@ -965,14 +1070,21 @@ impl TaskManager {
         let settings = self.settings_for(Lane::Job);
         let toolbox = self.toolbox();
         let transcript = entry.dir.join(Transcript::FILE);
+        let waiting_words: Vec<QueuedMessage> = entry.lock().queued.clone();
+        let mut words: Vec<String> = job.follow_ups.iter().map(|f| f.text.clone()).collect();
+        words.extend(
+            waiting_words
+                .iter()
+                .map(|message| format!("{}\n\n{}", host::OWNER_THROUGH_DESK, message.text)),
+        );
         let (opener, extra, resume) = if job.fresh || !transcript.exists() {
-            let (opener, extra) = self.job_opener(&settings, &toolbox, &workdir, &summary);
+            let (opener, mut extra) = self.job_opener(&settings, &toolbox, &workdir, &summary);
+            extra.extend(words.iter().map(kairos_llm::Block::text));
             (Some(opener), extra, None)
         } else {
             let resume = Transcript::load(&entry.dir)
                 .map_err(|error| TaskError::Unavailable(format!("cannot read the job: {error}")))?
                 .into_resume();
-            let words: Vec<String> = job.follow_ups.iter().map(|f| f.text.clone()).collect();
             let resume =
                 if words.is_empty() { resume } else { resume.with_follow_up(words.join("\n\n")) };
             (None, Vec::new(), Some(resume))
@@ -990,7 +1102,19 @@ impl TaskManager {
             state.job.follow_ups.clear();
             state.job.fresh = false;
             state.step = None;
+            state.pause = false;
+            let delivered = std::mem::take(&mut state.queued);
             drop(state);
+            if !delivered.is_empty() {
+                entry.live(TaskEvent::Queue { messages: Vec::new() });
+            }
+            for message in delivered {
+                entry.push(TaskEvent::UserMessage {
+                    text: message.text,
+                    attachments: message.attachments,
+                    steered: true,
+                });
+            }
             for words in owner_words {
                 let text = words
                     .strip_prefix(host::OWNER_THROUGH_DESK)
@@ -1104,36 +1228,95 @@ impl TaskManager {
     fn job_ended(&self, entry: &Arc<TaskEntry>, result: Result<agent::Report, agent::AgentError>) {
         let id = entry.id();
         let won_per_usd = self.settings().won_per_usd;
-        if let Ok(report) = &result
-            && let Outcome::Checkpoint { spent_usd } = report.outcome
-        {
-            let won = round_won(spent_usd * won_per_usd);
-            let card = self.pending.park(&id, Ask::Checkpoint { spent_usd, won });
-            let event = TaskEvent::ApprovalRequested {
-                id: card.id,
-                action: checkpoint_sentence(won),
-                reasons: vec!["checkpoint".to_owned()],
-                offer: None,
-            };
-            self.park_job(entry, event);
-            return;
+        if let Ok(report) = &result {
+            match report.outcome {
+                Outcome::Checkpoint { spent_usd } => {
+                    let won = round_won(spent_usd * won_per_usd);
+                    let card = self.decisions.park(&id, Ask::Checkpoint { spent_usd, won });
+                    let event = TaskEvent::ApprovalRequested {
+                        id: card.id,
+                        action: checkpoint_sentence(won),
+                        reasons: vec!["checkpoint".to_owned()],
+                        offer: None,
+                        effect: None,
+                        tool: None,
+                        input: None,
+                        grantable: false,
+                        expires_at: None,
+                    };
+                    self.park_job(entry, event);
+                    return;
+                }
+                Outcome::Paused => {
+                    self.set_paused(entry);
+                    return;
+                }
+                _ => {}
+            }
         }
-        let open = self.pending.open_for(&id);
+        let open = self.decisions.open_for(&id);
+        let flying = self.decisions.in_flight_for(&id);
         let finished = finished_event(result);
-        if !open.is_empty()
-            && !matches!(finished, TaskEvent::Finished { status: Status::Failed, .. })
-        {
-            // Parked on him: the report stays in the job's log until the work ends for real.
-            entry.push(finished);
-            let status = if open.iter().any(|card| matches!(card.ask, Ask::Approval { .. })) {
+        let failed = matches!(finished, TaskEvent::Finished { status: Status::Failed, .. });
+        if (!open.is_empty() || !flying.is_empty()) && !failed {
+            // Parked on him: the report stays in the job's log until the work ends for real,
+            // and the job never reads as ended meanwhile.
+            let status = if open.iter().chain(&flying).any(|c| matches!(c.ask, Ask::Action { .. }))
+            {
                 Status::WaitingApproval
             } else {
                 Status::WaitingAnswer
             };
+            entry.lock().summary.status = status;
+            entry.push_late(finished);
             self.set_waiting(entry, status);
             return;
         }
+        if !failed && !entry.lock().job.follow_ups.is_empty() {
+            // A card was decided after the job's last step: it goes on with the answer.
+            self.requeue_front(entry);
+            entry.push_late(finished);
+            self.state_changed();
+            self.start_next();
+            return;
+        }
         self.end_job(entry, finished);
+    }
+
+    /// The owner's pause reached the job between two steps.
+    fn set_paused(&self, entry: &Arc<TaskEntry>) {
+        let (id, title) = {
+            let mut state = entry.lock();
+            state.summary.status = Status::Paused;
+            state.pause = false;
+            state.step = None;
+            state.run_lock = None;
+            state.abort = None;
+            (state.summary.id.clone(), state.summary.title.clone())
+        };
+        entry.save();
+        entry.report_status();
+        self.thread.append(
+            Speaker::Job,
+            Some(&id),
+            TaskEvent::Job { job: id.clone(), title, state: "paused".to_owned() },
+        );
+        self.state_changed();
+        self.start_next();
+    }
+
+    /// Back in line at the front: it was there first.
+    fn requeue_front(&self, entry: &Arc<TaskEntry>) {
+        {
+            let mut state = entry.lock();
+            state.summary.status = Status::Queued;
+            state.job.queued_at = Some(state.summary.created_at.clone());
+            state.run_lock = None;
+            state.abort = None;
+            state.step = None;
+        }
+        entry.save();
+        entry.report_status();
     }
 
     /// Parks a job on a card it did not raise itself (the checkpoint).
@@ -1175,111 +1358,295 @@ impl TaskManager {
             state.run_lock = None;
             state.abort = None;
             state.step = None;
+            state.pause = false;
             (state.summary.id.clone(), state.summary.title.clone())
         };
+        let finished = self.with_undo(finished, &id);
         let note = wake_note(&id, &title, &finished);
         host::announce_event(&self.activity, &id, &title, &finished);
-        entry.push(finished.clone());
-        self.thread.append(Speaker::Job, Some(&id), finished);
-        self.pending.close_for(&id);
+        // The report is in the thread before the job reads as ended, so nobody who sees the
+        // job ended can miss its report.
+        self.thread.append(Speaker::Job, Some(&id), finished.clone());
+        entry.push(finished);
+        for card in self.decisions.close_for(&id) {
+            self.draw_decision(&card);
+        }
         self.wakes.push(WakeKind::JobReport { job: id, text: note });
         self.state_changed();
         self.start_next();
     }
 
-    /// He approved or declined card `id`.
+    /// He approved or declined card `id` on the card: `grant` also gives a grant for this kind
+    /// of act ("이런 건 앞으로 묻지 말고"); `remember` keeps the choice for the rest of the job.
     pub fn approve(
         &self,
         id: u64,
         approved: bool,
+        grant: bool,
         remember: Option<Remember>,
     ) -> Result<(), TaskError> {
-        let card = self.pending.get(id).ok_or(TaskError::NotFound)?;
-        if let (Ask::Approval { offer, .. }, Some(wanted)) = (&card.ask, remember) {
-            let allowed = match (offer, wanted) {
-                (None, _) => false,
-                (Some(_), Remember::Task) => true,
-                (Some(offer), Remember::Always) => offer.always,
-            };
-            if !allowed {
-                return Err(TaskError::BadRequest(
-                    "이 요청은 규칙으로 기억할 수 없어요. 이번 한 번만 허용해 주세요.".to_owned(),
-                ));
+        self.decide(id, approved, grant, remember, "card")
+    }
+
+    fn decide(
+        &self,
+        id: u64,
+        approved: bool,
+        grant: bool,
+        remember: Option<Remember>,
+        by: &str,
+    ) -> Result<(), TaskError> {
+        let card = self.decisions.get(id).ok_or(TaskError::NotFound)?;
+        // An old client's "always" is a grant.
+        let wants_grant = approved && (grant || remember == Some(Remember::Always));
+        let remember = remember.filter(|r| approved && *r == Remember::Task);
+        match &card.ask {
+            Ask::Question { .. } => {
+                return Err(TaskError::Conflict("질문에는 답을 적어 주세요.".to_owned()));
+            }
+            Ask::Action { offer, .. } => {
+                let grantable =
+                    offer.as_ref().is_some_and(|o| o.always && grants::grantable(&o.spec));
+                if wants_grant && !grantable {
+                    return Err(TaskError::BadRequest(
+                        "이런 일은 앞으로 묻지 않게 할 수 없어요. 이번 한 번만 허용해 주세요."
+                            .to_owned(),
+                    ));
+                }
+                if remember.is_some() && offer.is_none() {
+                    return Err(TaskError::BadRequest(
+                        "이 확인은 기억해 둘 수 없어요. 이번 한 번만 허용해 주세요.".to_owned(),
+                    ));
+                }
+            }
+            Ask::Checkpoint { .. } => {}
+        }
+        let state = match (&card.ask, approved) {
+            (_, false) => State::Denied,
+            (Ask::Checkpoint { .. }, true) => State::Done,
+            _ => State::Approved,
+        };
+        let card = self.decisions.resolve(id, state, by, |record| record.remember = remember)?;
+        let mut given = None;
+        if wants_grant && let Ask::Action { offer: Some(offer), .. } = &card.ask {
+            match self.grants.add(offer.spec.clone(), Some(id), grants::DAYS) {
+                Ok(grant) => {
+                    self.decisions.note_grant(id, &grant.id);
+                    given = Some(grant.id);
+                }
+                Err(error) => tracing::warn!(%error, "cannot store the grant"),
             }
         }
-        if matches!(card.ask, Ask::Question { .. }) {
-            return Err(TaskError::Conflict("질문에는 답을 적어 주세요.".to_owned()));
-        }
-        let answer = if approved { Answer::Approved { remember } } else { Answer::Denied };
-        let card = self.pending.resolve(id, answer)?;
-        let resolved = TaskEvent::ApprovalResolved { id, approved, remember };
-        self.thread.append(Speaker::Owner, owner_job(&card).as_deref(), resolved.clone());
-        let words = match &card.ask {
-            Ask::Approval { action, .. } if approved => format!(
-                "[Kairos] The owner approved {} ({}). It is allowed once: make the same call again now.",
-                card.label(),
-                clip(action, 300)
-            ),
-            Ask::Approval { action, .. } => format!(
-                "[Kairos] The owner declined {} ({}). Do not try it again; take another way, or report what is blocked.",
-                card.label(),
-                clip(action, 300)
-            ),
-            Ask::Checkpoint { won, .. } if approved => format!(
-                "[Kairos] The owner said to go on (about ₩{} spent so far). Continue the work.",
-                group_won(*won)
-            ),
-            Ask::Checkpoint { .. } | Ask::Question { .. } => String::new(),
+        let resolved = TaskEvent::ApprovalResolved {
+            id,
+            approved,
+            remember,
+            by: Some(by.to_owned()),
+            grant: given,
         };
-        self.after_answer(
-            &card,
-            resolved,
-            words,
-            matches!(card.ask, Ask::Checkpoint { .. }) && !approved,
-        );
+        self.thread.append(Speaker::Owner, owner_job(&card).as_deref(), resolved.clone());
+        if let Ok(entry) = self.find(&card.owner) {
+            entry.push_late(resolved);
+        }
+        match (&card.ask, approved) {
+            // The host runs the stored call once; the work hears the result.
+            (Ask::Action { stored: true, .. }, true) => {
+                self.state_changed();
+                match self.me() {
+                    Some(manager) => {
+                        tokio::spawn(async move { manager.run_decision(card).await });
+                    }
+                    None => tracing::warn!(id, "no manager to run the approved act"),
+                }
+            }
+            (Ask::Action { .. }, true) => {
+                let words = format!(
+                    "[Kairos] The owner approved {} ({}). It is allowed once: make the same call again now.",
+                    card.label(),
+                    clip(&action_label(&card), 300)
+                );
+                self.deliver(&card, words, false);
+            }
+            (Ask::Action { .. }, false) => {
+                let words = format!(
+                    "[Kairos] The owner declined {} ({}). Do not try it again; take another way, or report what is blocked.",
+                    card.label(),
+                    clip(&action_label(&card), 300)
+                );
+                self.deliver(&card, words, false);
+            }
+            (Ask::Checkpoint { won, spent_usd }, true) => {
+                if let Ok(entry) = self.find(&card.owner) {
+                    entry.lock().job.checkpoint_usd =
+                        Some(spent_usd + self.settings().per_task_usd);
+                }
+                let words = format!(
+                    "[Kairos] The owner said to go on (about ₩{} spent so far). Continue the work.",
+                    group_won(*won)
+                );
+                self.deliver(&card, words, false);
+            }
+            (Ask::Checkpoint { .. }, false) => self.deliver(&card, String::new(), true),
+            (Ask::Question { .. }, _) => {}
+        }
         Ok(())
+    }
+
+    /// Runs an approved act exactly as stored, once: the record says `executing` on disk before
+    /// it starts. The work it belongs to then hears what happened.
+    async fn run_decision(self: Arc<Self>, card: Record) {
+        let Ask::Action { tool, input, preconditions, .. } = &card.ask else { return };
+        let label = card.label();
+        if let Some(path) = decisions::changed_precondition(preconditions) {
+            let output = format!(
+                "Not run: {path} changed (or is gone) after the card was made, so what he approved is not what would happen now."
+            );
+            if let Some(done) = self.decisions.finish(card.id, false, &output) {
+                self.draw_decision(&done);
+            }
+            let words = format!(
+                "[Kairos] The owner approved {label}, but Kairos did not run it: {output} Tell him, and ask again if it is still needed."
+            );
+            self.deliver(&card, words, false);
+            return;
+        }
+        if let Some(running) = self.decisions.executing(card.id) {
+            self.draw_decision(&running);
+        }
+        self.state_changed();
+        let (lane, workdir) = if card.owner == decisions::DESK {
+            (Lane::Desk, self.desk_workdir())
+        } else {
+            let workdir = self
+                .find(&card.owner)
+                .map(|entry| PathBuf::from(&entry.lock().summary.workdir))
+                .unwrap_or_else(|_| self.default_workdir.clone());
+            (Lane::Job, workdir)
+        };
+        let settings = self.settings_for(lane);
+        let toolbox = self.toolbox();
+        let task = owner_job(&card);
+        let ran = agent::run_approved(
+            &settings,
+            &toolbox,
+            &self.dirs,
+            &workdir,
+            tool,
+            input,
+            task.as_deref(),
+        )
+        .await;
+        let (ok, output) = (ran.ok, ran.output);
+        for change in ran.tampers {
+            let event = TaskEvent::Tamper {
+                id: change.id,
+                kind: change.kind.as_str().to_owned(),
+                files: change.files.clone(),
+                can_restore: change.can_restore,
+            };
+            let owner = owner_job(&card);
+            let title = owner
+                .as_deref()
+                .and_then(|id| self.find(id).ok())
+                .map_or_else(|| "Kairos".to_owned(), |entry| entry.lock().summary.title.clone());
+            host::announce_event(
+                &self.activity,
+                owner.as_deref().unwrap_or("~thread"),
+                &title,
+                &event,
+            );
+            self.thread.append(Speaker::Host, owner.as_deref(), event.clone());
+            if let Ok(entry) = self.find(&card.owner) {
+                entry.push_late(event);
+            }
+        }
+        if card.owner != decisions::DESK {
+            let journal = Journal::new(undo::path_for(&self.dirs.root, &card.owner));
+            let what = clip(&action_label(&card), 300);
+            if let Err(error) = journal.record(Change::Unrecorded { tool: tool.clone(), what }) {
+                tracing::warn!(%error, "cannot write the undo record");
+            }
+        }
+        if let Some(done) = self.decisions.finish(card.id, ok, &output) {
+            self.draw_decision(&done);
+        }
+        let words = format!(
+            "[Kairos] The owner approved {label} ({}). Kairos ran it once, exactly as you called it; {}. Its output:\n\n{}",
+            clip(&action_label(&card), 300),
+            if ok { "it worked" } else { "it failed" },
+            clip_lines(&output, 4000)
+        );
+        self.deliver(&card, words, false);
+    }
+
+    /// Draws a decision's new state into the thread (and its job's log).
+    fn draw_decision(&self, card: &Record) {
+        let result = card.result.as_deref().map(|r| clip_lines(r, 1200));
+        let event =
+            TaskEvent::Decision { id: card.id, state: card.state.as_str().to_owned(), result };
+        self.thread.append(Speaker::Host, owner_job(card).as_deref(), event.clone());
+        if let Ok(entry) = self.find(&card.owner) {
+            entry.push_late(event);
+        }
+        self.state_changed();
+    }
+
+    /// Acts not decided within 72 hours expire; the work they belong to is told.
+    pub(crate) fn expire_due(&self) {
+        for card in self.decisions.expire_due() {
+            self.draw_decision(&card);
+            let words = format!(
+                "[Kairos] {} ({}) expired: the owner did not decide within 72 hours, so it was not done. \
+                 Do not make the call again unless he asks.",
+                card.label(),
+                clip(&action_label(&card), 300)
+            );
+            self.deliver(&card, words, false);
+        }
     }
 
     /// He answered question `id` (an empty answer skips it).
     pub fn answer(&self, id: u64, text: &str) -> Result<(), TaskError> {
-        let card = self.pending.get(id).ok_or(TaskError::NotFound)?;
+        let card = self.decisions.get(id).ok_or(TaskError::NotFound)?;
         let Ask::Question { question } = &card.ask else {
             return Err(TaskError::Conflict("이 확인은 허용이나 거절로 답해 주세요.".to_owned()));
         };
+        let question = question.clone();
         let text = Some(text.trim().to_owned()).filter(|t| !t.is_empty());
-        let card = self.pending.resolve(id, Answer::Answered { text: text.clone() })?;
+        let answer = text.clone();
+        let card = self.decisions.resolve(id, State::Answered, "card", |record| {
+            record.answer = answer;
+        })?;
         let resolved = TaskEvent::QuestionAnswered { id, answer: text.clone() };
         self.thread.append(Speaker::Owner, owner_job(&card).as_deref(), resolved.clone());
+        if let Ok(entry) = self.find(&card.owner) {
+            entry.push_late(resolved);
+        }
         let words = match &text {
             Some(answer) => format!(
                 "[Kairos] The owner answered {} (\"{}\"):\n\n{answer}",
                 card.label(),
-                clip(question, 300)
+                clip(&question, 300)
             ),
             None => format!(
                 "[Kairos] The owner skipped {} (\"{}\"). Decide yourself and say in your report which choice you made.",
                 card.label(),
-                clip(question, 300)
+                clip(&question, 300)
             ),
         };
-        self.after_answer(&card, resolved, words, false);
+        self.deliver(&card, words, false);
         Ok(())
     }
 
-    /// A card was answered: a job's answer joins its next run (which starts once nothing else
-    /// waits), the desk takes note, and the desk's own card wakes it.
-    fn after_answer(&self, card: &Pending, resolved: TaskEvent, words: String, stop: bool) {
-        let note = format!("[Kairos event] The owner answered card {}.", card.label());
-        if card.owner == pending::DESK {
-            let text = match &resolved {
-                TaskEvent::ApprovalResolved { approved: true, .. } => format!(
-                    "[Kairos event] The owner approved {}. It is allowed once now: make the same call again.",
-                    card.label()
-                ),
-                _ => format!(
-                    "[Kairos event] The owner declined {}. Do not try it again.",
-                    card.label()
-                ),
+    /// What the work a card belongs to hears once it is settled: a job's words join its next
+    /// step or run (which starts once nothing else of it waits), the desk takes note; the desk's
+    /// own card wakes it. `stop` ends the job instead (his no at the checkpoint).
+    fn deliver(&self, card: &Record, words: String, stop: bool) {
+        if card.owner == decisions::DESK {
+            let text = if words.is_empty() {
+                format!("[Kairos event] {} was settled.", card.label())
+            } else {
+                words.replacen("[Kairos]", "[Kairos event]", 1)
             };
             self.wakes.push(WakeKind::Decided { id: card.id, owner: card.owner.clone(), text });
             self.state_changed();
@@ -1289,7 +1656,6 @@ impl TaskManager {
             self.state_changed();
             return;
         };
-        entry.push_late(resolved);
         if stop {
             let finished = TaskEvent::Finished {
                 status: Status::Stopped,
@@ -1298,34 +1664,34 @@ impl TaskManager {
                 transcript: store::transcript_path(&entry.dir),
                 report: None,
                 reason: None,
+                undo: None,
             };
             self.end_job(&entry, finished);
             return;
         }
-        {
-            let mut state = entry.lock();
-            if !words.is_empty() {
-                state.job.follow_ups.push(FollowUp { text: words, owner: false });
-            }
-            if let Ask::Checkpoint { spent_usd, .. } = card.ask {
-                state.job.checkpoint_usd = Some(spent_usd + self.settings().per_task_usd);
-            }
+        if !entry.lock().summary.status.is_active() {
+            self.state_changed();
+            return;
         }
-        if self.pending.open_for(&card.owner).is_empty() && entry.lock().summary.status.is_waiting()
-        {
-            let mut state = entry.lock();
-            state.summary.status = Status::Queued;
-            // Back to the front of the line: it was there first.
-            state.job.queued_at = Some(state.summary.created_at.clone());
+        if !words.is_empty() {
+            entry.lock().job.follow_ups.push(FollowUp { text: words, owner: false });
         }
-        entry.save();
-        entry.report_status();
+        let settled = self.decisions.open_for(&card.owner).is_empty()
+            && self.decisions.in_flight_for(&card.owner).is_empty();
+        if settled && entry.lock().summary.status.is_waiting() {
+            self.requeue_front(&entry);
+        } else {
+            entry.save();
+        }
+        let note =
+            format!("[Kairos event] Card {} of job {} was settled.", card.label(), card.owner);
         self.wakes.push(WakeKind::Decided { id: card.id, owner: card.owner.clone(), text: note });
         self.state_changed();
         self.start_next();
     }
 
-    /// Continues a job that was interrupted or stopped.
+    /// Continues a job that was paused, interrupted or stopped. A paused job goes back to the
+    /// front of the line; another joins its end.
     pub fn resume(&self, id: &str) -> Result<TaskSummary, TaskError> {
         let entry = self.find(id)?;
         {
@@ -1333,11 +1699,23 @@ impl TaskManager {
             if state.summary.kind != TaskKind::Job {
                 return Err(TaskError::Conflict("예전 대화는 기록으로만 볼 수 있어요.".to_owned()));
             }
-            if !state.summary.status.is_resumable() {
+            if state.summary.status == Status::Running && state.pause {
+                // Not stopped yet: the pause is taken back.
+                state.pause = false;
+                drop(state);
+                self.state_changed();
+                return Ok(entry.lock().summary.clone());
+            }
+            let paused = state.summary.status == Status::Paused;
+            if !paused && !state.summary.status.is_resumable() {
                 return Err(TaskError::Conflict("이어서 할 수 없는 일이에요.".to_owned()));
             }
             state.summary.status = Status::Queued;
-            state.job.queued_at = Some(chrono::Local::now().to_rfc3339());
+            state.job.queued_at = Some(if paused {
+                state.summary.created_at.clone()
+            } else {
+                chrono::Local::now().to_rfc3339()
+            });
         }
         entry.save();
         entry.report_status();
@@ -1365,6 +1743,7 @@ impl TaskManager {
             }
             state.run += 1;
             state.run_lock = None;
+            state.pause = false;
         }
         let finished = TaskEvent::Finished {
             status,
@@ -1373,19 +1752,166 @@ impl TaskManager {
             transcript: store::transcript_path(&entry.dir),
             report: None,
             reason: None,
+            undo: None,
         };
         if status == Status::Interrupted {
-            // The app is closing: the job keeps its place and comes back interrupted.
+            // The app is closing: the job keeps its place and comes back interrupted. The thread
+            // has the report before the job reads as ended.
+            self.thread.append(Speaker::Job, Some(id), finished.clone());
             let mut state = entry.lock();
             state.summary.status = Status::Interrupted;
-            state.log.push(finished.clone());
+            state.log.push(finished);
             drop(state);
             entry.save();
-            self.thread.append(Speaker::Job, Some(id), finished);
             return Ok(());
         }
         self.end_job(&entry, finished);
         Ok(())
+    }
+
+    /// Pauses a job: the one at work stops at its next step (between two steps, never in the
+    /// middle of one) and keeps its place; one in line is set aside until he resumes it.
+    pub fn pause(&self, id: &str) -> Result<(), TaskError> {
+        let entry = self.find(id)?;
+        let (status, title) = {
+            let state = entry.lock();
+            (state.summary.status, state.summary.title.clone())
+        };
+        match status {
+            Status::Running => {
+                entry.lock().pause = true;
+                self.thread.append(
+                    Speaker::Job,
+                    Some(id),
+                    TaskEvent::Job { job: id.to_owned(), title, state: "pausing".to_owned() },
+                );
+                self.state_changed();
+            }
+            Status::Queued => self.set_paused(&entry),
+            _ => {
+                return Err(TaskError::Conflict(
+                    "하고 있거나 차례를 기다리는 일만 쉬게 할 수 있어요.".to_owned(),
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// Moves a job in line one place earlier (`by` < 0) or later.
+    pub fn move_job(&self, id: &str, by: i64) -> Result<(), TaskError> {
+        let mut line: Vec<(String, Arc<TaskEntry>)> = self
+            .tasks()
+            .iter()
+            .filter_map(|entry| {
+                let state = entry.lock();
+                (state.summary.kind == TaskKind::Job && state.summary.status == Status::Queued)
+                    .then(|| (state.job.queued_at.clone().unwrap_or_default(), entry.clone()))
+            })
+            .collect();
+        line.sort_by(|a, b| a.0.cmp(&b.0));
+        let at =
+            line.iter().position(|(_, entry)| entry.lock().summary.id == id).ok_or_else(|| {
+                TaskError::Conflict("차례를 기다리는 일만 순서를 바꿀 수 있어요.".to_owned())
+            })?;
+        let to = if by < 0 { at.checked_sub(1) } else { Some(at + 1).filter(|n| *n < line.len()) };
+        let Some(to) = to else { return Ok(()) };
+        let (first, second) = (line[at].1.clone(), line[to].1.clone());
+        let (a, b) = (line[at].0.clone(), line[to].0.clone());
+        // Equal times would not change the order: the later one gets a moment more.
+        let (a, b) = if a == b { (format!("{b}~"), a) } else { (a, b) };
+        first.lock().job.queued_at = Some(b);
+        second.lock().job.queued_at = Some(a);
+        first.save();
+        second.save();
+        self.state_changed();
+        Ok(())
+    }
+
+    /// Takes back words of his that wait for a job and have not reached it yet.
+    pub fn withdraw(&self, id: &str, message: u64) -> Result<(), TaskError> {
+        let entry = self.find(id)?;
+        let queued = {
+            let mut state = entry.lock();
+            let before = state.queued.len();
+            state.queued.retain(|m| m.id != message);
+            if state.queued.len() == before {
+                return Err(TaskError::Conflict("이미 전해졌거나 없는 말이에요.".to_owned()));
+            }
+            state.queued.clone()
+        };
+        entry.live(TaskEvent::Queue { messages: queued });
+        self.state_changed();
+        Ok(())
+    }
+
+    /// He has seen a report: it leaves 확인이 필요해요.
+    pub fn review(&self, job: &str) -> Result<(), TaskError> {
+        let entry = self.find(job)?;
+        if entry.lock().summary.status.is_active() {
+            return Err(TaskError::Conflict("아직 끝나지 않은 일이에요.".to_owned()));
+        }
+        self.thread.append(Speaker::Owner, Some(job), TaskEvent::Reviewed { job: job.to_owned() });
+        self.state_changed();
+        Ok(())
+    }
+
+    /// The undo record behind `key`: a job's id, or `desk-<wake>`.
+    fn undo_path(&self, key: &str) -> Result<PathBuf, TaskError> {
+        let desk = key
+            .strip_prefix("desk-")
+            .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
+        if !desk {
+            self.find(key)?;
+        }
+        let path = undo::path_for(&self.dirs.root, key);
+        if !path.exists() {
+            return Err(TaskError::NotFound);
+        }
+        Ok(path)
+    }
+
+    /// What a report's undo record holds.
+    pub fn undo_entries(&self, key: &str) -> Result<(undo::Summary, Vec<undo::Entry>), TaskError> {
+        let path = self.undo_path(key)?;
+        Ok((undo::summary(&path), undo::read(&path).0))
+    }
+
+    /// Takes back a report's changes, newest first; what changed since is left and named.
+    pub fn undo(&self, key: &str) -> Result<UndoView, TaskError> {
+        let path = self.undo_path(key)?;
+        let job = self.find(key).ok();
+        if job.as_ref().is_some_and(|entry| entry.lock().summary.status.is_active()) {
+            return Err(TaskError::Conflict(
+                "아직 하고 있는 일이에요. 끝나거나 멈춘 뒤에 되돌릴 수 있어요.".to_owned(),
+            ));
+        }
+        let report = undo::undo(&path, &self.held, "owner")
+            .map_err(|error| TaskError::Unavailable(format!("cannot undo: {error}")))?;
+        let view = UndoView::from(report);
+        let event = TaskEvent::Undone { key: key.to_owned(), report: view.clone() };
+        let job_id = job.as_ref().map(|entry| entry.id());
+        self.thread.append(Speaker::Owner, job_id.as_deref(), event.clone());
+        if let Some(entry) = job {
+            entry.push_late(event);
+        }
+        self.state_changed();
+        Ok(view)
+    }
+
+    /// A report with its undo record, when it has one.
+    pub(crate) fn with_undo(&self, finished: TaskEvent, key: &str) -> TaskEvent {
+        let summary = undo::summary(&undo::path_for(&self.dirs.root, key));
+        let undo = (summary.reversible + summary.unrecorded > 0).then(|| UndoRef {
+            key: key.to_owned(),
+            reversible: summary.reversible,
+            unrecorded: summary.unrecorded,
+        });
+        match finished {
+            TaskEvent::Finished { status, message, answer, transcript, report, reason, .. } => {
+                TaskEvent::Finished { status, message, answer, transcript, report, reason, undo }
+            }
+            other => other,
+        }
     }
 
     /// Stops the running job when the server shuts down; it comes back interrupted. Queued and
@@ -1414,6 +1940,7 @@ impl TaskManager {
         Tz::Offset: std::fmt::Display,
     {
         let _one_at_a_time = self.scheduler.lock().unwrap_or_else(PoisonError::into_inner);
+        self.expire_due();
         if !self.schedules_trusted() {
             return;
         }
@@ -1499,8 +2026,60 @@ const SHUTDOWN_MESSAGE: &str = "앱이 닫혀서 하던 일을 멈췄어요. 다
 const RESTART_MESSAGE: &str = "앱이 다시 시작되어 하던 일이 끊겼어요. 이어서 할 수 있어요.";
 
 /// The card's job, when it is not the desk's.
-fn owner_job(card: &Pending) -> Option<String> {
-    (card.owner != pending::DESK).then(|| card.owner.clone())
+fn owner_job(card: &Record) -> Option<String> {
+    (card.owner != decisions::DESK).then(|| card.owner.clone())
+}
+
+/// The act's line, or the question.
+fn action_label(card: &Record) -> String {
+    match &card.ask {
+        Ask::Action { label, .. } => label.clone(),
+        Ask::Question { question } => question.clone(),
+        Ask::Checkpoint { won, .. } => checkpoint_sentence(*won),
+    }
+}
+
+/// The words that approve the only card when a message is nothing else.
+const TYPED_YES: &[&str] = &[
+    "응",
+    "네",
+    "넵",
+    "예",
+    "그래",
+    "좋아",
+    "ㅇㅇ",
+    "ㅇㅋ",
+    "오케이",
+    "보내",
+    "보내줘",
+    "보내요",
+    "허용",
+    "허용해",
+    "허용할게",
+    "승인",
+    "해",
+    "해줘",
+    "진행해",
+    "계속해",
+    "ok",
+    "okay",
+    "yes",
+];
+
+/// Whether the whole message is a short yes on the fixed list (a closing period or `!` aside).
+pub(crate) fn is_typed_yes(text: &str) -> bool {
+    let word = text.trim().trim_end_matches(['.', '!', '~', ' ']).to_lowercase();
+    TYPED_YES.contains(&word.as_str())
+}
+
+/// The first `max` characters of a text, keeping its lines.
+fn clip_lines(text: &str, max: usize) -> String {
+    if text.chars().count() <= max {
+        return text.to_owned();
+    }
+    let mut out: String = text.chars().take(max).collect();
+    out.push('…');
+    out
 }
 
 /// "이 일에 7천 원쯤 썼어요. 계속할까요?"
@@ -1608,6 +2187,7 @@ pub(crate) fn finished_event(result: Result<agent::Report, agent::AgentError>) -
                 transcript: None,
                 report: None,
                 reason: None,
+                undo: None,
             };
         }
     };
@@ -1675,6 +2255,7 @@ pub(crate) fn finished_event(result: Result<agent::Report, agent::AgentError>) -
         Outcome::TurnLimit { turns } => {
             (Status::TurnLimit, format!("한 번에 할 수 있는 만큼({turns}번) 했어요."), None)
         }
+        Outcome::Paused => (Status::Paused, "말씀대로 잠시 멈췄어요.".to_owned(), None),
         Outcome::Stopped { reason } => {
             let message = if reason.contains("Ctrl+Alt+Esc") {
                 "비상 정지 단축키(Ctrl+Alt+Esc)로 멈췄어요.".to_owned()
@@ -1685,7 +2266,7 @@ pub(crate) fn finished_event(result: Result<agent::Report, agent::AgentError>) -
         }
     };
     let work = report.work.as_ref().map(ReportView::from);
-    TaskEvent::Finished { status, message, answer, transcript, report: work, reason }
+    TaskEvent::Finished { status, message, answer, transcript, report: work, reason, undo: None }
 }
 
 pub(crate) fn upload_error(error: UploadError) -> TaskError {
@@ -1732,5 +2313,16 @@ mod tests {
         assert_eq!(round_won(0.2), 1000);
         assert_eq!(checkpoint_sentence(7000), "이 일에 7천 원쯤 썼어요. 계속할까요?");
         assert_eq!(group_won(1_234_000), "1,234,000");
+    }
+
+    #[test]
+    fn only_a_short_yes_is_a_typed_approval() {
+        for yes in ["응", "네.", "보내", " 그래! ", "OK", "허용"] {
+            assert!(is_typed_yes(yes), "{yes}");
+        }
+        for no in ["응?", "응 그런데 내일은?", "아니", "보내지 마", "네 근데 잠깐", ""]
+        {
+            assert!(!is_typed_yes(no), "{no}");
+        }
     }
 }

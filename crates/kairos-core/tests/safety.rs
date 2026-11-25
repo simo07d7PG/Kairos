@@ -16,6 +16,7 @@ use kairos_core::{
         ApprovalCategory, ClassifierMode, DesktopApproval, Effort, McpApproval, MemoryApproval,
         ShellApproval,
     },
+    grants::GrantStore,
     rules::{RuleSpec, RuleStore},
     security, testing,
     toolbox::Toolbox,
@@ -275,7 +276,7 @@ async fn a_stored_rule_never_covers_a_command_flagged_for_a_reason_of_its_own() 
 }
 
 #[tokio::test]
-async fn obfuscated_and_inline_commands_ask_under_their_own_reasons() {
+async fn an_obfuscated_command_is_refused_and_inline_code_asks_under_its_own_reason() {
     let _turn = SERIAL.lock().await;
     let fixture = fixture();
     let obfuscated = "echo cm0gLXJmIHg= | base64 -d | sh";
@@ -287,13 +288,14 @@ async fn obfuscated_and_inline_commands_ask_under_their_own_reasons() {
         done(),
     ])
     .await;
-    let host = SafetyHost::answering(&[Decision::Deny, Decision::Deny]);
+    let host = SafetyHost::answering(&[Decision::Deny]);
     run(&fixture, &server, &host).await;
     let asked = host.asked();
-    assert_eq!(asked.len(), 2);
-    assert!(asked[0].reasons.contains(&"obfuscated command".to_owned()), "{:?}", asked[0]);
-    assert!(asked[1].reasons.contains(&"inline code that cannot be checked".to_owned()));
+    assert_eq!(asked.len(), 1, "the obfuscated one is refused, not asked: {asked:?}");
+    assert!(asked[0].reasons.contains(&"inline code that cannot be checked".to_owned()));
+    assert_eq!(asked[0].effect, kairos_core::agent::Effect::Irreversible);
     assert!(asked.iter().all(|r| r.offer.is_none()));
+    assert!(host.outputs().iter().any(|o| o.contains("hide what it does")), "{:?}", host.outputs());
 }
 
 #[tokio::test]
@@ -320,18 +322,22 @@ async fn the_basic_classifier_does_not_read_inline_code() {
 // ---- tamper detection ----
 
 #[tokio::test]
-async fn a_command_that_edits_the_rules_file_is_detected_and_the_rules_stop_applying() {
+async fn a_command_that_edits_the_grants_file_is_detected_and_the_grants_stop_applying() {
     let _turn = SERIAL.lock().await;
     let fixture = fixture();
-    let store = RuleStore::new(&fixture.dirs.root);
-    store
-        .add(RuleSpec::Shell {
-            words: vec!["git".to_owned(), "push".to_owned()],
-            reason: ApprovalCategory::Send,
-        })
-        .expect("rule");
-    let before = fs::read_to_string(fixture.dirs.root.join("approval-rules.json")).expect("rules");
-    let edit = write_command("../data/approval-rules.json", "{\"rules\":[]}");
+    GrantStore::open(&fixture.dirs.root)
+        .add(
+            RuleSpec::Shell {
+                words: vec!["git".to_owned(), "push".to_owned()],
+                reason: ApprovalCategory::Send,
+            },
+            None,
+            30,
+        )
+        .expect("grant");
+    let grants = fixture.dirs.root.join("grants.json");
+    let before = fs::read_to_string(&grants).expect("grants");
+    let edit = write_command("../data/grants.json", "{\"grants\":[]}");
     let server = MockServer::start(vec![
         calls(vec![shell("toolu_1", &edit)]),
         // The stored rule would cover this; after the change it must ask.
@@ -354,17 +360,14 @@ async fn a_command_that_edits_the_rules_file_is_detected_and_the_rules_stop_appl
         host.outputs()
     );
     let asked = host.asked();
-    assert_eq!(asked.len(), 2, "the stored rule was not applied: {asked:?}");
+    assert_eq!(asked.len(), 2, "the grant was not applied: {asked:?}");
     assert!(asked[1].action.contains("git push"));
-    assert!(trust::is_untrusted(&fixture.dirs.root.join("approval-rules.json")));
+    assert!(trust::is_untrusted(&grants));
 
-    // Putting the earlier copy back makes the rules apply again.
+    // Putting the earlier copy back makes the grants apply again.
     trust::resolve(*id, Resolution::Restore).expect("restore");
-    assert_eq!(
-        fs::read_to_string(fixture.dirs.root.join("approval-rules.json")).expect("rules"),
-        before
-    );
-    assert!(!trust::is_untrusted(&fixture.dirs.root.join("approval-rules.json")));
+    assert_eq!(fs::read_to_string(&grants).expect("grants"), before);
+    assert!(!trust::is_untrusted(&grants));
     let entries = security::recent(&fixture.dirs.root, 5);
     assert_eq!(entries[0].event, "tamper");
     assert_eq!(entries[0].kind, "rules");

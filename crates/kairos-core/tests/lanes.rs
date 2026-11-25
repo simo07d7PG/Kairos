@@ -207,7 +207,7 @@ async fn in_a_job_questions_and_approvals_are_parked_and_the_call_returns_at_onc
                     "ask_user",
                     json!({"question": "한빛상사와 (주)한빛이 같은 회사인가요?"}),
                 ),
-                tool("toolu_2", "shell", json!({"command": "rm -rf old-reports"})),
+                tool("toolu_2", "shell", json!({"command": "git push origin main"})),
                 tool("toolu_3", "start_job", json!({"goal": "x", "done_when": "y"})),
             ],
             "tool_use",
@@ -223,7 +223,8 @@ async fn in_a_job_questions_and_approvals_are_parked_and_the_call_returns_at_onc
     let results = &kairos_llm::testing::conversation(&server.requests()[1].body)[2]["content"];
     assert!(results[0]["content"].as_str().expect("ask").starts_with("Parked as Q-3"));
     let approval = results[1]["content"].as_str().expect("approval");
-    assert!(approval.starts_with("Parked as A-8; not done."), "{approval}");
+    assert!(approval.starts_with("Parked as D-8; not done."), "{approval}");
+    assert!(approval.contains("Kairos runs this exact call once"), "{approval}");
     assert_eq!(results[1]["is_error"], true);
     // A job cannot open another job.
     assert!(results[2]["content"].as_str().expect("job").contains("only the desk"));

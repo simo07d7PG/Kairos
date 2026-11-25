@@ -24,6 +24,8 @@ const REASON: Record<string, [string, string]> = {
   "every call to this connected tool needs approval": ["연결된 서비스를 쓰려고 해요", "연결된 서비스 쓰기"],
   "memory write after reading web pages, connected tools or the screen": ["바깥 내용을 본 뒤에 기억을 고치려고 해요", "바깥 내용을 본 뒤 기억 고치기"],
   "every memory write needs approval": ["기억을 고치려고 해요", "기억 고치기"],
+  "memory write after reading documents": ["문서를 읽은 뒤에 기억을 고치려고 해요", "문서를 읽은 뒤 기억 고치기"],
+  "skill change after reading documents": ["문서를 읽은 뒤에 배운 방법을 고치려고 해요", "문서를 읽은 뒤 배운 방법 고치기"],
   "skill change after reading web pages, connected tools or the screen": ["바깥 내용을 본 뒤에 배운 방법을 고치려고 해요", "바깥 내용을 본 뒤 배운 방법 고치기"],
   "every skill change needs approval": ["배운 방법을 고치려고 해요", "배운 방법 고치기"],
   "creates a schedule that runs on its own and spends money": ["혼자 돌아가는 약속을 만들려고 해요", "혼자 돌아가는 약속 만들기"],

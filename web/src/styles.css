@@ -924,6 +924,7 @@ table {
   gap: 6px;
   font: 600 var(--fs-2) / 1.3 var(--font-ui);
   color: var(--accent);
+  white-space: nowrap;
 }
 
 .k-need-kind time {
@@ -934,6 +935,9 @@ table {
 }
 
 .k-need-sub {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
   font-weight: 500;
   color: var(--ink-2);
 }
@@ -944,6 +948,9 @@ table {
 }
 
 .is-medium .k-need-sub {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
   font-weight: 500;
   color: var(--ink-2);
 }
@@ -2789,4 +2796,292 @@ button.k-row:hover .k-row-main b {
 
 .k-spend-days small {
   color: var(--ink-3);
+}
+
+/* Decision cards: the exact call, what it does to the world, and when it lapses */
+.k-ask.is-decision.is-outward,
+.k-ask.is-decision.is-irreversible {
+  box-shadow: inset 0 0 0 1px var(--accent-line), inset 3px 0 0 var(--accent);
+}
+
+.k-effect {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 6px 0 0;
+  font: 600 var(--fs-2) / 1.4 var(--font-ui);
+  color: var(--accent);
+}
+
+.k-call {
+  margin-top: 10px;
+}
+
+.k-call-head {
+  margin: 8px 0 0;
+  font: 600 var(--fs-1) / 1.3 var(--font-ui);
+  color: var(--ink-2);
+}
+
+.k-call-head b {
+  color: var(--ink);
+}
+
+.k-call-fields {
+  display: grid;
+  gap: 6px;
+  margin: 6px 0 0;
+  padding: 10px 12px;
+  border-radius: var(--r-s);
+  background: var(--sheet);
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+
+.k-call-field {
+  display: grid;
+  grid-template-columns: 72px minmax(0, 1fr);
+  gap: 10px;
+  align-items: baseline;
+}
+
+.k-call-field dt {
+  font: 600 var(--fs-1) / 1.5 var(--font-ui);
+  color: var(--ink-2);
+}
+
+.k-call-field dd {
+  margin: 0;
+  min-width: 0;
+}
+
+.k-call-text {
+  display: block;
+  max-height: 260px;
+  overflow: auto;
+  font-size: var(--fs-3);
+  line-height: var(--lh-ui);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.k-call-field .k-raw {
+  margin: 0;
+}
+
+.k-decision-note {
+  margin: 10px 0 0;
+  font-size: var(--fs-2);
+  color: var(--ink-2);
+}
+
+.k-decision-note b {
+  color: var(--accent);
+  font-weight: 600;
+}
+
+/* 되돌리기 on a report or a desk turn */
+.k-undo {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 12px;
+  font-size: var(--fs-2);
+}
+
+.k-undo.is-note {
+  color: var(--ink-2);
+}
+
+.k-undo.is-done {
+  display: block;
+  padding: 8px 12px;
+  border-radius: var(--r-s);
+  background: var(--ok-soft);
+  color: var(--ink);
+}
+
+.k-undo.is-done > p {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+}
+
+.k-undo-items {
+  margin: 6px 0 0;
+  padding-left: 18px;
+  font-size: var(--fs-2);
+  color: var(--ink-2);
+}
+
+.k-undo-items code {
+  overflow-wrap: anywhere;
+}
+
+/* Small icon buttons beside a line (place in line, taking words back) */
+.k-icon-btn.is-small {
+  width: 32px;
+  height: 32px;
+}
+
+.k-told ul {
+  list-style: none;
+  margin: 4px 0 0;
+  padding: 0;
+}
+
+.k-told li {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--fs-2);
+  color: var(--ink-2);
+}
+
+.k-told li span {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.k-job.is-other .k-job-ctl {
+  flex-wrap: wrap;
+  margin-top: 6px;
+}
+
+/* 권한 and 보관함 */
+.k-permissions h3 {
+  margin: 20px 0 8px;
+  font-size: var(--fs-4);
+}
+
+.k-permissions h3:first-child {
+  margin-top: 0;
+}
+
+.k-plain-list {
+  margin: 0;
+  padding-left: 18px;
+  font-size: var(--fs-3);
+  line-height: var(--lh-ui);
+  color: var(--ink-2);
+}
+
+.k-plain-list li + li {
+  margin-top: 4px;
+}
+
+.k-grants,
+.k-holds {
+  list-style: none;
+  display: grid;
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+}
+
+.k-grant,
+.k-hold {
+  padding: 12px 14px;
+  border-radius: var(--r-s);
+  background: var(--raised);
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+
+.k-hold.is-due {
+  box-shadow: inset 0 0 0 1px var(--live), inset 3px 0 0 var(--live);
+}
+
+.k-grant-what {
+  margin: 0;
+  font-size: var(--fs-3);
+  line-height: var(--lh-ui);
+}
+
+.k-grant-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  margin: 4px 0 0;
+  font-size: var(--fs-1);
+  color: var(--ink-3);
+}
+
+.k-grant .k-acts,
+.k-hold .k-acts {
+  margin-top: 8px;
+}
+
+.k-grant-history {
+  margin-top: 12px;
+}
+
+.k-grant-history ul {
+  margin: 6px 0 0;
+  padding-left: 18px;
+  font-size: var(--fs-2);
+  color: var(--ink-2);
+}
+
+.k-hold-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  font: 600 var(--fs-2) / 1.4 var(--font-ui);
+}
+
+.k-hold-head time {
+  margin-left: auto;
+  font-weight: 400;
+  font-size: var(--fs-1);
+  color: var(--ink-3);
+}
+
+.k-hold-why {
+  margin: 4px 0 0;
+  font-size: var(--fs-3);
+}
+
+.k-hold-items {
+  margin: 6px 0;
+  padding-left: 18px;
+  font-size: var(--fs-2);
+}
+
+.k-hold-items code {
+  overflow-wrap: anywhere;
+}
+
+@media (pointer: coarse) {
+  .k-icon-btn.is-small {
+    width: 44px;
+    height: 44px;
+  }
+}
+
+@media (max-width: 767px) {
+  .k-call-field {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 2px;
+  }
+}
+
+/* Inside a report's actions, 되돌리기 sits in the row with the others */
+.k-acts .k-undo {
+  display: contents;
+}
+
+.k-told .k-meta {
+  margin-bottom: 0;
+}
+
+.k-told ul {
+  margin-top: 2px;
+}
+
+.k-permissions .k-plain-list {
+  margin-bottom: 18px;
 }

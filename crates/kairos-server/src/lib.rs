@@ -21,14 +21,15 @@ mod attachments;
 mod changes;
 mod config_api;
 mod connections_api;
+mod decisions;
 mod desk;
 mod events;
+mod hands_api;
 mod host;
 mod jobs;
 mod keys;
 mod manage;
 mod native;
-mod pending;
 mod preview;
 mod rules_api;
 mod schedules_api;
@@ -70,10 +71,11 @@ use axum::{
     routing::{get, post, put},
 };
 pub use changes::ChangedFile;
+pub use decisions::call_sha256;
 pub use desk::{COLD_ROLL_AT, ROLL_AT};
 pub use events::{
     PlanStatus, PlanStep, QueuedMessage, ReportView, Status, TaskError, TaskEvent, TaskKind,
-    TaskSnapshot, TaskSummary,
+    TaskSnapshot, TaskSummary, UndoItem, UndoRef, UndoView,
 };
 use futures_util::{Stream, StreamExt, stream};
 pub use jobs::{ClientFactory, ConfigState, JobView, PendingView, TaskManager, ThreadState};
@@ -285,8 +287,12 @@ pub fn router(state: AppState) -> Router {
         .route("/memory/version", get(manage::memory_version))
         .route("/memory/restore", post(manage::memory_restore))
         .route("/usage", get(manage::usage))
-        .route("/rules", get(manage::rules_list))
-        .route("/rules/{id}", axum::routing::delete(manage::rules_delete))
+        .route("/grants", get(hands_api::grants))
+        .route("/grants/{id}", axum::routing::delete(hands_api::revoke))
+        .route("/undo/{key}", get(hands_api::undo_view).post(hands_api::undo))
+        .route("/held", get(hands_api::held_list))
+        .route("/held/{id}/restore", post(hands_api::held_restore))
+        .route("/held/{id}/empty", post(hands_api::held_empty))
         .route("/config", get(get_config).put(put_config))
         .route("/connections", get(connections_api::list).post(connections_api::add))
         .route("/connections/recommended", get(connections_api::recommended))
@@ -318,14 +324,18 @@ pub fn router(state: AppState) -> Router {
         .route("/thread/events", get(thread_events))
         .route("/thread/state", get(thread_state))
         .route("/thread/messages", post(post_message))
-        .route("/pending/{id}/approve", post(approve))
-        .route("/pending/{id}/answer", post(answer))
+        .route("/thread/reviewed", post(reviewed))
+        .route("/decisions/{id}/approve", post(approve))
+        .route("/decisions/{id}/answer", post(answer))
         .route("/records", get(list_records))
         .route("/tasks", get(list_tasks))
         .route("/tasks/{id}", get(get_task))
         .route("/tasks/{id}/events", get(task_events))
         .route("/tasks/{id}/stop", post(stop_task))
+        .route("/tasks/{id}/pause", post(pause_task))
         .route("/tasks/{id}/resume", post(resume_task))
+        .route("/tasks/{id}/move", post(move_task))
+        .route("/tasks/{id}/queued/{message}", axum::routing::delete(withdraw_message))
         .route("/tasks/{id}/open", post(open_in_desktop))
         .route("/tasks/{id}/attachments/{name}", get(attachment))
         .route("/tasks/{id}/screens/{name}", get(screen))
@@ -461,9 +471,9 @@ fn needs_guard(method: &axum::http::Method, path: &str) -> bool {
     if harmless_exact.contains(&path) {
         return false;
     }
-    // Stopping a job and opening its folder grant nothing.
+    // Stopping or pausing a job and opening its folder grant nothing.
     let tail = path.strip_prefix("/tasks/").and_then(|rest| rest.split_once('/'));
-    !matches!(tail, Some((_, "stop" | "open")))
+    !matches!(tail, Some((_, "stop" | "pause" | "open")))
 }
 
 async fn require_guard(State(state): State<AppState>, request: Request, next: Next) -> Response {
@@ -753,23 +763,78 @@ async fn resume_task(State(state): State<AppState>, UrlPath(id): UrlPath<String>
     }
 }
 
+/// The job at work stops at its next step and keeps its place; one in line is set aside.
+async fn pause_task(State(state): State<AppState>, UrlPath(id): UrlPath<String>) -> Response {
+    match state.tasks().pause(&id) {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(error) => task_error(error),
+    }
+}
+
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(Deserialize)]
+struct MoveBody {
+    /// -1: one place earlier in line; 1: one place later.
+    #[cfg_attr(test, ts(type = "number"))]
+    by: i64,
+}
+
+async fn move_task(
+    State(state): State<AppState>,
+    UrlPath(id): UrlPath<String>,
+    Json(body): Json<MoveBody>,
+) -> Response {
+    match state.tasks().move_job(&id, body.by) {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(error) => task_error(error),
+    }
+}
+
+/// He takes back words that wait for a job.
+async fn withdraw_message(
+    State(state): State<AppState>,
+    UrlPath((id, message)): UrlPath<(String, u64)>,
+) -> Response {
+    match state.tasks().withdraw(&id, message) {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(error) => task_error(error),
+    }
+}
+
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(Deserialize)]
+struct ReviewedBody {
+    job: String,
+}
+
+/// He has seen a report.
+async fn reviewed(State(state): State<AppState>, Json(body): Json<ReviewedBody>) -> Response {
+    match state.tasks().review(&body.job) {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(error) => task_error(error),
+    }
+}
+
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Deserialize)]
 struct ApprovalBody {
     approved: bool,
-    /// With an approval: remember it for this job or as a rule.
+    /// With an approval: give a grant for this kind of act ("이런 건 앞으로 묻지 말고").
+    #[serde(default)]
+    grant: bool,
+    /// With an approval: remember it for the rest of this job.
     #[serde(default)]
     #[cfg_attr(test, ts(optional = nullable))]
     remember: Option<Remember>,
 }
 
-/// He answers an approval card (or the checkpoint: approved goes on, declined stops).
+/// He answers a decision card (or the checkpoint: approved goes on, declined stops).
 async fn approve(
     State(state): State<AppState>,
     UrlPath(id): UrlPath<u64>,
     Json(body): Json<ApprovalBody>,
 ) -> Response {
-    match state.tasks().approve(id, body.approved, body.remember) {
+    match state.tasks().approve(id, body.approved, body.grant, body.remember) {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(error) => task_error(error),
     }

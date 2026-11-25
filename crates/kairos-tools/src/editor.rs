@@ -115,6 +115,18 @@ impl Command {
     }
 }
 
+/// What a write did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Written {
+    /// The result for the model.
+    pub message: String,
+    pub path: PathBuf,
+    /// The copy of the file before the change, when it existed and backups are kept.
+    pub backup: Option<PathBuf>,
+    /// The file was there before.
+    pub existed: bool,
+}
+
 #[derive(Debug)]
 pub struct Editor {
     root: PathBuf,
@@ -144,15 +156,24 @@ impl Editor {
     }
 
     pub fn execute(&self, command: &Command) -> Result<String, String> {
-        let path = self.resolve(command.path());
-        let _writing =
-            command.writes().then(|| self.writing.lock().unwrap_or_else(PoisonError::into_inner));
         match command {
-            Command::View { range, .. } => self.view(&path, *range),
-            Command::Create { text, .. } => self.create(&path, text),
-            Command::StrReplace { old, new, .. } => self.str_replace(&path, old, new),
-            Command::Insert { line, text, .. } => self.insert(&path, *line, text),
+            Command::View { range, .. } => self.view(&self.resolve(command.path()), *range),
+            _ => self.write(command).map(|written| written.message),
         }
+    }
+
+    /// Runs a command that changes a file and says what it changed, for the undo record.
+    pub fn write(&self, command: &Command) -> Result<Written, String> {
+        let path = self.resolve(command.path());
+        let _writing = self.writing.lock().unwrap_or_else(PoisonError::into_inner);
+        let existed = path.exists();
+        let (message, backup) = match command {
+            Command::View { .. } => return Err("view does not write".to_owned()),
+            Command::Create { text, .. } => self.create(&path, text)?,
+            Command::StrReplace { old, new, .. } => self.str_replace(&path, old, new)?,
+            Command::Insert { line, text, .. } => self.insert(&path, *line, text)?,
+        };
+        Ok(Written { message, path, backup, existed })
     }
 
     fn view(&self, path: &Path, range: Option<(usize, Option<usize>)>) -> Result<String, String> {
@@ -197,7 +218,7 @@ impl Editor {
         Ok(numbered)
     }
 
-    fn create(&self, path: &Path, text: &str) -> Result<String, String> {
+    fn create(&self, path: &Path, text: &str) -> Result<(String, Option<PathBuf>), String> {
         if path.is_dir() {
             return Err(format!("{} is a directory", path.display()));
         }
@@ -208,16 +229,24 @@ impl Editor {
         }
         fs::write(path, text).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
         Ok(match backup {
-            Some(Some(backup)) => format!(
-                "Overwrote {} (previous version saved to {})",
-                path.display(),
-                backup.display()
+            Some(Some(backup)) => (
+                format!(
+                    "Overwrote {} (previous version saved to {})",
+                    path.display(),
+                    backup.display()
+                ),
+                Some(backup),
             ),
-            _ => format!("Created {}", path.display()),
+            _ => (format!("Created {}", path.display()), None),
         })
     }
 
-    fn str_replace(&self, path: &Path, old: &str, new: &str) -> Result<String, String> {
+    fn str_replace(
+        &self,
+        path: &Path,
+        old: &str,
+        new: &str,
+    ) -> Result<(String, Option<PathBuf>), String> {
         if old.is_empty() {
             return Err("old_str must not be empty".to_owned());
         }
@@ -248,18 +277,24 @@ impl Editor {
                 ));
             }
         }
-        self.backup(path)?;
+        let backup = self.backup(path)?;
         let updated = text.replacen(&old, &new, 1);
         fs::write(path, &updated).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
         let line = line_of(&updated, positions[0]);
-        Ok(format!(
+        let message = format!(
             "Edited {}. Lines around the change:\n{}",
             path.display(),
             snippet(&updated, line, new.lines().count().max(1))
-        ))
+        );
+        Ok((message, backup))
     }
 
-    fn insert(&self, path: &Path, line: usize, text: &str) -> Result<String, String> {
+    fn insert(
+        &self,
+        path: &Path,
+        line: usize,
+        text: &str,
+    ) -> Result<(String, Option<PathBuf>), String> {
         let original = read_text(path)?;
         let line_count = original.lines().count();
         if line > line_count {
@@ -287,13 +322,14 @@ impl Editor {
         updated.push_str(&insertion);
         updated.push_str(&original[offset..]);
 
-        self.backup(path)?;
+        let backup = self.backup(path)?;
         fs::write(path, &updated).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
-        Ok(format!(
+        let message = format!(
             "Inserted after line {line} of {}. Lines around the change:\n{}",
             path.display(),
             snippet(&updated, line + 1, text.lines().count().max(1))
-        ))
+        );
+        Ok((message, backup))
     }
 
     /// Copies `path` into the backup directory, if one is configured.

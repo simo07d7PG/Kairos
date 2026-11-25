@@ -491,7 +491,7 @@ async fn a_parked_question_survives_a_restart_and_his_answer_resumes_the_job() {
     let entries = fixture.entries().await;
     assert!(of(&entries, "job", "finished").is_empty(), "a parked job shows no report yet");
     assert_eq!(of(&entries, "job", "question_asked")[0]["event"]["id"], card);
-    assert!(fixture.data().join("pending").join(format!("{card}.json")).exists());
+    assert!(fixture.data().join("decisions").join(format!("{card}.json")).exists());
 
     fixture.restart();
     let state = fixture.state().await;
@@ -501,7 +501,7 @@ async fn a_parked_question_survives_a_restart_and_his_answer_resumes_the_job() {
     let (status, _) = api(
         &fixture.app,
         "POST",
-        &format!("/api/pending/{card}/answer"),
+        &format!("/api/decisions/{card}/answer"),
         Some(json!({"answer": "네, 같은 회사예요"})),
     )
     .await;
@@ -516,7 +516,7 @@ async fn a_parked_question_survives_a_restart_and_his_answer_resumes_the_job() {
     let (status, _) = api(
         &fixture.app,
         "POST",
-        &format!("/api/pending/{card}/answer"),
+        &format!("/api/decisions/{card}/answer"),
         Some(json!({"answer": "또"})),
     )
     .await;
@@ -524,52 +524,74 @@ async fn a_parked_question_survives_a_restart_and_his_answer_resumes_the_job() {
 }
 
 #[tokio::test]
-async fn an_approval_is_parked_and_the_same_call_goes_through_once_approved() {
-    let fixture = Fixture::new().await;
-    let doomed = fixture.temp.path().join("work").join("old-reports");
-    fs::create_dir_all(&doomed).expect("dir");
-    let command = if cfg!(windows) {
-        "Remove-Item -Recurse -Force old-reports"
-    } else {
-        "rm -rf old-reports"
-    };
+async fn an_approved_act_is_run_once_by_the_host_and_the_job_hears_the_result() {
+    let mut settings = Settings::from_config(&Config::default());
+    // Every command asks: a harmless one stands in for an act that leaves the computer.
+    settings.shell_approval = kairos_core::config::ShellApproval::Ask;
+    let fixture = Fixture::with_settings(settings).await;
+    let marker = fixture.temp.path().join("work").join("ran.txt");
+    let command = "echo ran > ran.txt";
     fixture.desk(vec![
         calls(vec![tool(
             "toolu_job",
             "start_job",
-            json!({"goal": "옛 보고서 지우기", "done_when": "폴더가 없다"}),
+            json!({"goal": "표시 파일 만들기", "done_when": "ran.txt가 있다"}),
         )]),
         done("맡았어요."),
     ]);
     fixture.job(vec![
-        calls(vec![tool("toolu_rm", "shell", json!({"command": command}))]),
+        calls(vec![tool("toolu_cmd", "shell", json!({"command": command}))]),
         report("blocked", "허락을 기다려요."),
         done("허락을 기다려요."),
     ]);
-    fixture.post("옛 보고서 지워줘").await;
+    fixture.post("표시 파일 만들어줘").await;
     let state =
         fixture.until_state("the approval", |s| s["jobs"][0]["status"] == "waiting_approval").await;
-    assert_eq!(state["pending"][0]["kind"], "approval");
-    assert!(state["pending"][0]["text"].as_str().expect("text").contains("old-reports"));
-    assert!(doomed.exists(), "nothing ran before his yes");
-    let card = state["pending"][0]["id"].as_u64().expect("id");
-    fixture.job(vec![
-        calls(vec![tool("toolu_rm2", "shell", json!({"command": command}))]),
-        report("done", "지웠어요."),
-        done("지웠어요."),
-    ]);
+    let card = &state["pending"][0];
+    assert_eq!(card["kind"], "approval");
+    assert_eq!(card["label"], format!("D-{}", card["id"]));
+    assert_eq!(card["tool"], "shell");
+    assert_eq!(card["input"]["command"], command, "the card is drawn from the stored call");
+    assert_eq!(card["typed"], true, "the only card, and the last item");
+    assert!(card["expires_at"].is_string());
+    assert!(!marker.exists(), "nothing ran before his yes");
+    let id = card["id"].as_u64().expect("id");
+    let record = fixture.data().join("decisions").join(format!("{id}.json"));
+    let stored: Value =
+        serde_json::from_str(&fs::read_to_string(&record).expect("record")).expect("json");
+    assert_eq!(stored["state"], "pending");
+    assert_eq!(stored["input_sha256"].as_str().map(str::len), Some(64));
+    fixture.job(vec![report("done", "만들었어요."), done("만들었어요.")]);
     let (status, _) = api(
         &fixture.app,
         "POST",
-        &format!("/api/pending/{card}/approve"),
+        &format!("/api/decisions/{id}/approve"),
         Some(json!({"approved": true})),
     )
     .await;
     assert_eq!(status, StatusCode::NO_CONTENT);
     let entries = fixture.until("the report", job_finished).await;
     assert_eq!(of(&entries, "job", "finished")[0]["event"]["status"], "completed");
-    assert!(!doomed.exists(), "the approved call ran once");
+    assert!(marker.exists(), "the host ran the stored call");
+    let states: Vec<String> = of(&entries, "host", "decision")
+        .iter()
+        .map(|e| e["event"]["state"].as_str().unwrap_or("").to_owned())
+        .collect();
+    assert_eq!(states, ["executing", "done"]);
+    let stored: Value =
+        serde_json::from_str(&fs::read_to_string(&record).expect("record")).expect("json");
+    assert_eq!(stored["state"], "done");
+    let resumed = fixture.requests("job").last().cloned().expect("resumed request");
+    assert!(request_texts(&resumed).contains("Kairos ran it once"), "the job heard the result");
     assert_eq!(of(&entries, "owner", "approval_resolved")[0]["event"]["approved"], true);
+    let (status, _) = api(
+        &fixture.app,
+        "POST",
+        &format!("/api/decisions/{id}/approve"),
+        Some(json!({"approved": true})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "decided once, run once");
 }
 
 #[tokio::test]
@@ -595,7 +617,7 @@ async fn the_checkpoint_asks_in_won_and_his_no_stops_the_job() {
     let (status, _) = api(
         &fixture.app,
         "POST",
-        &format!("/api/pending/{card}/approve"),
+        &format!("/api/decisions/{card}/approve"),
         Some(json!({"approved": false})),
     )
     .await;

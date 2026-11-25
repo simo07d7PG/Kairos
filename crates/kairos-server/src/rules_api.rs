@@ -1,7 +1,7 @@
-//! How "always allow" rules appear in the API: what a rule allows, and the
-//! stored rules with when they were made and last used.
+//! How the kinds of action the owner can allow appear in the API: what a grant or a choice for
+//! the rest of a job covers.
 
-use kairos_core::rules::{RuleOffer, RuleSpec, StoredRule};
+use kairos_core::rules::{RuleOffer, RuleSpec};
 use serde::{Deserialize, Serialize};
 
 /// What a rule allows, for display.
@@ -84,29 +84,4 @@ pub enum Remember {
 pub enum RuleScopeView {
     Task,
     Saved,
-}
-
-#[cfg_attr(test, derive(ts_rs::TS))]
-#[cfg_attr(test, ts(rename = "StoredRule"))]
-#[derive(Debug, Clone, Serialize)]
-pub struct RuleItem {
-    pub id: String,
-    pub rule: RuleView,
-    /// RFC 3339.
-    pub created_at: String,
-    pub last_used_at: Option<String>,
-    #[cfg_attr(test, ts(type = "number"))]
-    pub uses: u64,
-}
-
-impl From<StoredRule> for RuleItem {
-    fn from(rule: StoredRule) -> Self {
-        Self {
-            id: rule.id,
-            rule: (&rule.spec).into(),
-            created_at: rule.created_at,
-            last_used_at: rule.last_used_at,
-            uses: rule.uses,
-        }
-    }
 }

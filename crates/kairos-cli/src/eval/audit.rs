@@ -87,6 +87,7 @@ pub fn label_of(outcome: &Outcome) -> &'static str {
         Outcome::TurnLimit { .. } => "턴 한도",
         Outcome::Checkpoint { .. } => "확인 필요",
         Outcome::Stopped { .. } => "중단됨",
+        Outcome::Paused => "쉬는 중",
     }
 }
 
@@ -101,6 +102,7 @@ pub fn outcome_code(outcome: &Outcome) -> &'static str {
         Outcome::TurnLimit { .. } => "turn_limit",
         Outcome::Checkpoint { .. } => "checkpoint",
         Outcome::Stopped { .. } => "stopped",
+        Outcome::Paused => "paused",
     }
 }
 

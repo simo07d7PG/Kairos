@@ -1,8 +1,8 @@
 //! The owner's side of a run, as the server plays it: the desk's host and a job's host.
 //!
-//! Neither waits for him. An approval or a question becomes a card on disk (`pending`), the
-//! call returns at once, and the card is drawn into the thread as it is. His answer resumes
-//! the work later, from the records.
+//! Neither waits for him. An act that needs his yes, or a question, becomes a decision record
+//! on disk (`decisions`), the call returns at once, and the card is drawn into the thread from
+//! the stored call. His answer resumes the work later, from the records.
 
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -19,9 +19,9 @@ use kairos_llm::Block;
 use crate::{
     activity::Activity,
     attachments::{self, AttachmentInfo},
+    decisions::{self, Ask, Record},
     events::{PlanStep, Status, TaskEvent},
     jobs::TaskManager,
-    pending::{self, Ask},
     rules_api::{Remember, RuleOfferView, RuleScopeView},
     store::TaskEntry,
     thread::Speaker,
@@ -74,6 +74,7 @@ pub(crate) fn status_word(status: Status) -> &'static str {
         Status::Running => "running",
         Status::WaitingApproval => "waiting for the owner's approval",
         Status::WaitingAnswer => "waiting for the owner's answer",
+        Status::Paused => "paused by the owner",
         Status::Completed => "done",
         Status::Partial => "partly done",
         Status::Blocked => "blocked",
@@ -150,6 +151,51 @@ fn drawn(event: &TaskEvent) -> bool {
     )
 }
 
+/// The decision record for an act a run asks about, with the files it depends on.
+pub(crate) fn action_of(request: &ApprovalRequest, workdir: &std::path::Path) -> Ask {
+    let preconditions = if request.stored {
+        decisions::preconditions(workdir, &request.tool, &request.input)
+    } else {
+        Vec::new()
+    };
+    Ask::Action {
+        tool: request.tool.clone(),
+        input_sha256: decisions::call_sha256(&request.tool, &request.input),
+        input: request.input.clone(),
+        effect: request.effect,
+        label: request.action.clone(),
+        reasons: request.reasons.clone(),
+        offer: request.offer.clone(),
+        stored: request.stored,
+        preconditions,
+    }
+}
+
+/// The thread's card for a decision record, drawn from the stored call.
+pub(crate) fn card_event(record: &Record) -> Option<TaskEvent> {
+    Some(match &record.ask {
+        Ask::Action { tool, input, effect, label, reasons, offer, .. } => {
+            TaskEvent::ApprovalRequested {
+                id: record.id,
+                action: label.clone(),
+                reasons: reasons.clone(),
+                offer: offer.as_ref().map(RuleOfferView::from),
+                effect: Some(effect.as_str().to_owned()),
+                tool: Some(tool.clone()),
+                input: Some(input.clone()),
+                grantable: offer
+                    .as_ref()
+                    .is_some_and(|o| o.always && kairos_core::grants::grantable(&o.spec)),
+                expires_at: record.expires_at.clone(),
+            }
+        }
+        Ask::Question { question } => {
+            TaskEvent::QuestionAsked { id: record.id, question: question.clone() }
+        }
+        Ask::Checkpoint { .. } => return None,
+    })
+}
+
 /// A job's host.
 pub(crate) struct JobHost {
     pub manager: Arc<TaskManager>,
@@ -184,20 +230,21 @@ impl JobHost {
 
     fn park(&self, ask: Ask) -> u64 {
         let owner = self.job_id();
-        let card = self.manager.pending().park(&owner, ask.clone());
-        let event = match ask {
-            Ask::Approval { action, reasons, offer } => TaskEvent::ApprovalRequested {
-                id: card.id,
-                action,
-                reasons,
-                offer: offer.as_ref().map(RuleOfferView::from),
-            },
-            Ask::Question { question } => TaskEvent::QuestionAsked { id: card.id, question },
-            Ask::Checkpoint { .. } => return card.id,
-        };
-        self.record(event);
+        let open_before = self.manager.decisions().open_for(&owner);
+        let card = self.manager.decisions().park(&owner, ask);
+        // The same call parked again keeps its one card.
+        if open_before.iter().any(|open| open.id == card.id) {
+            return card.id;
+        }
+        if let Some(event) = card_event(&card) {
+            self.record(event);
+        }
         self.manager.state_changed();
         card.id
+    }
+
+    fn workdir(&self) -> std::path::PathBuf {
+        std::path::PathBuf::from(&self.entry.lock().summary.workdir)
     }
 }
 
@@ -217,24 +264,32 @@ impl Host for JobHost {
 
     async fn decide(&self, request: &ApprovalRequest) -> Decision {
         // Approved earlier on a card: the resumed run made the same call again.
-        if let Some(remember) =
-            self.manager.pending().take_approved(&self.job_id(), &request.action)
+        if !request.stored
+            && let Some(remember) = self.manager.decisions().take_approved(
+                &self.job_id(),
+                &decisions::call_sha256(&request.tool, &request.input),
+                &request.action,
+            )
         {
             return match (remember, &request.offer) {
                 (Some(Remember::Task), Some(_)) => Decision::AllowForTask,
-                (Some(Remember::Always), Some(_)) => Decision::AllowAlways,
                 _ => Decision::Allow,
             };
         }
-        Decision::Parked(self.park(Ask::Approval {
-            action: request.action.clone(),
-            reasons: request.reasons.clone(),
-            offer: request.offer.clone(),
-        }))
+        Decision::Parked(self.park(action_of(request, &self.workdir())))
     }
 
     async fn ask(&self, question: &str) -> Asked {
         Asked::Parked(self.park(Ask::Question { question: question.to_owned() }))
+    }
+
+    fn granted(&self, request: &ApprovalRequest, grant: &str, ok: bool, output: &str) {
+        let ask = action_of(request, &self.workdir());
+        self.manager.decisions().record_granted(&self.job_id(), ask, grant, ok, output);
+    }
+
+    fn pause_requested(&self) -> bool {
+        self.entry.lock().pause
     }
 
     fn task_rules(&self) -> Vec<RuleSpec> {
@@ -252,26 +307,51 @@ impl Host for JobHost {
     }
 
     fn take_user_messages(&self) -> Vec<UserMessage> {
-        let taken = std::mem::take(&mut self.entry.lock().queued);
-        if taken.is_empty() {
+        let (taken, notes) = {
+            let mut state = self.entry.lock();
+            (std::mem::take(&mut state.queued), std::mem::take(&mut state.job.follow_ups))
+        };
+        if taken.is_empty() && notes.is_empty() {
             return Vec::new();
         }
-        self.entry.live(TaskEvent::Queue { messages: Vec::new() });
-        taken
+        if !taken.is_empty() {
+            self.entry.live(TaskEvent::Queue { messages: Vec::new() });
+        }
+        // What the host learned while the job ran: a decided card, an act it ran.
+        let mut messages: Vec<UserMessage> = notes
             .iter()
-            .map(|message| {
-                self.entry.push(TaskEvent::UserMessage {
-                    text: message.text.clone(),
-                    attachments: message.attachments.clone(),
-                    steered: true,
-                });
-                let files =
-                    attachments::describe(self.manager.thread().dir(), &message.attachments);
-                let mut content = vec![Block::text(OWNER_THROUGH_DESK), Block::text(&message.text)];
-                content.extend(attachments::claude_content(&files));
-                UserMessage { content }
+            .map(|note| {
+                if note.owner {
+                    let text = note
+                        .text
+                        .strip_prefix(OWNER_THROUGH_DESK)
+                        .unwrap_or(&note.text)
+                        .trim()
+                        .to_owned();
+                    self.entry.push(TaskEvent::UserMessage {
+                        text,
+                        attachments: Vec::new(),
+                        steered: true,
+                    });
+                }
+                UserMessage { content: vec![Block::text(&note.text)] }
             })
-            .collect()
+            .collect();
+        if notes.iter().any(|note| !note.owner) {
+            self.entry.save();
+        }
+        messages.extend(taken.iter().map(|message| {
+            self.entry.push(TaskEvent::UserMessage {
+                text: message.text.clone(),
+                attachments: message.attachments.clone(),
+                steered: true,
+            });
+            let files = attachments::describe(self.manager.thread().dir(), &message.attachments);
+            let mut content = vec![Block::text(OWNER_THROUGH_DESK), Block::text(&message.text)];
+            content.extend(attachments::claude_content(&files));
+            UserMessage { content }
+        }));
+        messages
     }
 
     fn screen_use(&self, active: bool) {
@@ -313,28 +393,34 @@ impl Host for DeskHost {
     }
 
     async fn decide(&self, request: &ApprovalRequest) -> Decision {
-        let pending = self.manager.pending();
-        if pending.take_approved(pending::DESK, &request.action).is_some() {
+        let decisions = self.manager.decisions();
+        if !request.stored
+            && decisions
+                .take_approved(
+                    decisions::DESK,
+                    &decisions::call_sha256(&request.tool, &request.input),
+                    &request.action,
+                )
+                .is_some()
+        {
             return Decision::Allow;
         }
-        let card = pending.park(
-            pending::DESK,
-            Ask::Approval {
-                action: request.action.clone(),
-                reasons: request.reasons.clone(),
-                offer: None,
-            },
-        );
-        let event = TaskEvent::ApprovalRequested {
-            id: card.id,
-            action: request.action.clone(),
-            reasons: request.reasons.clone(),
-            offer: None,
-        };
-        announce_event(self.manager.activity(), "~thread", "Kairos", &event);
-        self.record(event);
-        self.manager.state_changed();
+        let open_before = decisions.open_for(decisions::DESK);
+        let card =
+            decisions.park(decisions::DESK, action_of(request, &self.manager.desk_workdir()));
+        if !open_before.iter().any(|open| open.id == card.id)
+            && let Some(event) = card_event(&card)
+        {
+            announce_event(self.manager.activity(), "~thread", "Kairos", &event);
+            self.record(event);
+            self.manager.state_changed();
+        }
         Decision::Parked(card.id)
+    }
+
+    fn granted(&self, request: &ApprovalRequest, grant: &str, ok: bool, output: &str) {
+        let ask = action_of(request, &self.manager.desk_workdir());
+        self.manager.decisions().record_granted(decisions::DESK, ask, grant, ok, output);
     }
 
     async fn ask(&self, _question: &str) -> Asked {

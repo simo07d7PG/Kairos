@@ -8,6 +8,7 @@ pub mod config;
 pub mod config_edit;
 pub mod connections;
 pub mod error;
+pub mod grants;
 pub mod logging;
 pub mod notify;
 pub mod policy;

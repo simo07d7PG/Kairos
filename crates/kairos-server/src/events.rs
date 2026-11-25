@@ -20,6 +20,8 @@ pub enum Status {
     WaitingApproval,
     /// Parked: a question (or the checkpoint) waits for the owner. Nothing runs meanwhile.
     WaitingAnswer,
+    /// The owner paused it: it stopped between two steps and keeps its place until he resumes.
+    Paused,
     Completed,
     /// Reported part of the work done, or said "done" with work still pending.
     Partial,
@@ -37,9 +39,16 @@ pub enum Status {
 }
 
 impl Status {
-    /// Not ended: running, in line, or parked on the owner.
+    /// Not ended: running, in line, paused, or parked on the owner.
     pub fn is_active(self) -> bool {
-        matches!(self, Self::Queued | Self::Running | Self::WaitingApproval | Self::WaitingAnswer)
+        matches!(
+            self,
+            Self::Queued
+                | Self::Running
+                | Self::WaitingApproval
+                | Self::WaitingAnswer
+                | Self::Paused
+        )
     }
 
     /// Parked on the owner: a card waits, and nothing runs.
@@ -89,8 +98,8 @@ pub enum TaskEvent {
     Waiting {
         reason: String,
     },
-    /// A card the owner answers: an action that waits for his yes. `id` is the card's number,
-    /// the same in the job's log and in the thread.
+    /// A card the owner answers: an act that waits for his yes (a decision record). `id` is
+    /// the record's number, the same in the job's log and in the thread.
     ApprovalRequested {
         #[cfg_attr(test, ts(type = "number"))]
         id: u64,
@@ -100,6 +109,24 @@ pub enum TaskEvent {
         /// What he may remember with the answer, if anything.
         #[serde(default)]
         offer: Option<RuleOfferView>,
+        /// `outward`, `irreversible`, ... (none on cards of earlier versions).
+        #[serde(default)]
+        #[cfg_attr(test, ts(optional = nullable))]
+        effect: Option<String>,
+        /// The exact call the card is drawn from: the tool and its input.
+        #[serde(default)]
+        #[cfg_attr(test, ts(optional = nullable))]
+        tool: Option<String>,
+        #[serde(default)]
+        #[cfg_attr(test, ts(optional = nullable, type = "unknown"))]
+        input: Option<serde_json::Value>,
+        /// "이런 건 앞으로 묻지 말고" can be offered: a grant may cover this kind of act.
+        #[serde(default)]
+        grantable: bool,
+        /// RFC 3339; the act expires unanswered then.
+        #[serde(default)]
+        #[cfg_attr(test, ts(optional = nullable))]
+        expires_at: Option<String>,
     },
     ApprovalResolved {
         #[cfg_attr(test, ts(type = "number"))]
@@ -108,6 +135,34 @@ pub enum TaskEvent {
         /// What he chose to remember with an approval.
         #[serde(default)]
         remember: Option<Remember>,
+        /// `card` or `typed` (a short yes in the thread).
+        #[serde(default)]
+        #[cfg_attr(test, ts(optional = nullable))]
+        by: Option<String>,
+        /// The grant he gave with the approval.
+        #[serde(default)]
+        #[cfg_attr(test, ts(optional = nullable))]
+        grant: Option<String>,
+    },
+    /// A decision changed state after his answer: `executing`, `done`, `failed`, `expired`,
+    /// `superseded` or `unknown`. `result` is what the act said when it ran.
+    Decision {
+        #[cfg_attr(test, ts(type = "number"))]
+        id: u64,
+        state: String,
+        #[serde(default)]
+        #[cfg_attr(test, ts(optional = nullable))]
+        result: Option<String>,
+    },
+    /// The changes of a report were undone (as far as they could be).
+    Undone {
+        /// The undo record: the job's id or `desk-<wake>`.
+        key: String,
+        report: UndoView,
+    },
+    /// He marked a report as seen.
+    Reviewed {
+        job: String,
     },
     /// An action that needs approval went ahead because a rule covers it.
     AutoApproved {
@@ -202,7 +257,61 @@ pub enum TaskEvent {
         /// `context_window`, `early_stop`, `empty`, `desk_limit`).
         #[serde(default)]
         reason: Option<String>,
+        /// The changes it recorded, which 되돌리기 can take back.
+        #[serde(default)]
+        #[cfg_attr(test, ts(optional = nullable))]
+        undo: Option<UndoRef>,
     },
+}
+
+/// A report's undo record, as the thread shows it.
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UndoRef {
+    pub key: String,
+    /// Changes that can be taken back.
+    #[cfg_attr(test, ts(type = "number"))]
+    pub reversible: usize,
+    /// Changes nothing can take back (commands, screen actions, outward acts).
+    #[cfg_attr(test, ts(type = "number"))]
+    pub unrecorded: usize,
+}
+
+/// One path in an undo's outcome.
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UndoItem {
+    /// `moved`, `copied`, `made`, `held`, `written` or `unrecorded`.
+    pub kind: String,
+    pub path: String,
+    /// Why it was left: `missing`, `changed`, `occupied`, `not_empty`, `failed`,
+    /// `not_reversible`.
+    #[cfg_attr(test, ts(optional = nullable))]
+    pub reason: Option<String>,
+}
+
+/// What an undo did.
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UndoView {
+    pub undone: Vec<UndoItem>,
+    pub skipped: Vec<UndoItem>,
+    pub not_reversible: Vec<UndoItem>,
+}
+
+impl From<kairos_tools::undo::Report> for UndoView {
+    fn from(report: kairos_tools::undo::Report) -> Self {
+        let items = |list: Vec<kairos_tools::undo::Item>| {
+            list.into_iter()
+                .map(|item| UndoItem { kind: item.kind, path: item.path, reason: item.reason })
+                .collect()
+        };
+        Self {
+            undone: items(report.undone),
+            skipped: items(report.skipped),
+            not_reversible: items(report.not_reversible),
+        }
+    }
 }
 
 impl TaskEvent {

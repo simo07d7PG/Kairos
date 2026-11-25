@@ -149,10 +149,12 @@ async fn requests_that_change_something_need_the_guard_secret_when_there_is_one(
     // Approving, changing settings, deleting a rule, starting a task: refused without the guard,
     // let through (to a 404 or other answer of their own) with it.
     for (method, path, body) in [
-        ("POST", "/api/pending/1/approve", Some(json!({"approved": true}))),
-        ("POST", "/api/pending/1/answer", Some(json!({"answer": "네"}))),
+        ("POST", "/api/decisions/1/approve", Some(json!({"approved": true}))),
+        ("POST", "/api/decisions/1/answer", Some(json!({"answer": "네"}))),
         ("PUT", "/api/config", Some(json!({"values": {}}))),
-        ("DELETE", "/api/rules/nope", None),
+        ("DELETE", "/api/grants/nope", None),
+        ("POST", "/api/undo/nope", None),
+        ("POST", "/api/held/1/empty", None),
         ("POST", "/api/thread/messages", Some(json!({"text": "hi"}))),
         ("PUT", "/api/key", Some(json!({"key": "x"}))),
         ("POST", "/api/security/changes/987654/resolve", Some(json!({"action": "keep"}))),
@@ -278,7 +280,7 @@ async fn the_security_settings_can_be_read_and_changed() {
 // ---- changes nobody announced ----
 
 fn rules_path(fixture: &Fixture) -> std::path::PathBuf {
-    fixture.data().join("approval-rules.json")
+    fixture.data().join("grants.json")
 }
 
 #[tokio::test]
@@ -301,7 +303,7 @@ async fn an_untrusted_change_can_be_viewed_restored_or_kept_through_the_api() {
     let (_, view) = call(&fixture.app, "GET", "/api/security", None, None).await;
     assert_eq!(view["open"][0]["id"], change.id);
     assert_eq!(view["open"][0]["kind"], "rules");
-    assert_eq!(view["open"][0]["kind_label"], "승인 규칙");
+    assert_eq!(view["open"][0]["kind_label"], "허락해 둔 것(권한)");
     assert_eq!(view["open"][0]["can_restore"], true);
 
     let (status, diff) =
@@ -404,18 +406,18 @@ async fn a_tamper_shows_in_the_timeline_notifies_even_in_quiet_hours_and_can_be_
     };
     let blocked = MockReply::Stream(message_stream(
         vec![json!({"type": "tool_use", "id": "toolu_r", "name": "report", "input": {
-            "status": "blocked", "did": "Asked first.", "evidence": [], "not_verified": [], "pending": ["A-1"], "files": []}})],
+            "status": "blocked", "did": "Asked first.", "evidence": [], "not_verified": [], "pending": ["D-1"], "files": []}})],
         "tool_use",
     ));
     let text = |t: &str| {
         MockReply::Stream(message_stream(vec![json!({"type": "text", "text": t})], "end_turn"))
     };
-    // Parked on the approval, then, once approved, the same call again.
+    // Parked on the approval; once approved, Kairos runs the stored call and the job resumes
+    // with its result.
     let server = MockServer::start(vec![
         shell(),
         blocked,
         text("waiting"),
-        shell(),
         kairos_llm::testing::report_reply(),
         text("done"),
     ])
@@ -446,7 +448,7 @@ async fn a_tamper_shows_in_the_timeline_notifies_even_in_quiet_hours_and_can_be_
         let (status, _) = call(
             &fixture.app,
             "POST",
-            &format!("/api/pending/{}/approve", request["id"]),
+            &format!("/api/decisions/{}/approve", request["id"]),
             Some(json!({"approved": true})),
             None,
         )

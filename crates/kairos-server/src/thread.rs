@@ -228,6 +228,40 @@ impl ThreadStore {
         all
     }
 
+    /// The card that is the last thing in the thread, if one is: nothing he or Kairos said, no
+    /// report and no note came after it. A card the desk raised counts from the end of the
+    /// desk's turn, since it is shown after the words of that turn.
+    pub fn last_card(&self) -> Option<u64> {
+        let inner = self.lock();
+        let mut last: Option<Option<u64>> = None;
+        let mut desk_card: Option<u64> = None;
+        for entry in inner.entries.iter().chain(inner.open.iter()) {
+            match (&entry.from, &entry.event) {
+                (Speaker::Desk, TaskEvent::ApprovalRequested { id, .. }) => desk_card = Some(*id),
+                (Speaker::Desk, TaskEvent::Finished { .. }) => {
+                    if let Some(id) = desk_card.take() {
+                        last = Some(Some(id));
+                    }
+                }
+                (_, TaskEvent::ApprovalRequested { id, .. })
+                | (_, TaskEvent::QuestionAsked { id, .. }) => last = Some(Some(*id)),
+                (Speaker::Owner, TaskEvent::UserMessage { .. })
+                | (Speaker::Job, TaskEvent::Finished { .. })
+                | (_, TaskEvent::Notice { .. })
+                | (_, TaskEvent::Tamper { .. }) => last = Some(None),
+                (Speaker::Desk, TaskEvent::Text { text }) if !text.trim().is_empty() => {
+                    last = Some(None)
+                }
+                _ => {}
+            }
+        }
+        // A desk turn still going: its card comes after what it is saying.
+        if desk_card.is_some() {
+            return None;
+        }
+        last.flatten()
+    }
+
     /// The last `count` messages in words: what the owner wrote, what Kairos said, the reports
     /// and questions of jobs. Oldest first.
     pub fn recent_said(&self, count: usize) -> Vec<Said> {
@@ -321,5 +355,62 @@ mod tests {
         assert!(!more);
         let recent = reloaded.recent_said(2);
         assert_eq!(recent.iter().map(|s| s.text.as_str()).collect::<Vec<_>>(), ["고마워", "또"]);
+    }
+
+    fn card(id: u64) -> TaskEvent {
+        TaskEvent::ApprovalRequested {
+            id,
+            action: "send".to_owned(),
+            reasons: Vec::new(),
+            offer: None,
+            effect: None,
+            tool: None,
+            input: None,
+            grantable: false,
+            expires_at: None,
+        }
+    }
+
+    fn ended() -> TaskEvent {
+        TaskEvent::Finished {
+            status: crate::events::Status::Completed,
+            message: String::new(),
+            answer: None,
+            transcript: None,
+            report: None,
+            reason: None,
+            undo: None,
+        }
+    }
+
+    #[test]
+    fn the_last_card_is_the_last_thing_said_and_a_desk_card_follows_its_turn() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let thread = ThreadStore::load(dir.path());
+        thread.append(Speaker::Owner, None, said("보내줘"));
+        thread.append(Speaker::Desk, None, card(1));
+        assert_eq!(thread.last_card(), None, "the desk is still talking");
+        thread.append(
+            Speaker::Desk,
+            None,
+            TaskEvent::Text { text: "허락해 주시면 보낼게요.".into() },
+        );
+        thread.append(Speaker::Desk, None, ended());
+        assert_eq!(thread.last_card(), Some(1));
+        thread.append(Speaker::Owner, None, said("내일 회의 몇 시지?"));
+        thread.append(
+            Speaker::Desk,
+            None,
+            TaskEvent::Text { text: "10시예요. 자료도 보낼까요?".into() },
+        );
+        thread.append(Speaker::Desk, None, ended());
+        assert_eq!(thread.last_card(), None, "a later prose question");
+        thread.append(Speaker::Job, Some("j"), card(2));
+        thread.append(
+            Speaker::Job,
+            Some("j"),
+            TaskEvent::Job { job: "j".into(), title: "t".into(), state: "waiting".into() },
+        );
+        assert_eq!(thread.last_card(), Some(2), "a state line is not an item");
     }
 }

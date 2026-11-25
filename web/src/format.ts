@@ -5,6 +5,7 @@ export const STATUS_LABEL: Record<Status, string> = {
   running: "진행 중",
   waiting_approval: "승인 대기",
   waiting_answer: "답변 대기",
+  paused: "쉬는 중",
   completed: "완료",
   partial: "일부 완료",
   blocked: "막힘",
@@ -108,7 +109,7 @@ export function actionLabel(action: string): string {
 
 /** What kind of file a tamper notice is about, in Korean. */
 export const TAMPER_KIND_LABEL: Record<string, string> = {
-  rules: "승인 규칙",
+  rules: "허락해 둔 것",
   schedules: "약속",
   config: "설정 파일",
   skills: "스킬",

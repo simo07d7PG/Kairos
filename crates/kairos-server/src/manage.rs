@@ -1,6 +1,6 @@
 //! Managing what Kairos remembers and learned, and what it spent: memory
 //! files, skills (with their change history and restore), the spending
-//! ledger and the stored "always allow" rules.
+//! ledger.
 //!
 //! The user's edits need no approval. They go through the same stores as
 //! Claude's tools, so paths are checked the same way and nothing outside the
@@ -23,7 +23,7 @@ use kairos_tools::{
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use crate::{AppState, error, rules_api::RuleItem};
+use crate::{AppState, error};
 
 fn rfc3339(time: SystemTime) -> String {
     chrono::DateTime::<chrono::Utc>::from(time).to_rfc3339()
@@ -761,18 +761,4 @@ pub async fn usage(State(state): State<AppState>, Query(query): Query<UsageQuery
         total_usd,
         top_tasks: top,
     })
-}
-
-// ----- rules -----
-
-pub async fn rules_list(State(state): State<AppState>) -> Json<Vec<RuleItem>> {
-    Json(state.tasks().rules().list().into_iter().map(RuleItem::from).collect())
-}
-
-pub async fn rules_delete(State(state): State<AppState>, UrlPath(id): UrlPath<String>) -> Response {
-    match state.tasks().rules().delete(&id) {
-        Ok(true) => StatusCode::NO_CONTENT.into_response(),
-        Ok(false) => not_found("해당 규칙이 없습니다."),
-        Err(failure) => io_failure(&failure.to_string()),
-    }
 }

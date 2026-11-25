@@ -7,6 +7,7 @@ import { About } from "./About";
 import { AppOptions } from "./AppOptions";
 import { Connections } from "./Connections";
 import { DATE_GROUPS, dateGroup, displayTitle, formatDateTime } from "./format";
+import { Held } from "./Held";
 import { Icon, type IconName } from "./icons";
 import { KeyForm } from "./KeyForm";
 import { NotesEditor } from "./NotesEditor";
@@ -26,6 +27,7 @@ export type DrawerPage =
   | "key"
   | "usage"
   | "records"
+  | "held"
   | "memory"
   | "skills"
   | "app"
@@ -45,6 +47,7 @@ const TITLE: Record<DrawerPage, string> = {
   key: "API 키",
   usage: "쓴 돈",
   records: "기록",
+  held: "보관함",
   memory: "메모 고치기",
   skills: "배운 방법 고치기",
   app: "앱",
@@ -100,6 +103,7 @@ export function Drawer({ info, records, initial, onClose, onChanged, onAuthError
           {row("key", "key", info ? (info.api_key ? "있어요" : "없어요") : undefined)}
           {row("usage", "chart")}
           {row("records", "list", `${records.length}개`)}
+          {row("held", "archive")}
           {row("memory", "bookmark")}
           {row("skills", "book")}
           {row("app", "bell")}
@@ -116,6 +120,8 @@ export function Drawer({ info, records, initial, onClose, onChanged, onAuthError
     );
   } else if (!info) {
     body = <p className="hint">불러오는 중…</p>;
+  } else if (page === "held") {
+    body = <Held onAuthError={onAuthError} />;
   } else if (page === "permissions") {
     body = <Permissions onAuthError={onAuthError} />;
   } else if (page === "security") {

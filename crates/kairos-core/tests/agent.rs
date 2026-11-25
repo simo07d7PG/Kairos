@@ -229,6 +229,11 @@ async fn completes_a_task_with_the_editor_and_shell() {
         tool_names,
         [
             json!("ask_user"),
+            json!("file_copy"),
+            json!("file_hold"),
+            json!("file_mkdir"),
+            json!("file_move"),
+            json!("file_rename"),
             json!("notify"),
             json!("read_file"),
             json!("report"),
@@ -278,28 +283,26 @@ async fn completes_a_task_with_the_editor_and_shell() {
 }
 
 #[tokio::test]
-async fn declined_deletion_does_not_run() {
+async fn a_deleting_command_is_refused_with_a_pointer_to_file_hold() {
     let fixture = fixture();
     fs::write(fixture.workdir.join("keep.txt"), "important").expect("write");
+    let command = if cfg!(windows) { "Remove-Item keep.txt" } else { "rm keep.txt" };
     let server = MockServer::start(vec![
-        MockReply::Stream(message_stream(vec![shell("toolu_rm", "rm keep.txt")], "tool_use")),
+        MockReply::Stream(message_stream(vec![shell("toolu_rm", command)], "tool_use")),
         kairos_llm::testing::report_reply(),
         MockReply::Stream(message_stream(vec![text("I could not delete it.")], "end_turn")),
     ])
     .await;
-    let host = TestHost::default();
+    let host = TestHost::allowing();
 
     let report = run(&fixture, &server, &host, "Delete keep.txt").await;
 
     assert!(matches!(report.outcome, Outcome::Completed { .. }));
-    assert!(fixture.workdir.join("keep.txt").exists(), "declined command must not run");
-    let approvals = host.approvals();
-    assert_eq!(approvals.len(), 1);
-    assert!(approvals[0].action.ends_with("rm keep.txt"), "{:?}", approvals[0]);
-    assert_eq!(approvals[0].reasons, ["delete"]);
+    assert!(fixture.workdir.join("keep.txt").exists(), "a deleting command never runs");
+    assert!(host.approvals().is_empty(), "refused, not asked: even a yes would not run it");
     let results = tool_results(&server.requests()[1].body);
     assert_eq!(results[0]["is_error"], true);
-    assert!(results[0]["content"].as_str().expect("content").contains("declined"));
+    assert!(results[0]["content"].as_str().expect("content").contains("file_hold"));
 }
 
 #[tokio::test]
@@ -322,8 +325,10 @@ async fn ask_mode_reviews_every_command() {
 }
 
 #[tokio::test]
-async fn writing_outside_the_workdir_needs_approval() {
+async fn a_write_outside_the_workdir_runs_alone_and_can_be_undone() {
     let fixture = fixture();
+    let outside = fixture.workdir.parent().expect("parent").join("outside.txt");
+    fs::write(&outside, "before").expect("write");
     let server = MockServer::start(vec![
         MockReply::Stream(message_stream(
             vec![editor(json!({"command": "create", "path": "../outside.txt", "file_text": "x"}))],
@@ -333,13 +338,17 @@ async fn writing_outside_the_workdir_needs_approval() {
         MockReply::Stream(message_stream(vec![text("written")], "end_turn")),
     ])
     .await;
-    let host = TestHost::allowing();
-    run(&fixture, &server, &host, "Write outside").await;
+    let host = TestHost::default();
+    let report = run(&fixture, &server, &host, "Write outside").await;
 
-    let approvals = host.approvals();
-    assert_eq!(approvals.len(), 1);
-    assert_eq!(approvals[0].reasons, ["writes outside the working directory"]);
-    assert!(fixture.workdir.parent().expect("parent").join("outside.txt").exists());
+    assert!(host.approvals().is_empty(), "a reversible write asks nothing");
+    assert_eq!(fs::read_to_string(&outside).expect("read"), "x");
+    let id = report.task_dir.file_name().expect("id").to_string_lossy().into_owned();
+    let record = kairos_tools::undo::path_for(&fixture.dirs.root, &id);
+    let held = kairos_tools::held::HeldStore::new(&fixture.dirs.root);
+    let undone = kairos_tools::undo::undo(&record, &held, "owner").expect("undo");
+    assert_eq!(undone.undone.len(), 1, "{undone:?}");
+    assert_eq!(fs::read_to_string(&outside).expect("read"), "before");
 }
 
 #[tokio::test]

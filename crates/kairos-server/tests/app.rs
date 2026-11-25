@@ -586,14 +586,15 @@ async fn approvals_questions_and_the_end_of_a_task_reach_the_event_stream() {
     let server = MockServer::start(vec![
         tool_reply("q1", "ask_user", json!({"question": "Which year?"})),
         text_reply("Waiting for the answer."),
-        tool_reply("s1", "shell", json!({"command": "rm -rf build"})),
+        // Code on the command line that cannot be checked always asks.
+        tool_reply("s1", "shell", json!({"command": "python -c \"import mylib; mylib.run()\""})),
         tool_reply(
             "r1",
             "report",
-            json!({"status": "blocked", "did": "Asked to delete build.", "evidence": [], "not_verified": [], "pending": ["A-2"], "files": []}),
+            json!({"status": "blocked", "did": "Asked to run it.", "evidence": [], "not_verified": [], "pending": ["D-2"], "files": []}),
         ),
         text_reply("Waiting for the approval."),
-        // Declined: the resumed run leaves the folder alone.
+        // Declined: the resumed run leaves it.
         text_reply("Cleaned."),
     ])
     .await;
@@ -606,7 +607,7 @@ async fn approvals_questions_and_the_end_of_a_task_reach_the_event_stream() {
     let (status, _) = api(
         &fixture.app,
         "POST",
-        &format!("/api/pending/{request}/answer"),
+        &format!("/api/decisions/{request}/answer"),
         Some(json!({"answer": "2026"})),
     )
     .await;
@@ -616,7 +617,7 @@ async fn approvals_questions_and_the_end_of_a_task_reach_the_event_stream() {
     let (status, _) = api(
         &fixture.app,
         "POST",
-        &format!("/api/pending/{request}/approve"),
+        &format!("/api/decisions/{request}/approve"),
         Some(json!({"approved": false})),
     )
     .await;
@@ -628,7 +629,7 @@ async fn approvals_questions_and_the_end_of_a_task_reach_the_event_stream() {
     assert_eq!(kinds, ["question", "approval", "finished"], "{seen:?}");
     assert!(seen.iter().all(|n| n.show && n.task_id == id));
     assert_eq!(seen[0].text, "Which year?");
-    assert!(seen[1].text.contains("rm -rf build"));
+    assert!(seen[1].text.contains("mylib.run()"));
 }
 
 #[tokio::test]

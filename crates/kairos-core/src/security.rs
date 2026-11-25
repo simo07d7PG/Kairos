@@ -16,8 +16,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     config::{self, DataDirs},
+    grants,
     proactive::schedules,
-    rules,
 };
 
 const LOG_FILE: &str = "security-log.jsonl";
@@ -32,7 +32,7 @@ pub fn config_file() -> Option<PathBuf> {
 /// The files and folders watched for unexplained changes.
 pub fn watched(dirs: &DataDirs, config_file: Option<&Path>) -> Vec<(Kind, PathBuf)> {
     let mut list = vec![
-        (Kind::Rules, dirs.root.join(rules::FILE)),
+        (Kind::Rules, dirs.root.join(grants::FILE)),
         (Kind::Schedules, dirs.root.join(schedules::FILE)),
         (Kind::Skills, dirs.skills.clone()),
         (Kind::Memory, dirs.memories.clone()),

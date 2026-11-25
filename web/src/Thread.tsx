@@ -7,7 +7,8 @@ import { SentAttachments } from "./Attachments";
 import { AutoApprovedLine } from "./Cards";
 import { ChangeActions } from "./ChangeActions";
 import { CopyButton } from "./CodeBlock";
-import { MISMATCH_LABEL, actionLabel, describeRule } from "./format";
+import { DecisionCard } from "./Decision";
+import { MISMATCH_LABEL } from "./format";
 import { Icon } from "./icons";
 import { Markdown } from "./Markdown";
 import { Mark, Seal } from "./Mark";
@@ -23,14 +24,15 @@ import {
   doingOf,
   jobAnchor,
   jobLines,
+  needsLook,
   outcomeLabel,
   outcomeOf,
+  reportAnchor,
   type Message,
-  type Resolution,
 } from "./threadView";
 import type { Item, Step } from "./timeline";
 import { ACTIVE, RESUMABLE, type AttachmentInfo, type ChangedFile, type Remember, type ReportView, type Status, type ThreadState } from "./types";
-import { approvalNoun, approvalSentences } from "./words";
+import { UndoBar } from "./Undo";
 
 /** The thread's own attachments and files are served under this id. */
 export const THREAD = "thread";
@@ -39,13 +41,20 @@ export const THREAD = "thread";
 const CARD_TOOLS: ReadonlySet<string> = new Set(["ask_user", "update_plan", "report"]);
 
 export interface ThreadActions {
-  approve: (id: number, approved: boolean, remember?: Remember) => void;
+  approve: (id: number, approved: boolean, choice?: { grant?: boolean; remember?: Remember }) => void;
   /** Puts the composer in reply mode for this question. */
   reply: (id: number, question: string) => void;
   skip: (id: number) => void;
   openJob: (job: string) => void;
   stop: (job: string) => void;
+  pause: (job: string) => void;
   resume: (job: string) => void;
+  /** One place earlier (-1) or later (1) in line. */
+  move: (job: string, by: number) => void;
+  /** 되돌리기: takes a report's changes back. */
+  undo: (key: string) => Promise<unknown>;
+  /** He has seen a report. */
+  reviewed: (job: string) => void;
   preview: (taskId: string, target: PreviewTarget) => void;
   openScreen: (taskId: string, file: string, all: string[]) => void;
 }
@@ -113,6 +122,7 @@ export function Thread({ messages, state, hasMore, loadingOlder, onLoadOlder, da
   }, [focus]);
 
   const open = useMemo(() => new Set((state?.pending ?? []).map((card) => card.id)), [state]);
+  const typed = useMemo(() => new Set((state?.pending ?? []).filter((card) => card.typed).map((card) => card.id)), [state]);
   const jobs = useMemo(() => new Map(jobLines(state).map((line) => [line.view.id, line])), [state]);
   const reports = useMemo(() => {
     const last = new Map<string, Extract<Message, { kind: "report" }>>();
@@ -172,6 +182,9 @@ export function Thread({ messages, state, hasMore, loadingOlder, onLoadOlder, da
             report={reports.get(message.job) ?? null}
             onOpen={() => actions.openJob(message.job)}
             onStop={() => actions.stop(message.job)}
+            onPause={() => actions.pause(message.job)}
+            onResume={() => actions.resume(message.job)}
+            onMove={(by) => actions.move(message.job, by)}
           />
           </Slot>,
         );
@@ -183,10 +196,13 @@ export function Thread({ messages, state, hasMore, loadingOlder, onLoadOlder, da
       case "approval":
         nodes.push(
           <Slot key={message.key}>
-          <ApprovalMessage
+          <DecisionCard
             message={message}
+            anchor={cardAnchor(message.id)}
             waiting={message.resolved === null && open.has(message.id)}
-            onAnswer={(approved, remember) => actions.approve(message.id, approved, remember)}
+            typed={typed.has(message.id)}
+            from={<From jobTitle={message.jobTitle} />}
+            onAnswer={(approved, choice) => actions.approve(message.id, approved, choice)}
           />
           </Slot>,
         );
@@ -212,9 +228,12 @@ export function Thread({ messages, state, hasMore, loadingOlder, onLoadOlder, da
           <ReportMessage
             message={message}
             canResume={latest && !active && RESUMABLE.has(message.status)}
+            canReview={latest && !active && !message.reviewed && needsLook(message.status)}
             onResume={() => actions.resume(message.job)}
             onOpen={() => actions.openJob(message.job)}
             onPreview={(target) => actions.preview(message.job, target)}
+            onUndo={actions.undo}
+            onReviewed={() => actions.reviewed(message.job)}
           />
           </Slot>,
         );
@@ -438,7 +457,14 @@ function DeskMessage({
   doing: string;
   actions: ThreadActions;
 }) {
-  const said = message.items.some((item) => (item.kind === "text" && item.text.trim()) || item.kind === "files" || item.kind === "tool" || item.kind === "result");
+  // A turn that only parked a card says nothing of its own: the card follows it.
+  const said = message.items.some(
+    (item) =>
+      (item.kind === "text" && item.text.trim()) ||
+      item.kind === "files" ||
+      item.kind === "tool" ||
+      (item.kind === "result" && item.status !== "completed" && item.status !== "needs_confirmation"),
+  );
   if (!said && !live) return null;
   return (
     <article className="k-turn">
@@ -455,6 +481,7 @@ function DeskMessage({
           onOpenScreen={(file, all) => actions.openScreen(THREAD, file, all)}
         />
         {live && <LiveLine text={doing} />}
+        {!live && message.undo && <UndoBar undo={message.undo} onUndo={actions.undo} />}
       </div>
     </article>
   );
@@ -496,12 +523,18 @@ function JobCard({
   report,
   onOpen,
   onStop,
+  onPause,
+  onResume,
+  onMove,
 }: {
   message: Extract<Message, { kind: "job" }>;
   line: ReturnType<typeof jobLines>[number] | null;
   report: Extract<Message, { kind: "report" }> | null;
   onOpen: () => void;
   onStop: () => void;
+  onPause: () => void;
+  onResume: () => void;
+  onMove: (by: number) => void;
 }) {
   const ended = !line && report;
   const state = line ? line.doing : report ? outcomeLabel(report.status) : "끝났어요";
@@ -526,16 +559,67 @@ function JobCard({
         <button type="button" className="k-btn is-small" onClick={onOpen}>
           {line ? "하는 일 보기" : "자세히"}
         </button>
+        {line && <JobControls line={line} onPause={onPause} onResume={onResume} onMove={onMove} />}
         {line && <StopButton onStop={onStop} label={line.view.status === "queued" ? "빼기" : "중지"} />}
       </div>
     </section>
   );
 }
 
+/** Pause, resume, and a place in line: what a job not ended can be asked. */
+export function JobControls({
+  line,
+  onPause,
+  onResume,
+  onMove,
+}: {
+  line: ReturnType<typeof jobLines>[number];
+  onPause: () => void;
+  onResume: () => void;
+  onMove: (by: number) => void;
+}) {
+  const status = line.view.status;
+  if (status === "paused" || (status === "running" && line.view.pausing)) {
+    return (
+      <button type="button" className="k-btn is-small" onClick={onResume}>
+        <Icon name="play" size={14} />
+        {status === "paused" ? "이어서 하기" : "쉬지 않기"}
+      </button>
+    );
+  }
+  if (status === "running") {
+    return (
+      <button type="button" className="k-btn is-small" onClick={onPause} title="지금 단계가 끝나면 쉬어요. 자리는 그대로예요.">
+        <Icon name="pause" size={14} />
+        쉬기
+      </button>
+    );
+  }
+  if (status === "queued") {
+    return (
+      <>
+        <button type="button" className="k-icon-btn is-small" onClick={() => onMove(-1)} aria-label="앞으로" title="차례를 앞으로">
+          <Icon name="arrowUp" size={15} />
+        </button>
+        <button type="button" className="k-icon-btn is-small" onClick={() => onMove(1)} aria-label="뒤로" title="차례를 뒤로">
+          <Icon name="arrowDown" size={15} />
+        </button>
+        <button type="button" className="k-btn is-small" onClick={onPause} title="차례에서 잠시 빼 둬요">
+          <Icon name="pause" size={14} />
+          쉬기
+        </button>
+      </>
+    );
+  }
+  return null;
+}
+
 const JOBLINE_WORDS: Record<string, (title: string) => string> = {
   started: (title) => `‘${title}’ 일을 시작했어요`,
   resumed: (title) => `‘${title}’ 일을 이어서 해요`,
   told: (title) => `말씀을 ‘${title}’ 일에 그대로 전했어요`,
+  pausing: (title) => `‘${title}’ 일은 지금 단계가 끝나면 쉬어요`,
+  paused: (title) => `‘${title}’ 일을 쉬게 했어요. 자리는 그대로예요`,
 };
 
 function JobLineView({ message }: { message: Extract<Message, { kind: "jobline" }> }) {
@@ -575,117 +659,6 @@ export function StopButton({ onStop, label = "중지" }: { onStop: () => void; l
 
 function When({ at }: { at: number }) {
   return at > 0 ? <time className="num">{clock(at)}</time> : null;
-}
-
-function ApprovalMessage({
-  message,
-  waiting,
-  onAnswer,
-}: {
-  message: Extract<Message, { kind: "approval" }>;
-  waiting: boolean;
-  onAnswer: (approved: boolean, remember?: Remember) => void;
-}) {
-  const [more, setMore] = useState(false);
-  const [details, setDetails] = useState(false);
-  const anchor = cardAnchor(message.id);
-  const checkpoint = message.reasons.includes("checkpoint");
-  const resolved: Resolution | null = message.resolved;
-  if (!waiting) {
-    const approved = resolved?.approved ?? null;
-    let verdict: string;
-    if (checkpoint) verdict = approved === true ? "계속하기로 하셨어요" : approved === false ? "그만하기로 하셨어요" : "답을 받기 전에 끝났어요";
-    else
-      verdict =
-        approved === true
-          ? `허용하셨어요${resolved?.remember === "task" ? ". 이 일에서는 다시 묻지 않아요" : resolved?.remember === "always" ? ". 앞으로 같은 일은 묻지 않아요" : ""}`
-          : approved === false
-            ? "거절하셨어요"
-            : "답을 받기 전에 끝났어요";
-    return (
-      <div id={anchor} className="k-ask is-resolved">
-        <div className="k-verdict">
-          <Seal label={approved === true ? (checkpoint ? "계속" : "허용") : approved === false ? (checkpoint ? "그만" : "거절") : "종료"} muted={approved !== true} />
-          <span>
-            {checkpoint ? message.action : approvalNoun(message)} · {verdict}
-            {resolved && resolved.at > 0 ? ` (${clock(resolved.at)})` : ""}
-          </span>
-          {!checkpoint && (
-            <button type="button" className="k-link" aria-expanded={details} onClick={() => setDetails((value) => !value)}>
-              {details ? "접기" : "자세히"}
-            </button>
-          )}
-        </div>
-        {details && <pre className="k-raw">{actionLabel(message.action)}</pre>}
-      </div>
-    );
-  }
-  if (checkpoint) {
-    return (
-      <div id={anchor} className="k-ask is-open" role="group" aria-label="계속할지 확인">
-        <p className="k-kind">
-          <Icon name="clock" size={16} />
-          계속할까요?
-          <From jobTitle={message.jobTitle} />
-          <When at={message.at} />
-        </p>
-        <p className="k-ask-text">{message.action}</p>
-        <div className="k-acts">
-          <button type="button" className="k-btn is-primary" onClick={() => onAnswer(true)}>
-            계속하기
-          </button>
-          <button type="button" className="k-btn" onClick={() => onAnswer(false)}>
-            그만하기
-          </button>
-        </div>
-      </div>
-    );
-  }
-  const offer = message.offer;
-  const described = offer ? describeRule(offer.rule) : null;
-  return (
-    <div id={anchor} className="k-ask is-open" role="group" aria-label="허락 요청">
-      <p className="k-kind">
-        <Icon name="stamp" size={16} />
-        허락해 주세요
-        <From jobTitle={message.jobTitle} />
-        <When at={message.at} />
-      </p>
-      <p className="k-ask-text">{approvalSentences(message).join(". ")}.</p>
-      <button type="button" className="k-link k-raw-toggle" aria-expanded={details} onClick={() => setDetails((value) => !value)}>
-        {details ? "실행할 내용 접기" : "실행할 내용 보기"}
-      </button>
-      {details && <pre className="k-raw" aria-label="실제로 실행할 내용">{actionLabel(message.action)}</pre>}
-      <div className="k-acts">
-        <button type="button" className="k-btn is-primary" onClick={() => onAnswer(true)}>
-          허용
-        </button>
-        <button type="button" className="k-btn" onClick={() => onAnswer(false)}>
-          거절
-        </button>
-        {offer && described && (
-          <button type="button" className="k-link" aria-expanded={more} onClick={() => setMore((value) => !value)}>
-            다른 선택
-          </button>
-        )}
-      </div>
-      {more && offer && described && (
-        <div className="k-more" role="group" aria-label="다른 선택">
-          <button type="button" className="k-btn is-quiet" onClick={() => onAnswer(true, "task")}>
-            이 일에서는 묻지 않고 허용
-          </button>
-          {offer.always && (
-            <button type="button" className="k-btn is-quiet" onClick={() => onAnswer(true, "always")}>
-              앞으로 늘 허용
-            </button>
-          )}
-          <p className="k-more-note">
-            늘 허용하면: {described.kind} <code>{described.what}</code>. {described.limits}
-          </p>
-        </div>
-      )}
-    </div>
-  );
 }
 
 function QuestionMessage({
@@ -888,27 +861,41 @@ export function ReportBody({
 function ReportMessage({
   message,
   canResume,
+  canReview,
   onResume,
   onOpen,
   onPreview,
+  onUndo,
+  onReviewed,
 }: {
   message: Extract<Message, { kind: "report" }>;
   canResume: boolean;
+  canReview: boolean;
   onResume: () => void;
   onOpen: () => void;
   onPreview: (target: PreviewTarget) => void;
+  onUndo: (key: string) => Promise<unknown>;
+  onReviewed: () => void;
 }) {
   return (
-    <section className={`k-report is-${outcomeOf(message.status)}`} aria-label={`결과: ${outcomeLabel(message.status)}`}>
+    <section id={reportAnchor(message.seq)} className={`k-report is-${outcomeOf(message.status)}`} aria-label={`결과: ${outcomeLabel(message.status)}`}>
       <p className="k-report-of">
         <span>{message.title}</span>
         <time className="num">{clock(message.at)}</time>
       </p>
       <ReportBody status={message.status} message={message.message} report={message.report} onPreview={onPreview} />
+      {message.undo?.done && <UndoBar undo={message.undo} onUndo={onUndo} />}
       <div className="k-acts">
+        {message.undo && !message.undo.done && <UndoBar undo={message.undo} onUndo={onUndo} />}
         {canResume && (
           <button type="button" className="k-btn is-primary" onClick={onResume}>
             이어서 하기
+          </button>
+        )}
+        {canReview && (
+          <button type="button" className="k-btn is-small" onClick={onReviewed}>
+            <Icon name="check" size={14} />
+            확인했어요
           </button>
         )}
         <button type="button" className="k-btn is-small" onClick={onOpen}>

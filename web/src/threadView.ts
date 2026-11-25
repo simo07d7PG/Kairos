@@ -17,6 +17,8 @@ import type {
   TaskEvent,
   ThreadEntry,
   ThreadState,
+  UndoRef,
+  UndoView,
 } from "./types";
 
 export function atMs(at: string): number {
@@ -58,7 +60,25 @@ export interface Resolution {
   approved: boolean | null;
   remember: Remember | null;
   answer: string | null;
+  /** `card` or `typed`. */
+  by: string | null;
+  /** The grant he gave with it. */
+  grant: string | null;
   at: number;
+}
+
+/** Where a decision went after his answer: `executing`, `done`, `failed`, `expired`,
+ *  `superseded` or `unknown`, with what the act said. */
+export interface DecisionState {
+  state: string;
+  result: string | null;
+  at: number;
+}
+
+/** A report's undo: what it recorded, and how 되돌리기 went once pressed. */
+export interface UndoInfo {
+  ref: UndoRef;
+  done: { view: UndoView; at: number } | null;
 }
 
 interface Base {
@@ -75,7 +95,7 @@ interface FromJob {
 
 export type Message =
   | (Base & { kind: "owner"; text: string; attachments: AttachmentInfo[] })
-  | (Base & { kind: "desk"; items: Item[]; finished: boolean })
+  | (Base & { kind: "desk"; items: Item[]; finished: boolean; undo: UndoInfo | null })
   | (Base & { kind: "job"; job: string; title: string })
   | (Base & { kind: "jobline"; job: string; title: string; state: string })
   | (Base &
@@ -85,7 +105,15 @@ export type Message =
         action: string;
         reasons: string[];
         offer: RuleOffer | null;
+        /** `outward`, `irreversible`, ... (none on cards of earlier versions). */
+        effect: string | null;
+        /** The exact call the card is drawn from. */
+        tool: string | null;
+        input: unknown;
+        grantable: boolean;
+        expiresAt: number | null;
         resolved: Resolution | null;
+        decision: DecisionState | null;
       })
   | (Base & FromJob & { kind: "question"; id: number; question: string; resolved: Resolution | null })
   | (Base & {
@@ -96,6 +124,8 @@ export type Message =
       message: string;
       report: ReportView | null;
       reason: string | null;
+      undo: UndoInfo | null;
+      reviewed: boolean;
     })
   | (Base & FromJob & { kind: "note"; title: string; body: string })
   | (Base & FromJob & { kind: "tamper"; id: number; fileKind: string; files: string[]; canRestore: boolean; outcome: "kept" | "restored" | null });
@@ -124,26 +154,43 @@ function deskStep(event: TaskEvent): boolean {
 export function messagesOf(entries: readonly ThreadEntry[]): Message[] {
   const titles = new Map<string, string>();
   const resolved = new Map<number, Resolution>();
+  const decisions = new Map<number, DecisionState>();
   const tampers = new Map<number, "kept" | "restored">();
+  const undone = new Map<string, { view: UndoView; at: number }>();
+  const reviewed = new Set<string>();
   for (const entry of entries) {
     const event = entry.event;
     const at = atMs(entry.at);
     if (event.type === "job") titles.set(event.job, event.title);
     else if (event.type === "approval_resolved")
-      resolved.set(event.id, { approved: event.approved, remember: event.remember ?? null, answer: null, at });
-    else if (event.type === "question_answered") resolved.set(event.id, { approved: null, remember: null, answer: event.answer, at });
+      resolved.set(event.id, {
+        approved: event.approved,
+        remember: event.remember ?? null,
+        answer: null,
+        by: event.by ?? null,
+        grant: event.grant ?? null,
+        at,
+      });
+    else if (event.type === "question_answered")
+      resolved.set(event.id, { approved: null, remember: null, answer: event.answer, by: null, grant: null, at });
+    else if (event.type === "decision") decisions.set(event.id, { state: event.state, result: event.result ?? null, at });
     else if (event.type === "tamper_resolved") tampers.set(event.id, event.outcome === "restored" ? "restored" : "kept");
+    else if (event.type === "undone") undone.set(event.key, { view: event.report, at });
+    else if (event.type === "reviewed") reviewed.add(event.job);
   }
+  const undoOf = (ref: UndoRef | null | undefined): UndoInfo | null => (ref ? { ref, done: undone.get(ref.key) ?? null } : null);
 
   const out: Message[] = [];
   let turn: { key: string; seq: number; at: number } | null = null;
   let timeline = emptyTimeline;
+  let turnUndo: UndoInfo | null = null;
   // What comes while the desk is mid-turn (the job it just started, his next words) is shown
   // after that turn, so a turn is never cut in two.
   let held: ThreadEntry[] = [];
   const close = (finished: boolean) => {
-    if (turn) out.push({ kind: "desk", key: turn.key, seq: turn.seq, at: turn.at, items: timeline.items, finished });
+    if (turn) out.push({ kind: "desk", key: turn.key, seq: turn.seq, at: turn.at, items: timeline.items, finished, undo: turnUndo });
     turn = null;
+    turnUndo = null;
     timeline = emptyTimeline;
     const later = held;
     held = [];
@@ -162,7 +209,7 @@ export function messagesOf(entries: readonly ThreadEntry[]): Message[] {
         break;
       case "job":
         if (event.state === "queued") out.push({ ...base, kind: "job", job: event.job, title: event.title });
-        else if (event.state === "started" || event.state === "resumed" || event.state === "told")
+        else if (["started", "resumed", "told", "pausing", "paused"].includes(event.state))
           out.push({ ...base, kind: "jobline", job: event.job, title: event.title, state: event.state });
         break;
       case "approval_requested":
@@ -175,7 +222,13 @@ export function messagesOf(entries: readonly ThreadEntry[]): Message[] {
           action: event.action,
           reasons: event.reasons,
           offer: event.offer ?? null,
+          effect: event.effect ?? null,
+          tool: event.tool ?? null,
+          input: event.input ?? null,
+          grantable: event.grantable ?? false,
+          expiresAt: event.expires_at ? atMs(event.expires_at) : null,
           resolved: resolved.get(event.id) ?? null,
+          decision: decisions.get(event.id) ?? null,
         });
         break;
       case "question_asked":
@@ -192,6 +245,8 @@ export function messagesOf(entries: readonly ThreadEntry[]): Message[] {
             message: event.message,
             report: event.report ?? null,
             reason: event.reason ?? null,
+            undo: undoOf(event.undo),
+            reviewed: reviewed.has(job),
           });
         break;
       case "notice":
@@ -220,7 +275,10 @@ export function messagesOf(entries: readonly ThreadEntry[]): Message[] {
     if (entry.from === "desk" && deskStep(event)) {
       if (!turn) turn = { key: `d${entry.seq}`, seq: entry.seq, at: atMs(entry.at) };
       timeline = apply(timeline, event);
-      if (event.type === "finished") close(true);
+      if (event.type === "finished") {
+        turnUndo = undoOf(event.undo);
+        close(true);
+      }
       continue;
     }
     if (turn) held.push(entry);
@@ -249,6 +307,7 @@ export const OUTCOME_LABEL: Partial<Record<Status, string>> = {
   needs_confirmation: "확인 필요",
   stopped: "멈춤",
   interrupted: "멈춤",
+  paused: "쉬는 중",
   failed: "끝내지 못함",
   refused: "하지 않음",
   budget_exceeded: "한도에 닿아 멈춤",
@@ -289,9 +348,10 @@ export function reportLine(report: ReportView | null, status: Status): string {
 // 확인이 필요해요: the server's open cards, each pointing at the message that raised it.
 
 export interface Need {
+  /** The card's number; for a report, its entry's number. */
   id: number;
   label: string;
-  kind: "approval" | "question" | "checkpoint";
+  kind: "approval" | "question" | "checkpoint" | "report";
   title: string;
   /** The job it is for; none for the desk's own. */
   job: string | null;
@@ -303,11 +363,37 @@ export function needsOf(state: ThreadState | null, messages: readonly Message[],
   if (!state) return [];
   const reasons = new Map<number, string[]>();
   for (const message of messages) if (message.kind === "approval") reasons.set(message.id, message.reasons);
-  return state.pending.map((card: PendingView) => {
+  const cards: Need[] = state.pending.map((card: PendingView) => {
     const kind = card.kind === "question" ? "question" : card.kind === "checkpoint" ? "checkpoint" : "approval";
-    const title = kind === "approval" ? describe(reasons.get(card.id) ?? [], card.text) : headline(card.text, 60);
+    const title = kind === "approval" ? describe(reasons.get(card.id) ?? card.reasons, card.text) : headline(card.text, 60);
     return { id: card.id, label: card.label, kind, title, job: card.job ?? null, jobTitle: card.job_title ?? null, at: atMs(card.created_at) };
   });
+  // A job's last report that did not come out done waits until he has seen it.
+  const active = new Set(state.jobs.map((job) => job.id));
+  const last = new Map<string, Extract<Message, { kind: "report" }>>();
+  for (const message of messages) if (message.kind === "report") last.set(message.job, message);
+  const reports: Need[] = [...last.values()]
+    .filter((report) => !active.has(report.job) && !report.reviewed && needsLook(report.status))
+    .map((report) => ({
+      id: report.seq,
+      label: "",
+      kind: "report",
+      title: `${outcomeLabel(report.status)}: ${headline(report.title, 40)}`,
+      job: report.job,
+      jobTitle: null,
+      at: report.at,
+    }));
+  return [...cards, ...reports];
+}
+
+/** A report he should look at: not done, and not ended on his own word. */
+export function needsLook(status: Status): boolean {
+  return !["completed", "stopped", "interrupted", "paused"].includes(status);
+}
+
+/** Where a report is in the thread, for jumping to it. */
+export function reportAnchor(seq: number): string {
+  return `k-report-${seq}`;
 }
 
 // ---------------------------------------------------------------------------------------
@@ -342,6 +428,7 @@ export interface JobLine {
   doing: string;
   progress: PlanProgress | null;
   waiting: "approval" | "question" | null;
+  paused: boolean;
 }
 
 export function jobLines(state: ThreadState | null): JobLine[] {
@@ -351,10 +438,12 @@ export function jobLines(state: ThreadState | null): JobLine[] {
     const waiting = view.status === "waiting_approval" ? "approval" : view.status === "waiting_answer" ? "question" : null;
     let doing: string;
     if (view.status === "queued") doing = "차례를 기다려요";
+    else if (view.status === "paused") doing = "쉬고 있어요. 이어서 하기를 누르면 다시 해요";
     else if (waiting === "approval") doing = "허락을 기다리고 있어요";
     else if (waiting === "question") doing = "답을 기다리고 있어요";
+    else if (view.pausing) doing = "이 단계가 끝나면 쉬어요";
     else doing = progress?.current ? `‘${headline(progress.current, 40)}’ 단계예요` : doingOf(view.step);
-    return { view, doing, progress, waiting };
+    return { view, doing, progress, waiting, paused: view.status === "paused" };
   });
 }
 

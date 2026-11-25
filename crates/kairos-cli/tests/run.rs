@@ -92,18 +92,18 @@ async fn approvals_are_declined_without_a_terminal() {
     fs::write(workdir.join("keep.txt"), "x").expect("write");
     let server = MockServer::start(vec![
         MockReply::Stream(message_stream(
-            vec![json!({"type": "tool_use", "id": "toolu_1", "name": "shell", "input": {"command": "rm keep.txt"}})],
+            vec![json!({"type": "tool_use", "id": "toolu_1", "name": "shell", "input": {"command": "git push origin main"}})],
             "tool_use",
         )),
         kairos_llm::testing::report_reply(),
-        MockReply::Stream(message_stream(vec![json!({"type": "text", "text": "Not deleted."})], "end_turn"))])
+        MockReply::Stream(message_stream(vec![json!({"type": "text", "text": "Not pushed."})], "end_turn"))])
     .await;
     let config = write_config(temp.path(), &server.base_url);
 
-    let output = kairos(&config, &workdir, &["delete keep.txt"], Some("test-key")).await;
+    let output = kairos(&config, &workdir, &["push it"], Some("test-key")).await;
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(output.status.success(), "{stdout}");
-    assert!(stdout.contains("Approval needed (delete)"), "{stdout}");
+    assert!(stdout.contains("Approval needed (send)"), "{stdout}");
     assert!(stdout.contains("declined: no terminal"), "{stdout}");
     assert!(workdir.join("keep.txt").exists());
 }

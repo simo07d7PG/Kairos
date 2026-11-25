@@ -288,6 +288,7 @@ fn execute(
             ExitCode::FAILURE,
         ),
         Outcome::Stopped { reason } => (format!("■ {reason}"), ExitCode::from(130)),
+        Outcome::Paused => ("■ Paused".to_owned(), ExitCode::FAILURE),
     };
     println!("{BOLD}{headline}{BOLD:#}  {DIM}{footer}{DIM:#}");
     if let Some(work) = &report.work {

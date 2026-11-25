@@ -17,7 +17,7 @@ path: string,
  */
 relative: string, size: number, };
 
-export type Status = "queued" | "running" | "waiting_approval" | "waiting_answer" | "completed" | "partial" | "blocked" | "needs_confirmation" | "refused" | "budget_exceeded" | "turn_limit" | "failed" | "stopped" | "interrupted";
+export type Status = "queued" | "running" | "waiting_approval" | "waiting_answer" | "paused" | "completed" | "partial" | "blocked" | "needs_confirmation" | "refused" | "budget_exceeded" | "turn_limit" | "failed" | "stopped" | "interrupted";
 
 export type TaskKind = "conversation" | "job";
 
@@ -72,11 +72,39 @@ reasons: Array<string>,
 /**
  * What he may remember with the answer, if anything.
  */
-offer: RuleOffer | null, } | { "type": "approval_resolved", id: number, approved: boolean, 
+offer: RuleOffer | null, 
+/**
+ * `outward`, `irreversible`, ... (none on cards of earlier versions).
+ */
+effect?: string | null, 
+/**
+ * The exact call the card is drawn from: the tool and its input.
+ */
+tool?: string | null, input?: unknown, 
+/**
+ * "이런 건 앞으로 묻지 말고" can be offered: a grant may cover this kind of act.
+ */
+grantable: boolean, 
+/**
+ * RFC 3339; the act expires unanswered then.
+ */
+expires_at?: string | null, } | { "type": "approval_resolved", id: number, approved: boolean, 
 /**
  * What he chose to remember with an approval.
  */
-remember: Remember | null, } | { "type": "auto_approved", action: string, rule: RuleSpec, scope: RuleScopeView, } | { "type": "question_asked", id: number, question: string, } | { "type": "question_answered", id: number, answer: string | null, } | { "type": "resumed" } | { "type": "user_message", text: string, attachments: Array<AttachmentInfo>, 
+remember: Remember | null, 
+/**
+ * `card` or `typed` (a short yes in the thread).
+ */
+by?: string | null, 
+/**
+ * The grant he gave with the approval.
+ */
+grant?: string | null, } | { "type": "decision", id: number, state: string, result?: string | null, } | { "type": "undone", 
+/**
+ * The undo record: the job's id or `desk-<wake>`.
+ */
+key: string, report: UndoView, } | { "type": "reviewed", job: string, } | { "type": "auto_approved", action: string, rule: RuleSpec, scope: RuleScopeView, } | { "type": "question_asked", id: number, question: string, } | { "type": "question_answered", id: number, answer: string | null, } | { "type": "resumed" } | { "type": "user_message", text: string, attachments: Array<AttachmentInfo>, 
 /**
  * Delivered to a run that was going (`tell_job`, or a message during a desk turn).
  */
@@ -97,7 +125,11 @@ report: ReportView | null,
  * Why the run needs confirmation (`no_report`, `mismatch`, `question`,
  * `context_window`, `early_stop`, `empty`, `desk_limit`).
  */
-reason: string | null, };
+reason: string | null, 
+/**
+ * The changes it recorded, which 되돌리기 can take back.
+ */
+undo?: UndoRef | null, };
 
 export type TaskSnapshot = { task: TaskSummary, events: Array<TaskEvent>, 
 /**
@@ -151,11 +183,15 @@ screen?: string | null, cost_usd: number,
 /**
  * Words of the owner waiting to reach it.
  */
-queued: Array<QueuedMessage>, };
+queued: Array<QueuedMessage>, 
+/**
+ * He asked it to pause; it stops at its next step.
+ */
+pausing: boolean, };
 
 export type PendingView = { id: number, 
 /**
- * `A-7` or `Q-3`.
+ * `D-7` or `Q-3`.
  */
 label: string, 
 /**
@@ -163,13 +199,29 @@ label: string,
  */
 kind: string, 
 /**
- * The action, the question, or the checkpoint sentence.
+ * The act's line, the question, or the checkpoint sentence.
  */
 text: string, 
 /**
  * The job it belongs to; none for the desk's own.
  */
-job?: string | null, job_title?: string | null, created_at: string, };
+job?: string | null, job_title?: string | null, created_at: string, 
+/**
+ * An act: what it does to the world (`outward`, `irreversible`, ...).
+ */
+effect?: string | null, 
+/**
+ * An act: the exact call.
+ */
+tool?: string | null, input?: unknown, reasons: Array<string>, offer?: RuleOffer | null, 
+/**
+ * A grant may cover this kind of act ("이런 건 앞으로 묻지 말고").
+ */
+grantable: boolean, expires_at?: string | null, 
+/**
+ * He may answer it with a short yes in the thread: it is the only card and the last item.
+ */
+typed: boolean, };
 
 export type ThreadState = { desk: DeskView, 
 /**
@@ -458,7 +510,11 @@ uploads: Array<string>, };
 
 export type ApprovalBody = { approved: boolean, 
 /**
- * With an approval: remember it for this job or as a rule.
+ * With an approval: give a grant for this kind of act ("이런 건 앞으로 묻지 말고").
+ */
+grant: boolean, 
+/**
+ * With an approval: remember it for the rest of this job.
  */
 remember?: Remember | null, };
 
@@ -518,11 +574,112 @@ export type Remember = "task" | "always";
 
 export type RuleScopeView = "task" | "saved";
 
-export type StoredRule = { id: string, rule: RuleSpec, 
+export type MoveBody = { 
 /**
- * RFC 3339.
+ * -1: one place earlier in line; 1: one place later.
  */
-created_at: string, last_used_at: string | null, uses: number, };
+by: number, };
+
+export type ReviewedBody = { job: string, };
+
+export type GrantView = { 
+/**
+ * `G-3`.
+ */
+id: string, rule: RuleSpec, created_at: string, 
+/**
+ * None: a rule carried over from an earlier version, which had no expiry.
+ */
+expires_at: string | null, uses: number, last_used_at: string | null, 
+/**
+ * The card it was given on.
+ */
+decision: number | null, };
+
+export type GrantChange = { at: string, 
+/**
+ * `granted`, `revoked`, `expired`, `migrated` or `dropped`.
+ */
+action: string, rule: RuleSpec, id: string | null, note: string | null, };
+
+export type GrantsView = { grants: Array<GrantView>, 
+/**
+ * Newest first.
+ */
+history: Array<GrantChange>, };
+
+export type UndoRef = { key: string, 
+/**
+ * Changes that can be taken back.
+ */
+reversible: number, 
+/**
+ * Changes nothing can take back (commands, screen actions, outward acts).
+ */
+unrecorded: number, };
+
+export type UndoItem = { 
+/**
+ * `moved`, `copied`, `made`, `held`, `written` or `unrecorded`.
+ */
+kind: string, path: string, 
+/**
+ * Why it was left: `missing`, `changed`, `occupied`, `not_empty`, `failed`,
+ * `not_reversible`.
+ */
+reason?: string | null, };
+
+export type UndoView = { undone: Array<UndoItem>, skipped: Array<UndoItem>, not_reversible: Array<UndoItem>, };
+
+export type UndoEntryView = { seq: number, 
+/**
+ * `moved`, `copied`, `made`, `held`, `written` or `unrecorded`.
+ */
+kind: string, 
+/**
+ * The path it concerns, or the command.
+ */
+path: string, 
+/**
+ * Where it went (a move).
+ */
+to: string | null, 
+/**
+ * Already undone (or tried).
+ */
+done: boolean, };
+
+export type UndoEntries = { key: string, reversible: number, unrecorded: number, undone: number, entries: Array<UndoEntryView>, };
+
+export type HeldItemView = { original: string, dir: boolean, size: number, 
+/**
+ * Already back where it was.
+ */
+restored: boolean, };
+
+export type HeldView = { id: string, at: string, 
+/**
+ * The job (or desk turn) that held it.
+ */
+by: string, 
+/**
+ * The job's title, when it is a job.
+ */
+by_title: string | null, why: string, items: Array<HeldItemView>, 
+/**
+ * Bytes still held.
+ */
+size: number, age_days: number, 
+/**
+ * Kept 30 days or more: he is offered to empty it.
+ */
+due: boolean, };
+
+export type RestoredView = { path: string, 
+/**
+ * Why it stayed held: `occupied` (something is there now), `missing`, `failed`.
+ */
+skipped: string | null, };
 
 export type ConfigField = { 
 /**

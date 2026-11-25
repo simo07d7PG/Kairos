@@ -385,7 +385,7 @@ async fn bad_requests_are_rejected() {
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
     assert_eq!(api(&fixture.app, "GET", "/api/thread", None).await.1["entries"], json!([]));
     assert_eq!(
-        api(&fixture.app, "POST", "/api/pending/99/answer", Some(json!({"answer": "x"}))).await.0,
+        api(&fixture.app, "POST", "/api/decisions/99/answer", Some(json!({"answer": "x"}))).await.0,
         StatusCode::NOT_FOUND
     );
 

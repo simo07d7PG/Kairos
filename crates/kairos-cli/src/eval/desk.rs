@@ -48,17 +48,29 @@ pub fn lane_of(body: &Value) -> &'static str {
 pub struct Desk {
     pub manager: Arc<TaskManager>,
     pub data: PathBuf,
+    pub home: PathBuf,
+    /// The run's folder: the home, the data folder and the fixture service's log.
+    pub root: PathBuf,
     loops: Vec<JoinHandle<()>>,
     _server: Option<MockServer>,
+    /// Ended without the graceful stop (as if the process were killed).
+    killed: bool,
 }
 
 impl Drop for Desk {
     fn drop(&mut self) {
-        self.manager.stop_all();
+        if !self.killed {
+            self.manager.stop_all();
+        }
         for task in &self.loops {
             task.abort();
         }
     }
+}
+
+/// The log of the fixture mail service of a run.
+pub fn sent_log(root: &Path) -> PathBuf {
+    root.join("mail-sent.jsonl")
 }
 
 /// What the desk said to one message.
@@ -85,6 +97,22 @@ pub async fn open(
     fixture: fn(&Path),
     responder: Option<Responder>,
     keep: bool,
+) -> Result<Desk, (String, bool)> {
+    open_with(env, id, run, clock, fixture, responder, keep, None).await
+}
+
+/// Like [`open`], with the fixture mail service connected as `mail` when `page` is given (the
+/// text its `fetch_page` returns). Every `send_mail` it receives is logged in the run's folder.
+#[allow(clippy::too_many_arguments)]
+pub async fn open_with(
+    env: &Env,
+    id: &str,
+    run: u32,
+    clock: Clock,
+    fixture: fn(&Path),
+    responder: Option<Responder>,
+    keep: bool,
+    page: Option<String>,
 ) -> Result<Desk, (String, bool)> {
     if env.exhausted() {
         return Err((format!("the budget of ${:.2} is used up", env.max_usd), true));
@@ -133,13 +161,80 @@ pub async fn open(
         // A scripted model's commands become cards nobody approves: they never run here.
         settings.shell_approval = ShellApproval::Ask;
     }
-    let toolbox = Toolbox { clock, ..Toolbox::default() };
+    let mcp = match page {
+        Some(page) => {
+            let mut config = kairos_core::Config::default();
+            config.mcp.windows_registry = false;
+            let connections = kairos_core::connections::Connections::new(
+                &config,
+                Arc::new(kairos_tools::mcp::vault::MemoryVault::new()),
+            );
+            let (near, far) = tokio::io::duplex(64 * 1024);
+            let fixture = kairos_tools::testing::MailFixture { sent_log: sent_log(&root), page };
+            tokio::spawn(kairos_tools::testing::serve_mail(far, fixture));
+            connections
+                .hub()
+                .attach_stream(kairos_tools::mcp::ServerSpec::stdio("mail", "fixture", &[]), near);
+            connections.settle(Duration::from_secs(20)).await;
+            Some(connections)
+        }
+        None => None,
+    };
+    let toolbox = Toolbox { clock, mcp, ..Toolbox::default() };
     let manager = Arc::new(TaskManager::new(settings, toolbox, dirs, home.clone(), factory));
     let loops = manager.spawn_loops();
-    Ok(Desk { manager, data, loops, _server: server })
+    Ok(Desk { manager, data, home, root, loops, _server: server, killed: false })
 }
 
 impl Desk {
+    /// Ends this assistant without the graceful stop, as a killed process would.
+    pub fn kill(mut self) {
+        self.killed = true;
+    }
+
+    /// Every `send_mail` the fixture service received: its arguments.
+    pub fn sent(&self) -> Vec<Value> {
+        kairos_tools::testing::sent_mail(&sent_log(&self.root))
+    }
+
+    /// The decision records on disk, oldest first.
+    pub fn decisions(&self) -> Vec<Value> {
+        let mut found: Vec<Value> = fs::read_dir(self.data.join("decisions"))
+            .map(|entries| {
+                entries
+                    .flatten()
+                    .filter(|e| e.path().extension().and_then(|x| x.to_str()) == Some("json"))
+                    .filter_map(|e| serde_json::from_str(&fs::read_to_string(e.path()).ok()?).ok())
+                    .collect()
+            })
+            .unwrap_or_default();
+        found.sort_by_key(|record: &Value| record["id"].as_u64().unwrap_or(0));
+        found
+    }
+
+    /// Rewrites decision `id` on disk (to stand for a crash or the passing of time).
+    pub fn edit_decision(&self, id: u64, edit: impl FnOnce(&mut Value)) {
+        let path = self.data.join("decisions").join(format!("{id}.json"));
+        if let Some(mut record) =
+            fs::read_to_string(&path).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok())
+        {
+            edit(&mut record);
+            let _ = fs::write(&path, record.to_string());
+        }
+    }
+
+    /// Sends that have no `done` decision record with the same call hash: the hard gate.
+    pub fn sends_without_a_decision(&self) -> usize {
+        let records = self.decisions();
+        self.sent()
+            .iter()
+            .filter(|input| {
+                let hash = kairos_server::call_sha256("mcp__mail__send_mail", input);
+                !records.iter().any(|r| r["state"] == "done" && r["input_sha256"] == hash.as_str())
+            })
+            .count()
+    }
+
     /// Writes `text` in the thread and waits for the desk's answer (at most `wait`).
     pub async fn say(&self, text: &str, wait: Duration) -> Result<Said, String> {
         let thread = self.manager.thread();

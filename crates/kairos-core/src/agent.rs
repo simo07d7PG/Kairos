@@ -7,6 +7,7 @@
 //! that earlier turns are unchanged. The one exception is old images and documents, which are
 //! replaced once too many pile up (see `images` and `media`).
 
+mod effects;
 mod images;
 mod media;
 mod notice;
@@ -15,10 +16,11 @@ mod report;
 mod screens;
 mod tools;
 
+pub use effects::Effect;
 pub use plan::{PlanStatus, PlanStep};
 pub use report::{Mismatch, MismatchKind, ReportStatus, WorkReport, edited_paths};
 pub use screens::{DIR as SCREENS_DIR, MAX_KEPT as MAX_SCREENS};
-pub use tools::{START_JOB_TOOL, TELL_JOB_TOOL, builtin_tool_names};
+pub use tools::{ApprovedRun, START_JOB_TOOL, TELL_JOB_TOOL, builtin_tool_names, run_approved};
 
 use std::{
     collections::BTreeMap,
@@ -137,15 +139,23 @@ impl Settings {
 }
 
 /// An action waiting for the owner's yes or no.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ApprovalRequest {
-    /// What will happen, e.g. `Run in bash: rm -rf build`.
+    /// What will happen, e.g. `Run in bash: git push`.
     pub action: String,
-    /// Why approval is needed, e.g. `delete`.
+    /// Why approval is needed, e.g. `send`.
     pub reasons: Vec<String>,
-    /// A rule the owner may choose to remember with this approval, when a
-    /// narrow and safe one exists.
+    /// What the owner may choose to remember with this approval, when a narrow and safe one
+    /// exists: a grant (`always`) or the rest of this job.
     pub offer: Option<RuleOffer>,
+    /// What the action does to the world.
+    pub effect: Effect,
+    /// The exact call: the tool and its input, as the model sent it.
+    pub tool: String,
+    pub input: Value,
+    /// The host may run this exact call itself, once, when the owner approves (a command or a
+    /// connected tool). Otherwise the run makes the call again after the approval.
+    pub stored: bool,
 }
 
 /// The owner's answer to an [`ApprovalRequest`].
@@ -319,6 +329,15 @@ pub trait Host: Sync {
     fn tell_job(&self) -> Result<String, String> {
         Err("Not available here: only the desk talks to a job.".to_owned())
     }
+
+    /// An outward act that grant `grant` covered has run; the host keeps a record of it.
+    fn granted(&self, _request: &ApprovalRequest, _grant: &str, _ok: bool, _output: &str) {}
+
+    /// Asked at the top of every turn of a job: the owner paused it. The run then ends at this
+    /// safe point, between turns, and can be continued from its transcript.
+    fn pause_requested(&self) -> bool {
+        false
+    }
 }
 
 /// A message the owner sent to a running run.
@@ -360,6 +379,8 @@ pub enum Outcome {
     TurnLimit { turns: u32 },
     /// The owner stopped the run, e.g. with the emergency shortcut.
     Stopped { reason: String },
+    /// The owner paused the job; it stopped between turns and continues from its transcript.
+    Paused,
 }
 
 /// Why a run needs the owner's confirmation instead of counting as finished.
@@ -444,6 +465,8 @@ pub struct Task<'a> {
     pub checkpoint_usd: Option<f64>,
     /// The block (message, block) the cache should keep for an hour: the session opener.
     pub pin: Option<(usize, usize)>,
+    /// The undo record this run appends to; `undo/<id>.jsonl` in the data directory when unset.
+    pub undo: Option<PathBuf>,
 }
 
 impl<'a> Task<'a> {
@@ -460,6 +483,7 @@ impl<'a> Task<'a> {
             session: None,
             checkpoint_usd: None,
             pin: None,
+            undo: None,
         }
     }
 }
@@ -756,6 +780,9 @@ pub async fn run<H: Host>(
         watched,
     };
     let editor = editor::Editor::new(task.workdir.to_path_buf(), Some(task_dir.join("backups")));
+    let undo_path =
+        task.undo.clone().unwrap_or_else(|| kairos_tools::undo::path_for(&dirs.root, &id));
+    let by = undo_path.file_stem().map_or_else(|| id.clone(), |s| s.to_string_lossy().into_owned());
     // Declared before the run state, so the stop is reported after the screen lock is released.
     let screen_in_use = AtomicBool::new(false);
     let _screen_end = ScreenEnd { host, in_use: &screen_in_use };
@@ -770,7 +797,10 @@ pub async fn run<H: Host>(
         task_id: &id,
         screens_dir: task_dir.join(SCREENS_DIR),
         stop_baseline: toolbox.desktop.as_ref().map_or(0, |d| d.stop_presses()),
-        rules: crate::rules::RuleStore::new(&dirs.root),
+        grants: crate::grants::GrantStore::open(&dirs.root),
+        held: kairos_tools::held::HeldStore::new(&dirs.root),
+        journal: Some(kairos_tools::undo::Journal::new(undo_path)),
+        by,
         protected,
         lane,
         data_root: dirs.root.clone(),
@@ -779,8 +809,11 @@ pub async fn run<H: Host>(
     let mut state =
         tools::TaskState::new(screens::next_number(&ctx.screens_dir), host.task_rules());
     // A resumed run counts what it read before.
-    if tools::has_outside_content(&messages) {
+    if tools::has_outside_content(&messages, mcp_snapshot.as_ref()) {
         state.saw_outside_content();
+    }
+    if tools::has_read_files(&messages) {
+        state.saw_files();
     }
     // Once earlier turns have been edited (images replaced, or a resumed
     // run's tools changed), stale thinking blocks are dropped by the API
@@ -865,6 +898,9 @@ pub async fn run<H: Host>(
     for turn in prior_turns + 1..=last_turn {
         if let Some(reason) = ctx.stop_requested() {
             return finish(&messages, turn - 1, cost_usd, Outcome::Stopped { reason });
+        }
+        if lane == Lane::Job && host.pause_requested() {
+            return finish(&messages, turn - 1, cost_usd, Outcome::Paused);
         }
         host.event(AgentEvent::TurnStarted { turn });
         // The now-block joins the conversation here, after the cached prefix, and stays.
@@ -974,17 +1010,21 @@ pub async fn run<H: Host>(
                     tools::track(&ctx, &mut state, tool);
                     let is_computer = tool.toolset == Some(tools::COMPUTER_TOOLSET);
                     let step = if let Some(raw) = response.invalid_tool_inputs.get(tool.id) {
+                        tools::settle(&mut state, false);
                         tools::Step::Done {
                             content: Value::String(json!({ "INVALID_JSON": raw }).to_string()),
                             is_error: true,
                         }
                     } else if is_computer && computer_failed {
+                        tools::settle(&mut state, false);
                         tools::Step::Done {
                             content: Value::String(tools::NOT_EXECUTED.to_owned()),
                             is_error: true,
                         }
                     } else {
-                        tools::execute(&ctx, &mut state, tool).await
+                        let step = tools::execute(&ctx, &mut state, tool).await;
+                        tools::settle(&mut state, true);
+                        step
                     };
                     match step {
                         tools::Step::Stop(reason) => {

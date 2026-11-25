@@ -28,6 +28,7 @@ import {
   jobLines,
   messagesOf,
   needsOf,
+  reportAnchor,
   type Appointment,
   type Need,
 } from "./threadView";
@@ -212,7 +213,7 @@ function Shell({ onAuthError }: { onAuthError: () => void }) {
     setSheet(null);
     setView("talk");
     setOpen(null);
-    setJump({ anchor: cardAnchor(need.id), nonce: Date.now() });
+    setJump({ anchor: need.kind === "report" ? reportAnchor(need.id) : cardAnchor(need.id), nonce: Date.now() });
     if (need.kind === "question") setReply({ id: need.id, question: need.title });
   }
 
@@ -240,7 +241,7 @@ function Shell({ onAuthError }: { onAuthError: () => void }) {
   };
 
   const actions: ThreadActions = {
-    approve: (id, approved, remember) => run(() => api.approve(id, approved, remember ?? null)),
+    approve: (id, approved, choice) => run(() => api.approve(id, approved, choice)),
     reply: (id, question) => {
       setReply({ id, question });
       setFocusSignal((value) => value + 1);
@@ -248,7 +249,11 @@ function Shell({ onAuthError }: { onAuthError: () => void }) {
     skip: (id) => run(() => api.answer(id, "")),
     openJob: (job) => openTask(job),
     stop: (job) => run(() => api.stop(job)),
+    pause: (job) => run(() => api.pause(job)),
     resume: (job) => run(() => api.resume(job)),
+    move: (job, by) => run(() => api.move(job, by)),
+    undo: (key) => api.undo(key).catch(fail),
+    reviewed: (job) => run(() => api.reviewed(job)),
     preview: (taskId, target) => setPreview({ taskId, target }),
     openScreen: (taskId, file, files) => setViewer({ taskId, files, start: file }),
   };
@@ -298,7 +303,18 @@ function Shell({ onAuthError }: { onAuthError: () => void }) {
   );
 
   const needsPanel = <NeedsPanel needs={needs} onJump={jumpTo} />;
-  const nowPanel = <NowPanel jobs={jobs} upcoming={upcoming} onStop={(job) => run(() => api.stop(job))} onOpen={openTask} />;
+  const nowPanel = (
+    <NowPanel
+      jobs={jobs}
+      upcoming={upcoming}
+      onStop={(job) => run(() => api.stop(job))}
+      onOpen={openTask}
+      onPause={(job) => run(() => api.pause(job))}
+      onResume={(job) => run(() => api.resume(job))}
+      onMove={(job, by) => run(() => api.move(job, by))}
+      onWithdraw={(job, message) => run(() => api.withdraw(job, message))}
+    />
+  );
   const glance = (
     <button type="button" className="k-glance" onClick={() => setView("today")}>
       오늘 한 일 <span className="num">{done.length}</span> · 약속 <span className="num">{(ahead ?? []).filter((item) => item.today).length}</span>
@@ -346,7 +362,7 @@ function Shell({ onAuthError }: { onAuthError: () => void }) {
     />
   );
 
-  const working = jobs.find((line) => line.view.status !== "queued") ?? null;
+  const working = jobs.find((line) => line.view.status !== "queued" && line.view.status !== "paused") ?? null;
   const progressPct = working?.progress && working.progress.total > 0 ? Math.round((working.progress.finished / working.progress.total) * 100) : null;
 
   return (
@@ -381,9 +397,11 @@ function Shell({ onAuthError }: { onAuthError: () => void }) {
                     : progressPct !== null
                       ? `${progressPct}%`
                       : "일하는 중"
-                : jobs.length > 0
-                  ? `대기 ${jobs.length}`
-                  : "지금"}
+                : jobs.some((line) => line.view.status === "queued")
+                  ? `대기 ${jobs.filter((line) => line.view.status === "queued").length}`
+                  : jobs.length > 0
+                    ? `쉬는 중 ${jobs.length}`
+                    : "지금"}
             </b>
           </button>
           <button

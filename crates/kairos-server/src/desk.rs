@@ -28,10 +28,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     attachments::{self, AttachmentInfo},
+    decisions,
     events::{Status, TaskEvent},
     host::DeskHost,
     jobs::{PROFILE_FILE, TaskManager, finished_event},
-    pending,
     thread::Speaker,
     wake::{Wake, WakeKind},
 };
@@ -134,7 +134,7 @@ impl TaskManager {
                 self.desk_turn(wake.id, text, attachments, latest).await;
             }
             WakeKind::JobReport { text, .. } => self.desk_note(wake.id, text),
-            WakeKind::Decided { owner, text, .. } if owner == pending::DESK => {
+            WakeKind::Decided { owner, text, .. } if owner == decisions::DESK => {
                 self.desk_turn(wake.id, text, &[], None).await;
             }
             WakeKind::Decided { text, .. } => self.desk_note(wake.id, text),
@@ -213,12 +213,14 @@ impl TaskManager {
             attachments::claude_content(&attachments::describe(self.thread().dir(), files));
         let host = DeskHost { manager: self.clone(), wake, latest: Mutex::new(latest) };
         let workdir = self.desk_workdir();
+        let undo_key = format!("desk-{wake}");
         let task = Task {
             id: Some("desk"),
             lane: Lane::Desk,
             session: Some(path.clone()),
             dir: Some(self.desk().work_dir()),
             pin: Some((0, 0)),
+            undo: Some(kairos_tools::undo::path_for(&self.dirs().root, &undo_key)),
             resume: Some(Resume {
                 messages: session.messages,
                 turns: 0,
@@ -231,7 +233,7 @@ impl TaskManager {
         };
         let result = agent::run(&client, &settings, &toolbox, &host, self.dirs(), task).await;
         self.thread().flush();
-        let finished = finished_event(result);
+        let finished = self.with_undo(finished_event(result), &undo_key);
         if let TaskEvent::Finished { status: Status::Failed, message, .. } = &finished {
             tracing::warn!(%message, "the desk turn failed");
         }
@@ -258,12 +260,13 @@ impl TaskManager {
                 transcript: None,
                 report: None,
                 reason: None,
+                undo: None,
             },
         );
         self.state_changed();
     }
 
-    fn desk_workdir(&self) -> PathBuf {
+    pub(crate) fn desk_workdir(&self) -> PathBuf {
         let _ = fs::create_dir_all(self.default_workdir());
         self.default_workdir()
             .canonicalize()
@@ -425,7 +428,7 @@ impl TaskManager {
                 format!("job \"{}\" ended: {}", task.title, crate::host::status_word(task.status))
             })
             .collect();
-        let waiting = self.pending().open().len();
+        let waiting = self.decisions().open().len();
         if ended.is_empty() && waiting == 0 {
             return None;
         }

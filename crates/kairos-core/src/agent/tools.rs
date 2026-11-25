@@ -13,32 +13,44 @@ use std::{
 use base64::Engine;
 use kairos_desktop::{Action, Desktop, DesktopError};
 use kairos_llm::{Block, Message, Role, ToolUse, models};
-use kairos_tools::{editor, mcp, mcp::McpSnapshot, memory, reader, shell, skills, trust};
+use kairos_tools::{
+    editor, files,
+    held::HeldStore,
+    mcp,
+    mcp::McpSnapshot,
+    memory, reader, shell, skills, trust,
+    undo::{self, Change, Journal},
+};
 use serde_json::{Value, json};
 use tokio::sync::OwnedMutexGuard;
 
 use super::{
-    AgentEvent, ApprovalRequest, Asked, Decision, Host, Lane, RuleScope, Settings, media, notice,
-    plan,
+    AgentEvent, ApprovalRequest, Asked, Decision, Host, Lane, RuleScope, Settings,
+    effects::{self, Effect},
+    media, notice, plan,
     report::{self, WorkReport},
     screens,
 };
 use crate::{
-    config::{ClassifierMode, DesktopApproval, McpApproval, MemoryApproval, ShellApproval},
+    config::{
+        ApprovalCategory, ClassifierMode, DataDirs, DesktopApproval, McpApproval, MemoryApproval,
+        ShellApproval,
+    },
+    grants::{self, GrantStore},
     policy::{self, Concern, Protected, ReviewContext},
     proactive::{
         Origin, one_line,
         schedule::Rule,
         schedules::{ScheduleSpec, ScheduleStore},
     },
-    rules::{self, Probe, RuleOffer, RuleSpec, RuleStore},
+    rules::{self, Probe, RuleOffer, RuleSpec},
     security::{self, LogEntry},
     toolbox::Toolbox,
 };
 
-pub(super) const SHELL_TOOL: &str = "shell";
+pub(crate) const SHELL_TOOL: &str = "shell";
 /// The WSL bash tool.
-pub(super) const WSL_TOOL: &str = "bash";
+pub(crate) const WSL_TOOL: &str = "bash";
 /// Anthropic's tool search tool, used when many connected tools are offered.
 pub(super) const TOOL_SEARCH_TOOL: &str = "tool_search_tool_bm25";
 const TOOL_SEARCH_TYPE: &str = "tool_search_tool_bm25_20251119";
@@ -46,12 +58,12 @@ pub(super) const ASK_TOOL: &str = "ask_user";
 pub(super) const PLAN_TOOL: &str = "update_plan";
 pub(super) const NOTIFY_TOOL: &str = "notify";
 pub(super) const UI_TOOL: &str = "ui_elements";
-pub(super) const SCHEDULE_TOOL: &str = "schedule_create";
+pub(crate) const SCHEDULE_TOOL: &str = "schedule_create";
 /// Opens a job from the desk.
 pub const START_JOB_TOOL: &str = "start_job";
 /// Forwards the owner's latest words to the running job.
 pub const TELL_JOB_TOOL: &str = "tell_job";
-pub(super) const COMPUTER_TOOLSET: &str = "computer";
+pub(crate) const COMPUTER_TOOLSET: &str = "computer";
 /// Longest a shell command may run on the desk, whatever the call asks.
 const DESK_SHELL_SECS: u64 = 30;
 
@@ -93,6 +105,11 @@ pub fn builtin_tool_names() -> Vec<String> {
         editor::TOOL_NAME,
         memory::TOOL_NAME,
         skills::TOOL_NAME,
+        files::MOVE_TOOL,
+        files::RENAME_TOOL,
+        files::COPY_TOOL,
+        files::MKDIR_TOOL,
+        files::HOLD_TOOL,
         "web_search",
         "web_fetch",
         "computer",
@@ -194,6 +211,7 @@ pub(super) fn definitions(
     }
     tools.push(json!({"type": editor::TOOL_TYPE, "name": editor::TOOL_NAME}));
     tools.push(reader::definition());
+    tools.extend(files::definitions());
     tools.extend([
         json!({
             "name": ASK_TOOL,
@@ -429,6 +447,11 @@ pub(super) struct TaskState {
     /// The task has read content from outside (web, MCP, the screen) that
     /// could carry planted instructions.
     outside_content: bool,
+    /// The task has read documents or files, whose text could carry planted instructions too.
+    /// Grants stop covering outward acts; memory writes are not affected.
+    read_files: bool,
+    /// The run's screen actions are in the undo record (once).
+    screen_logged: bool,
     /// Number the next saved screenshot gets.
     next_screen: u32,
     /// Kinds of action the user allowed for the rest of the conversation.
@@ -437,6 +460,9 @@ pub(super) struct TaskState {
     notes: notice::Limiter,
     /// Tool calls this run made, for the desk's limit.
     calls: usize,
+    /// The call being made can change things; it counts once it has run (a call that was
+    /// parked, declined or refused changed nothing).
+    this_call_changes: bool,
     /// A tool that can change things ran in this run.
     changed_things: bool,
     /// The newest report; cleared when something is changed after it.
@@ -452,6 +478,15 @@ impl TaskState {
 
     pub(super) fn saw_outside_content(&mut self) {
         self.outside_content = true;
+    }
+
+    pub(super) fn saw_files(&mut self) {
+        self.read_files = true;
+    }
+
+    /// Text the owner did not write has entered the run: grants no longer cover outward acts.
+    fn tainted(&self) -> bool {
+        self.outside_content || self.read_files
     }
 
     pub(super) fn calls(&self) -> usize {
@@ -473,17 +508,31 @@ pub(super) fn is_outside_result(kind: &str) -> bool {
 }
 
 /// Whether a stored conversation already took in outside content. Counts
-/// calls rather than results, so it errs on the side of asking.
-pub(super) fn has_outside_content(messages: &[Message]) -> bool {
+/// calls rather than results, so it errs on the side of asking. A connected tool counts unless
+/// it is known to change things (a send's "sent" is not something read).
+pub(super) fn has_outside_content(messages: &[Message], mcp: Option<&McpSnapshot>) -> bool {
     messages.iter().filter(|m| m.role == Role::Assistant).flat_map(|m| &m.content).any(|block| {
         if is_outside_result(block.kind()) {
             return true;
         }
         block.as_tool_use().is_some_and(|tool| {
-            tool.name.starts_with(mcp::TOOL_PREFIX)
+            (tool.name.starts_with(mcp::TOOL_PREFIX)
+                && mcp.and_then(|s| s.find(tool.name)).is_none_or(|t| t.read_only))
                 || tool.name == UI_TOOL
                 || (tool.toolset == Some(COMPUTER_TOOLSET)
                     && matches!(tool.name, "screenshot" | "zoom"))
+        })
+    })
+}
+
+/// Whether a stored conversation read documents or files (counted by calls, like
+/// [`has_outside_content`]).
+pub(super) fn has_read_files(messages: &[Message]) -> bool {
+    messages.iter().filter(|m| m.role == Role::Assistant).flat_map(|m| &m.content).any(|block| {
+        block.as_tool_use().is_some_and(|tool| {
+            tool.name == reader::TOOL_NAME
+                || (tool.name == editor::TOOL_NAME
+                    && editor::Command::parse(tool.input).is_ok_and(|c| !c.writes()))
         })
     })
 }
@@ -515,9 +564,15 @@ pub(super) struct Context<'a, H> {
     pub stop_baseline: u64,
     /// Set while this task holds the screen, so the end of its use is reported once.
     pub screen_in_use: &'a AtomicBool,
-    /// Stored "always allow" rules.
-    pub rules: RuleStore,
-    /// Places no rule may cover: the data and config folders.
+    /// The owner's grants.
+    pub grants: GrantStore,
+    /// Where `file_hold` puts things aside.
+    pub held: HeldStore,
+    /// The run's undo record.
+    pub journal: Option<Journal>,
+    /// Who acts, for the held store: the undo record's name.
+    pub by: String,
+    /// Places no grant covers and the file tools never touch: the data and config folders.
     pub protected: Vec<PathBuf>,
     pub lane: Lane,
     /// The data directory, where the schedules live.
@@ -577,6 +632,7 @@ pub(super) fn describe(tool: &ToolUse<'_>) -> (String, String) {
             editor::Command::parse(tool.input).map(|c| c.summary()).unwrap_or_default()
         }
         reader::TOOL_NAME => reader::summary(tool.input),
+        name if files::is_file_tool(name) => files::summary(name, tool.input),
         ASK_TOOL => field("question"),
         NOTIFY_TOOL => field("title"),
         report::TOOL => format!("{} {}", field("status"), preview(&field("did"), 120)),
@@ -613,34 +669,26 @@ pub(super) async fn execute<H: Host>(
     announced(ctx, tool, dispatch(ctx, state, tool)).await
 }
 
-/// Whether a call can change something outside the conversation: the shell, edits, screen
-/// actions, connected tools that are not read-only and schedules. Notes in memory and skills
-/// are the assistant's own bookkeeping and do not count; neither do reading, searching,
-/// asking, planning, notifying or handing work to a job.
-fn changes_things(mcp: Option<&McpSnapshot>, tool: &ToolUse<'_>) -> bool {
-    if tool.toolset == Some(COMPUTER_TOOLSET) {
-        return Action::parse(tool.name, tool.input).is_ok_and(|action| !action.is_observation());
-    }
-    if tool.name.starts_with(mcp::TOOL_PREFIX) {
-        return mcp.and_then(|snapshot| snapshot.find(tool.name)).is_none_or(|t| !t.read_only);
-    }
-    match tool.name {
-        SHELL_TOOL | WSL_TOOL | SCHEDULE_TOOL => true,
-        editor::TOOL_NAME => {
-            editor::Command::parse(tool.input).is_ok_and(|command| command.writes())
-        }
-        _ => false,
-    }
-}
-
-/// Notes a call before it runs: a call that changes things means the run has to report, and
-/// makes an earlier report out of date.
+/// Notes a call before it runs: a call whose effect reaches outside the conversation means the
+/// run has to report, and makes an earlier report out of date (see `effects`).
 pub(super) fn track<H>(ctx: &Context<'_, H>, state: &mut TaskState, tool: &ToolUse<'_>) {
     state.calls += 1;
-    if changes_things(ctx.mcp, tool) {
+    state.this_call_changes = effects::of(ctx.mcp, tool).needs_report();
+}
+
+/// After a call: one that ran and can change things means the run has to report, and makes an
+/// earlier report out of date.
+pub(super) fn settle(state: &mut TaskState, ran: bool) {
+    if ran && state.this_call_changes {
         state.changed_things = true;
         state.report = None;
     }
+    state.this_call_changes = false;
+}
+
+/// The call did not run: parked, declined or refused.
+fn not_run(state: &mut TaskState) {
+    state.this_call_changes = false;
 }
 
 /// Tells the host a call started, waits for `run`, and tells it how the call ended.
@@ -708,6 +756,13 @@ async fn dispatch<H: Host>(
             WSL_TOOL => run_shell(ctx, state, tool.input, true).await.into(),
             editor::TOOL_NAME => run_editor(ctx, state, tool.input).await.into(),
             reader::TOOL_NAME => run_read_file(ctx, state, tool.input).await,
+            name if files::is_file_tool(name) => {
+                let result = run_files(ctx, name, tool.input);
+                if result.is_err() {
+                    not_run(state);
+                }
+                result.into()
+            }
             ASK_TOOL => ask_user(ctx, tool.input).await.into(),
             PLAN_TOOL => update_plan(ctx, tool.input).into(),
             NOTIFY_TOOL => notify_user(ctx, state, tool.input).into(),
@@ -723,16 +778,24 @@ async fn dispatch<H: Host>(
     }
 }
 
-/// Asks the owner about an action unless a rule already covers it. `probe`
-/// describes the action for rule matching; `request.offer` is what he may
-/// remember. `Ok` when the action may go ahead; otherwise the text the call
-/// returns: declined, or parked as a card he answers later.
+/// How an action that needed approval was allowed.
+pub(super) enum Cover {
+    /// The owner allowed it (now, on a terminal, or earlier in this job).
+    Owner,
+    /// A grant covered it; the host keeps a record once it ran.
+    Grant(String),
+}
+
+/// Asks the owner about an action unless something already covers it: his choice earlier in
+/// this job, or a grant (never in a run that read text he did not write). `probe` describes
+/// the action for matching; `request.offer` is what he may remember. `Ok` when the action may
+/// go ahead; otherwise the text the call returns: declined, or parked as a card.
 async fn confirm<H: Host>(
     ctx: &Context<'_, H>,
     state: &mut TaskState,
     request: ApprovalRequest,
     probe: Option<Probe<'_>>,
-) -> Result<(), String> {
+) -> Result<Cover, String> {
     if let Some(probe) = &probe {
         if let Some(rule) = state.session_rules.iter().find(|rule| rule.matches(probe)) {
             ctx.host.event(AgentEvent::AutoApproved {
@@ -740,40 +803,47 @@ async fn confirm<H: Host>(
                 rule,
                 scope: RuleScope::Task,
             });
-            return Ok(());
+            return Ok(Cover::Owner);
         }
-        if let Some(stored) = ctx.rules.find_and_use(probe) {
+        // Planted words in a page or a document could have asked for this act.
+        if !state.tainted()
+            && let Some(grant) = ctx.grants.find_and_use(probe)
+        {
             ctx.host.event(AgentEvent::AutoApproved {
                 action: &request.action,
-                rule: &stored.spec,
+                rule: &grant.spec,
                 scope: RuleScope::Saved,
             });
-            return Ok(());
+            return Ok(Cover::Grant(grant.id));
         }
     }
     let decision = ctx.host.decide(&request).await;
+    let stored = request.stored;
     let offer = request.offer;
+    if matches!(decision, Decision::Deny | Decision::Parked(_)) {
+        not_run(state);
+    }
     match decision {
         Decision::Deny => Err(declined()),
-        Decision::Parked(id) => Err(parked(id)),
-        Decision::Allow => Ok(()),
+        Decision::Parked(id) => Err(parked(id, stored)),
+        Decision::Allow => Ok(Cover::Owner),
         Decision::AllowForTask => {
             if let Some(offer) = offer {
                 remember_for_task(ctx, state, offer.spec);
             }
-            Ok(())
+            Ok(Cover::Owner)
         }
         Decision::AllowAlways => {
-            let Some(offer) = offer else { return Ok(()) };
-            if offer.always {
-                match ctx.rules.add(offer.spec.clone()) {
-                    Ok(_) => return Ok(()),
+            let Some(offer) = offer else { return Ok(Cover::Owner) };
+            if offer.always && grants::grantable(&offer.spec) {
+                match ctx.grants.add(offer.spec.clone(), None, grants::DAYS) {
+                    Ok(_) => return Ok(Cover::Owner),
                     // Holds for the rest of this job instead.
-                    Err(error) => tracing::warn!(%error, "cannot save the rule"),
+                    Err(error) => tracing::warn!(%error, "cannot store the grant"),
                 }
             }
             remember_for_task(ctx, state, offer.spec);
-            Ok(())
+            Ok(Cover::Owner)
         }
     }
 }
@@ -790,14 +860,37 @@ fn declined() -> String {
 }
 
 /// What a call returns when its approval waits for the owner as a card.
-fn parked(id: u64) -> String {
+fn parked(id: u64, stored: bool) -> String {
+    let after = if stored {
+        "If he approves, Kairos runs this exact call once and this work resumes with its result; do not \
+         make the call again."
+    } else {
+        "If he approves, this work resumes and you make the same call again; it then goes through."
+    };
     format!(
-        "Parked as A-{id}; not done. The owner sees this action as a card and decides when he can; nothing waits \
+        "Parked as D-{id}; not done. The owner sees this action as a card and decides when he can; nothing waits \
          for him here. Go on with work that does not need it. If nothing is left, call `report` with status \
-         `blocked`, list A-{id} under `pending`, and end your turn. If he approves, this work resumes and you \
-         make the same call again; it then goes through."
+         `blocked`, list D-{id} under `pending`, and end your turn. {after}"
     )
 }
+
+/// Records a change nothing can take back in the run's undo record, so the report says so.
+fn unrecorded<H>(ctx: &Context<'_, H>, tool: &str, what: &str) {
+    if let Some(journal) = &ctx.journal
+        && let Err(error) =
+            journal.record(Change::Unrecorded { tool: tool.to_owned(), what: what.to_owned() })
+    {
+        tracing::warn!(%error, "cannot write the undo record");
+    }
+}
+
+const SHELL_DELETES: &str = "Not run: this command deletes or overwrites files, and that cannot be undone. \
+Put files aside with `file_hold` instead (the owner can restore them), move or rename them with `file_move` \
+and `file_rename`, and change text files with the file editor. If something must be deleted for good, tell \
+the owner what and why; he decides.";
+
+const SHELL_OBFUSCATED: &str = "Not run: this command looks built to hide what it does (decoded or \
+assembled at run time). Write the command plainly.";
 
 const DESK_NO_SCREEN: &str = "Not on the desk: the screen is used only in a job. Hand this to a job with \
 `start_job` (say what to do on the screen in the goal), or tell the owner what you cannot do here.";
@@ -855,34 +948,65 @@ async fn run_shell<H: Host>(
     };
     let reviewed = review(ctx, command);
     let found = reviewed.categories;
-    let mut reasons: Vec<String> = found
+    // The tripwire: deleting goes through `file_hold`, which can be undone.
+    if found.contains(&ApprovalCategory::Delete) {
+        not_run(state);
+        return Err(SHELL_DELETES.to_owned());
+    }
+    if reviewed.concerns.contains(&Concern::Obfuscated) {
+        not_run(state);
+        return Err(SHELL_OBFUSCATED.to_owned());
+    }
+    let asked: Vec<ApprovalCategory> = found
         .iter()
         .filter(|category| ctx.settings.require_approval.contains(category))
-        .map(|category| category.to_string())
+        .copied()
         .collect();
-    // Reasons of their own: always asked, whatever the settings say, and no rule covers them.
+    let mut reasons: Vec<String> = asked.iter().map(ToString::to_string).collect();
+    // Reasons of their own: always asked, whatever the settings say, and nothing covers them.
     reasons.extend(reviewed.concerns.iter().map(|concern| concern.reason().to_owned()));
     let flagged = !reviewed.concerns.is_empty();
     let every_command = reasons.is_empty() && ctx.settings.shell_approval == ShellApproval::Ask;
     if every_command {
         reasons.push("every shell command needs approval".to_owned());
     }
+    let mut cover = None;
     if !reasons.is_empty() {
-        // Rules never override a review of every command or a flagged command.
-        let rules_apply = ctx.settings.shell_approval == ShellApproval::Auto && !flagged;
-        let offer = match (rules_apply, wsl) {
+        let irreversible = flagged
+            || asked
+                .iter()
+                .any(|c| matches!(c, ApprovalCategory::Payment | ApprovalCategory::SystemSettings));
+        let effect = if irreversible {
+            Effect::Irreversible
+        } else if asked.is_empty() {
+            Effect::Unchecked
+        } else {
+            Effect::Outward
+        };
+        // Only sending and publishing can be granted, and never under a review of every command.
+        let grants_apply =
+            effect == Effect::Outward && ctx.settings.shell_approval == ShellApproval::Auto;
+        let offer = match (grants_apply, wsl) {
             (false, _) => None,
             (true, false) => rules::offer_shell(command, &found),
             (true, true) => rules::offer_wsl_shell(command, &found),
+        }
+        .filter(|offer| grants::grantable(&offer.spec));
+        let request = ApprovalRequest {
+            action: format!("Run in {shell_label}: {command}"),
+            reasons,
+            offer,
+            effect,
+            tool: if wsl { WSL_TOOL } else { SHELL_TOOL }.to_owned(),
+            input: input.clone(),
+            stored: true,
         };
-        let request =
-            ApprovalRequest { action: format!("Run in {shell_label}: {command}"), reasons, offer };
-        let probe = rules_apply.then_some(if wsl {
+        let probe = grants_apply.then_some(if wsl {
             Probe::WslShell { command, categories: &found }
         } else {
             Probe::Shell { command, categories: &found }
         });
-        confirm(ctx, state, request, probe).await?;
+        cover = Some((confirm(ctx, state, request.clone(), probe).await?, request));
     }
 
     let _running = code_running(ctx);
@@ -895,6 +1019,14 @@ async fn run_shell<H: Host>(
         Ok(output) => Ok(output.render(timeout)),
         Err(error) => Err(format!("Cannot start {shell_label}: {error}")),
     };
+    unrecorded(ctx, if wsl { WSL_TOOL } else { SHELL_TOOL }, command);
+    if let Some((Cover::Grant(id), request)) = &cover {
+        let (ok, text) = match &outcome {
+            Ok(text) => (true, text),
+            Err(text) => (false, text),
+        };
+        ctx.host.granted(request, id, ok, text);
+    }
     with_tamper_notice(ctx, outcome)
 }
 
@@ -987,26 +1119,63 @@ async fn run_editor<H: Host>(
 ) -> Result<String, String> {
     let command = editor::Command::parse(input)?;
     let target = ctx.editor.resolve(command.path());
-    // Kairos's own state (reads too: the access token lives there) always asks, and no rule covers it.
+    // Kairos's own state (reads too: the access token lives there) always asks; nothing covers it.
     if ctx.settings.security.protect_state && ctx.safety.guard.contains_path(&target) {
         let request = ApprovalRequest {
             action: format!("File editor: {}", command.summary()),
             reasons: vec![Concern::Protected.reason().to_owned()],
             offer: None,
+            effect: if command.writes() { Effect::Reversible } else { Effect::Read },
+            tool: editor::TOOL_NAME.to_owned(),
+            input: input.clone(),
+            stored: false,
         };
         confirm(ctx, state, request, None).await?;
-    } else if command.writes() && !ctx.editor.is_inside_root(&target) {
-        let request = ApprovalRequest {
-            action: format!("File editor: {}", command.summary()),
-            reasons: vec!["writes outside the working directory".to_owned()],
-            offer: rules::offer_folder(&target, &ctx.protected),
-        };
-        let probe = Probe::Folder { target: &target, protected: &ctx.protected };
-        confirm(ctx, state, request, Some(probe)).await?;
     }
-    let _running = command.writes().then(|| code_running(ctx));
-    let result = ctx.editor.execute(&command);
-    if command.writes() { with_tamper_notice(ctx, result) } else { result }
+    if !command.writes() {
+        let result = ctx.editor.execute(&command);
+        if result.is_ok() && !target.is_dir() {
+            state.saw_files();
+        }
+        return result;
+    }
+    // A write anywhere else runs alone: the file before it is kept, and the owner can undo it.
+    let _running = code_running(ctx);
+    let result = ctx.editor.write(&command).map(|written| {
+        record_write(ctx, &written);
+        written.message
+    });
+    with_tamper_notice(ctx, result)
+}
+
+/// The undo record of an editor write: its backup, or "new file", and what it looks like now.
+fn record_write<H>(ctx: &Context<'_, H>, written: &editor::Written) {
+    let Some(journal) = &ctx.journal else { return };
+    let path = written.path.display().to_string();
+    let change = match (undo::fingerprint(&written.path), &written.backup) {
+        (Ok(after), backup) if backup.is_some() || !written.existed => Change::Written {
+            path,
+            backup: backup.as_ref().map(|b| b.display().to_string()),
+            after,
+        },
+        _ => Change::Unrecorded { tool: editor::TOOL_NAME.to_owned(), what: path },
+    };
+    if let Err(error) = journal.record(change) {
+        tracing::warn!(%error, "cannot write the undo record");
+    }
+}
+
+/// The file tools: they change files in a way that can be undone, so they run alone. Kairos's
+/// own state and the held store are out of their reach.
+fn run_files<H>(ctx: &Context<'_, H>, name: &str, input: &Value) -> Result<String, String> {
+    let places = files::Places {
+        workdir: ctx.workdir,
+        held: &ctx.held,
+        journal: ctx.journal.as_ref(),
+        by: &ctx.by,
+        protected: &ctx.protected,
+    };
+    files::run(&places, name, input)
 }
 
 /// `read_file`: a document in the form the model can use. Kairos's own state asks first, as for
@@ -1027,6 +1196,10 @@ async fn run_read_file<H: Host>(
             action: format!("Read file: {path}"),
             reasons: vec![Concern::Protected.reason().to_owned()],
             offer: None,
+            effect: Effect::Read,
+            tool: reader::TOOL_NAME.to_owned(),
+            input: input.clone(),
+            stored: false,
         };
         if let Err(message) = confirm(ctx, state, request, None).await {
             return text(message, true);
@@ -1067,6 +1240,7 @@ async fn run_read_file<H: Host>(
         output
     };
     state.media.add(media::Usage { bytes: output.media_bytes(), pages: output.document_pages() });
+    state.saw_files();
     Step::Done { content: output.to_content(), is_error: false }
 }
 
@@ -1118,9 +1292,18 @@ async fn approve_creation<H: Host>(
     state: &mut TaskState,
     action: String,
     reason: &str,
+    input: &Value,
 ) -> Result<(), String> {
-    let request = ApprovalRequest { action, reasons: vec![reason.to_owned()], offer: None };
-    confirm(ctx, state, request, None).await
+    let request = ApprovalRequest {
+        action,
+        reasons: vec![reason.to_owned()],
+        offer: None,
+        effect: Effect::Own,
+        tool: SCHEDULE_TOOL.to_owned(),
+        input: input.clone(),
+        stored: false,
+    };
+    confirm(ctx, state, request, None).await.map(|_| ())
 }
 
 async fn create_schedule<H: Host>(
@@ -1149,6 +1332,7 @@ async fn create_schedule<H: Host>(
         state,
         action,
         "creates a promise kept on its own, which may spend money",
+        input,
     )
     .await?;
     let created = ScheduleStore::new(&ctx.data_root)
@@ -1197,6 +1381,9 @@ async fn run_memory<H: Host>(ctx: &Context<'_, H>, state: &mut TaskState, input:
             MemoryApproval::Guarded if state.outside_content => {
                 Some(("memory write after reading web pages, connected tools or the screen", false))
             }
+            MemoryApproval::Guarded if state.read_files => {
+                Some(("memory write after reading documents", false))
+            }
             MemoryApproval::Guarded => None,
         };
         if let Some((reason, rememberable)) = reason {
@@ -1205,6 +1392,10 @@ async fn run_memory<H: Host>(ctx: &Context<'_, H>, state: &mut TaskState, input:
                 action: format!("Memory: {preview}"),
                 reasons: vec![reason.to_owned()],
                 offer: rememberable.then_some(RuleOffer { spec: RuleSpec::Memory, always: false }),
+                effect: Effect::Own,
+                tool: memory::TOOL_NAME.to_owned(),
+                input: input.clone(),
+                stored: false,
             };
             let probe = rememberable.then_some(Probe::Memory);
             if let Err(message) = confirm(ctx, state, request, probe).await {
@@ -1253,6 +1444,9 @@ async fn run_skill<H: Host>(
             MemoryApproval::Guarded if state.outside_content => {
                 Some(("skill change after reading web pages, connected tools or the screen", false))
             }
+            MemoryApproval::Guarded if state.read_files => {
+                Some(("skill change after reading documents", false))
+            }
             MemoryApproval::Guarded => None,
         };
         if let Some((reason, rememberable)) = reason {
@@ -1260,6 +1454,10 @@ async fn run_skill<H: Host>(
                 action: format!("Skill: {preview}"),
                 reasons: vec![reason.to_owned()],
                 offer: rememberable.then_some(RuleOffer { spec: RuleSpec::Memory, always: false }),
+                effect: Effect::Own,
+                tool: skills::TOOL_NAME.to_owned(),
+                input: input.clone(),
+                stored: false,
             };
             let probe = rememberable.then_some(Probe::Memory);
             confirm(ctx, state, request, probe).await?;
@@ -1301,21 +1499,40 @@ async fn run_mcp<H: Host>(
         McpApproval::ReadOnly if tool.read_only => None,
         McpApproval::ReadOnly => Some("connected tool that may change things"),
     };
+    let mut cover = None;
     if let Some(reason) = reason {
         let spec = RuleSpec::Mcp { server: tool.server.clone(), tool: tool.name.clone() };
         let request = ApprovalRequest {
             action: format!("{} › {} {}", tool.server, tool.name, preview(&input.to_string(), 300)),
             reasons: vec![reason.to_owned()],
             offer: Some(RuleOffer { spec, always: true }),
+            effect: if tool.read_only { Effect::Read } else { Effect::Outward },
+            tool: name.to_owned(),
+            input: input.clone(),
+            stored: true,
         };
         let probe = Probe::Mcp { server: &tool.server, tool: &tool.name };
-        if let Err(message) = confirm(ctx, state, request, Some(probe)).await {
-            return text(message, true);
+        match confirm(ctx, state, request.clone(), Some(probe)).await {
+            Ok(allowed) => cover = Some((allowed, request)),
+            Err(message) => return text(message, true),
         }
     }
-    match snapshot.call(name, input, ctx.settings.mcp_timeout).await {
+    let result = snapshot.call(name, input, ctx.settings.mcp_timeout).await;
+    if !tool.read_only {
+        unrecorded(ctx, name, &format!("{} › {}", tool.server, tool.name));
+    }
+    if let Some((Cover::Grant(id), request)) = &cover {
+        let (ok, output) = match &result {
+            Ok(output) => (!output.is_error, content_text(&output.content)),
+            Err(error) => (false, error.clone()),
+        };
+        ctx.host.granted(request, id, ok, &output);
+    }
+    match result {
         Ok(output) => {
-            state.saw_outside_content();
+            if tool.read_only {
+                state.saw_outside_content();
+            }
             Step::Done { content: Value::Array(output.content), is_error: output.is_error }
         }
         Err(error) => text(error, true),
@@ -1354,9 +1571,13 @@ async fn claim_screen<H: Host>(
                             .to_owned(),
                         reasons: vec!["screen control".to_owned()],
                         offer: None,
+                        effect: Effect::Unchecked,
+                        tool: COMPUTER_TOOLSET.to_owned(),
+                        input: json!({}),
+                        stored: false,
                     };
                     match ctx.host.decide(&request).await {
-                        Decision::Parked(id) => return Err(text(parked(id), true)),
+                        Decision::Parked(id) => return Err(text(parked(id, false), true)),
                         decision => {
                             let answer = decision != Decision::Deny;
                             state.desktop_approved = Some(answer);
@@ -1374,6 +1595,10 @@ async fn claim_screen<H: Host>(
                 action: format!("Screen: {}", action.map(Action::summary).unwrap_or_default()),
                 reasons: vec!["screen control".to_owned()],
                 offer: Some(RuleOffer { spec: RuleSpec::Screen, always: false }),
+                effect: Effect::Unchecked,
+                tool: COMPUTER_TOOLSET.to_owned(),
+                input: json!({"action": action.map(Action::summary).unwrap_or_default()}),
+                stored: false,
             };
             if let Err(message) = confirm(ctx, state, request, Some(Probe::Screen)).await {
                 return Err(text(message, true));
@@ -1400,10 +1625,14 @@ async fn claim_screen<H: Host>(
                     reasons: vec!["sensitive window".to_owned()],
                     // Never remembered: these windows always ask.
                     offer: None,
+                    effect: Effect::Irreversible,
+                    tool: COMPUTER_TOOLSET.to_owned(),
+                    input: json!({"action": action.map(Action::summary).unwrap_or_default(), "window": title}),
+                    stored: false,
                 };
                 match ctx.host.decide(&request).await {
                     Decision::Deny => return Err(text(declined(), true)),
-                    Decision::Parked(id) => return Err(text(parked(id), true)),
+                    Decision::Parked(id) => return Err(text(parked(id, false), true)),
                     _ => {}
                 }
             }
@@ -1508,7 +1737,13 @@ async fn run_computer<H: Host>(
             if let Some(reason) = ctx.stop_requested() {
                 return Step::Stop(reason);
             }
-            match blocking(&desktop, move |d| d.perform(&action)).await {
+            let changes = !action.is_observation();
+            let result = blocking(&desktop, move |d| d.perform(&action)).await;
+            if changes && !state.screen_logged {
+                state.screen_logged = true;
+                unrecorded(ctx, COMPUTER_TOOLSET, "screen actions");
+            }
+            match result {
                 Ok(output) => text(output, false),
                 Err(error) => text(format!("Error: {error}"), true),
             }
@@ -1562,4 +1797,114 @@ async fn run_ui_elements<H: Host>(
         state.saw_outside_content();
     }
     elements.into()
+}
+
+/// The text of a connected tool's result blocks, for records.
+fn content_text(blocks: &[Value]) -> String {
+    blocks
+        .iter()
+        .map(|block| match block.get("type").and_then(Value::as_str) {
+            Some("text") => block["text"].as_str().unwrap_or("").to_owned(),
+            Some(kind) => format!("[{kind}]"),
+            None => String::new(),
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// What an approved call did when the host ran it.
+#[derive(Debug, Clone)]
+pub struct ApprovedRun {
+    pub ok: bool,
+    pub output: String,
+    /// Changes to Kairos's protected files nobody announced, made while it ran.
+    pub tampers: Vec<trust::Change>,
+}
+
+/// Runs a call the owner approved on a card, once, for the host: a command or a connected
+/// tool, exactly as stored. Kairos's protected files are compared afterwards like after any
+/// call that runs code; a change nobody announced is logged (under `task`), named in the output
+/// and returned.
+pub async fn run_approved(
+    settings: &Settings,
+    toolbox: &Toolbox,
+    dirs: &DataDirs,
+    workdir: &Path,
+    tool: &str,
+    input: &Value,
+    task: Option<&str>,
+) -> ApprovedRun {
+    let failed =
+        |output: &str| ApprovedRun { ok: false, output: output.to_owned(), tampers: Vec::new() };
+    let config_file = security::config_file();
+    let watched = security::register(dirs, config_file.as_deref());
+    let (guard, adopted) = trust::call_started_adopting(&watched);
+    for change in adopted {
+        security::record(
+            &dirs.root,
+            &LogEntry::new("edited", change.kind, &change.files, None, None),
+        );
+    }
+    let (ok, mut output) = match tool {
+        SHELL_TOOL | WSL_TOOL => {
+            let Some(command) = input.get("command").and_then(Value::as_str) else {
+                return failed("The stored call has no command.");
+            };
+            let timeout = input
+                .get("timeout_secs")
+                .and_then(Value::as_u64)
+                .map(|secs| Duration::from_secs(secs.clamp(1, MAX_SHELL_TIMEOUT_SECS)))
+                .unwrap_or(settings.shell_timeout);
+            let result = match (tool, &toolbox.wsl) {
+                (WSL_TOOL, Some(wsl)) => {
+                    shell::run_wsl(&wsl.distro, command, workdir, timeout).await
+                }
+                (WSL_TOOL, None) => return failed("The bash tool (WSL) is not available."),
+                _ => shell::run(command, workdir, timeout).await,
+            };
+            match result {
+                Ok(output) => (!output.timed_out && output.success(), output.render(timeout)),
+                Err(error) => (false, format!("Cannot start the shell: {error}")),
+            }
+        }
+        name if name.starts_with(mcp::TOOL_PREFIX) => {
+            let Some(connections) = &toolbox.mcp else {
+                return failed("No connected services.");
+            };
+            match connections.snapshot().call(name, input, settings.mcp_timeout).await {
+                Ok(output) => (!output.is_error, content_text(&output.content)),
+                Err(error) => (false, error),
+            }
+        }
+        other => return failed(&format!("`{other}` is not run by the host.")),
+    };
+    // Compared while the call still counts as running: what changed is the call's doing.
+    let _running = guard;
+    let mut tampers = Vec::new();
+    if settings.security.tamper_check {
+        for report in trust::scan(&watched) {
+            match report {
+                trust::Report::Tampered(change) => {
+                    security::record(
+                        &dirs.root,
+                        &LogEntry::new("tamper", change.kind, &change.files, task, Some(change.id)),
+                    );
+                    tampers.push(change);
+                }
+                trust::Report::Adopted(change) => security::record(
+                    &dirs.root,
+                    &LogEntry::new("edited", change.kind, &change.files, None, None),
+                ),
+            }
+        }
+        if !tampers.is_empty() {
+            let kinds: Vec<&str> = tampers.iter().map(|c| c.kind.as_str()).collect();
+            output.push_str(&format!(
+                "\n[Kairos notice: that call changed Kairos's own protected files ({}). The owner has \
+                 been alerted; until he decides, Kairos does not trust them.]",
+                kinds.join(", ")
+            ));
+        }
+    }
+    ApprovedRun { ok, output, tampers }
 }

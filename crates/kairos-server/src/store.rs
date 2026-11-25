@@ -88,6 +88,8 @@ pub(crate) struct TaskState {
     pub step: Option<(String, String)>,
     /// The newest screenshot of the job.
     pub screen: Option<String>,
+    /// The owner asked to pause it: the run stops at its next step.
+    pub pause: bool,
 }
 
 pub(crate) struct TaskEntry {
@@ -122,6 +124,7 @@ impl TaskEntry {
                 unsaved: Vec::new(),
                 step: None,
                 screen: None,
+                pause: false,
             }),
             events,
             next_message: AtomicU64::new(last_message),

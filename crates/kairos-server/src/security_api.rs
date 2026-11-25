@@ -19,7 +19,7 @@ use crate::{AppState, TaskEvent, error};
 /// The kind of protected file, in Korean.
 pub(crate) fn kind_label(kind: &str) -> &'static str {
     match kind {
-        "rules" => "승인 규칙",
+        "rules" => "허락해 둔 것(권한)",
         "schedules" => "약속",
         "config" => "설정 파일",
         "skills" => "스킬",

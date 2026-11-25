@@ -138,6 +138,10 @@ const PATHS: Record<string, ReactNode> = {
     </>
   ),
   undo: <path d="M9 14 4 9l5-5M4 9h10a6 6 0 0 1 0 12h-3" />,
+  pause: <path d="M9 6v12M15 6v12" />,
+  play: <path d="M8 5.5v13l10.5-6.5z" />,
+  arrowUp: <path d="M12 19V5M6 11l6-6 6 6" />,
+  archive: <path d="M4 5h16v4H4zM5.5 9v10h13V9M10 13h4" />,
   stamp: <path d="M5 20h14M6.5 16.5h11v-1.5a2.5 2.5 0 0 0-2.5-2.5h-.7l.8-4.4a3.2 3.2 0 1 0-6.3 0l.8 4.4H9a2.5 2.5 0 0 0-2.5 2.5z" />,
   ask: (
     <>

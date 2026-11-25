@@ -7,7 +7,7 @@ import { pictureUrl, screenPath } from "./api";
 import { Icon, type IconName } from "./icons";
 import { Mark } from "./Mark";
 import { clock, headline, type JobLine, type Need } from "./threadView";
-import { StopButton } from "./Thread";
+import { JobControls, StopButton } from "./Thread";
 
 export type Mood = "loading" | "offline" | "nokey" | "working" | "approval" | "question" | "idle";
 
@@ -38,7 +38,8 @@ export function presenceOf(input: {
   const question = input.needs.find((need) => need.kind === "question");
   if (working) {
     const more = input.needs.length > 0 ? ` 확인해 주실 게 ${input.needs.length}개 있어요.` : "";
-    return { mood: "working", state: "일하는 중", saying: `‘${headline(working.view.title, 30)}’ 일을 하고 있어요. 지금은 ${working.doing}.${more}` };
+    const now = working.view.pausing ? `${working.doing}.` : `지금은 ${working.doing}.`;
+    return { mood: "working", state: "일하는 중", saying: `‘${headline(working.view.title, 30)}’ 일을 하고 있어요. ${now}${more}` };
   }
   if (approval) return { mood: "approval", state: "허락을 기다려요", saying: "허락해 주실 게 있어요. 확인해 주시면 이어서 할게요." };
   if (question) return { mood: "question", state: "답을 기다려요", saying: "여쭤본 게 있어요. 답해 주시면 이어서 할게요." };
@@ -96,19 +97,31 @@ function LiveView({ taskId, file }: { taskId: string; file: string }) {
   );
 }
 
+export interface JobHandlers {
+  onStop: (job: string) => void;
+  onOpen: (job: string) => void;
+  onPause: (job: string) => void;
+  onResume: (job: string) => void;
+  onMove: (job: string, by: number) => void;
+  /** Takes back words of his that wait for a job. */
+  onWithdraw: (job: string, message: number) => void;
+}
+
 export function NowPanel({
   jobs,
   upcoming,
   onStop,
   onOpen,
+  onPause,
+  onResume,
+  onMove,
+  onWithdraw,
 }: {
   jobs: JobLine[];
   upcoming: { name: string; pending: boolean }[];
-  onStop: (job: string) => void;
-  onOpen: (job: string) => void;
-}) {
+} & JobHandlers) {
   const [first, ...rest] = jobs;
-  const working = first && first.view.status !== "queued" ? first : null;
+  const working = first && first.view.status !== "queued" && first.view.status !== "paused" ? first : null;
   const others = working ? rest : jobs;
   const nothing = jobs.length === 0 && upcoming.length === 0;
   return (
@@ -149,9 +162,33 @@ export function NowPanel({
               </div>
             )}
             {working.view.queued.length > 0 && (
-              <p className="k-meta">전할 말 {working.view.queued.length}개 · 다음 단계에서 읽어요</p>
+              <div className="k-told">
+                <p className="k-meta">전할 말 {working.view.queued.length}개 · 다음 단계에서 읽어요</p>
+                <ul>
+                  {working.view.queued.map((message) => (
+                    <li key={message.id}>
+                      <span>{headline(message.text, 60)}</span>
+                      <button
+                        type="button"
+                        className="k-icon-btn is-small"
+                        onClick={() => onWithdraw(working.view.id, message.id)}
+                        aria-label="이 말 전하지 않기"
+                        title="아직 전해지지 않았어요. 눌러서 취소해요."
+                      >
+                        <Icon name="x" size={14} />
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              </div>
             )}
             <div className="k-job-ctl">
+              <JobControls
+                line={working}
+                onPause={() => onPause(working.view.id)}
+                onResume={() => onResume(working.view.id)}
+                onMove={(by) => onMove(working.view.id, by)}
+              />
               <StopButton onStop={() => onStop(working.view.id)} />
               <button type="button" className="k-link" onClick={() => onOpen(working.view.id)}>
                 하는 일 보기
@@ -162,8 +199,8 @@ export function NowPanel({
         </article>
       )}
       {others.map((line) => (
-        <article key={line.view.id} className={`k-job is-other ${line.view.status === "queued" ? "is-queued" : ""}`}>
-          <Icon name={line.view.status === "queued" ? "clock" : line.waiting === "question" ? "ask" : "stamp"} size={18} />
+        <article key={line.view.id} className={`k-job is-other ${line.view.status === "queued" || line.paused ? "is-queued" : ""}`}>
+          <Icon name={line.paused ? "pause" : line.view.status === "queued" ? "clock" : line.waiting === "question" ? "ask" : "stamp"} size={18} />
           <div>
             <h3>
               <button type="button" className="k-job-open" onClick={() => onOpen(line.view.id)}>
@@ -171,8 +208,17 @@ export function NowPanel({
               </button>
             </h3>
             <p className="k-meta">{line.doing}</p>
+            {line.view.queued.length > 0 && <p className="k-meta">전할 말 {line.view.queued.length}개 · 다시 시작하면 읽어요</p>}
+            <div className="k-job-ctl">
+              <JobControls
+                line={line}
+                onPause={() => onPause(line.view.id)}
+                onResume={() => onResume(line.view.id)}
+                onMove={(by) => onMove(line.view.id, by)}
+              />
+              <StopButton onStop={() => onStop(line.view.id)} label={line.view.status === "queued" ? "빼기" : "중지"} />
+            </div>
           </div>
-          <StopButton onStop={() => onStop(line.view.id)} label={line.view.status === "queued" ? "빼기" : "중지"} />
         </article>
       ))}
       {upcoming.map((item) => (
@@ -193,6 +239,7 @@ const NEED_LABEL: Record<Need["kind"], { label: string; icon: IconName }> = {
   approval: { label: "허락", icon: "stamp" },
   question: { label: "질문", icon: "ask" },
   checkpoint: { label: "계속할지", icon: "clock" },
+  report: { label: "결과 확인", icon: "eye" },
 };
 
 export function NeedsPanel({ needs, onJump }: { needs: Need[]; onJump: (need: Need) => void }) {
@@ -217,7 +264,7 @@ export function NeedsPanel({ needs, onJump }: { needs: Need[]; onJump: (need: Ne
                   </span>
                   <span className="k-need-title">{need.title}</span>
                   <span className="k-need-go">
-                    대화에서 답하기
+                    {need.kind === "report" ? "대화에서 보기" : "대화에서 답하기"}
                     <Icon name="arrowDown" size={14} />
                   </span>
                 </button>

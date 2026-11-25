@@ -10,6 +10,8 @@ import type {
   DeletedSkills,
   FileText,
   FolderDialogResult,
+  GrantsView,
+  HeldView,
   HistoryItem,
   Info,
   MemoryList,
@@ -20,13 +22,13 @@ import type {
   RecommendedView,
   Remember,
   ResolveBody,
+  RestoredView,
   SaveKeyBody,
   ScheduleBody,
   ScheduleView,
   SecurityView,
   Skill,
   SkillDetail,
-  StoredRule,
   TaskEvent,
   TaskSnapshot,
   TaskSummary,
@@ -36,6 +38,8 @@ import type {
   ThreadState,
   ThreadWindow,
   ToolView,
+  UndoEntries,
+  UndoView,
   Upload,
   Usage,
   VersionText,
@@ -159,18 +163,41 @@ export const api = {
   /** Writes in the thread; the desk answers, a job reads it through the desk. */
   post: (text: string, uploads: string[]) =>
     request<Posted>("POST", "/api/thread/messages", { text, uploads } satisfies ThreadMessageBody),
-  /** Answers an approval card (or the spending checkpoint) by its number. */
-  approve: (id: number, approved: boolean, remember: Remember | null = null) =>
-    request<void>("POST", `/api/pending/${id}/approve`, { approved, remember }),
+  /** Answers a decision card (or the spending checkpoint) by its number. `grant`: "이런 건 앞으로
+   *  묻지 말고"; `remember: "task"`: not again in this job. */
+  approve: (id: number, approved: boolean, choice: { grant?: boolean; remember?: Remember | null } = {}) =>
+    request<void>("POST", `/api/decisions/${id}/approve`, {
+      approved,
+      grant: choice.grant ?? false,
+      remember: choice.remember ?? null,
+    }),
   /** Answers a question card; an empty answer skips it. */
-  answer: (id: number, answer: string) => request<void>("POST", `/api/pending/${id}/answer`, { answer }),
+  answer: (id: number, answer: string) => request<void>("POST", `/api/decisions/${id}/answer`, { answer }),
+  /** He has seen a report: it leaves 확인이 필요해요. */
+  reviewed: (job: string) => request<void>("POST", "/api/thread/reviewed", { job }),
+  /** What a report's 되돌리기 would take back. */
+  undoInfo: (key: string) => request<UndoEntries>("GET", `/api/undo/${encodeURIComponent(key)}`),
+  /** Takes a report's changes back, as far as they can be. */
+  undo: (key: string) => request<UndoView>("POST", `/api/undo/${encodeURIComponent(key)}`),
+  /** 보관함: what file_hold put aside. */
+  held: () => request<HeldView[]>("GET", "/api/held"),
+  restoreHeld: (id: string) => request<RestoredView[]>("POST", `/api/held/${encodeURIComponent(id)}/restore`),
+  /** Deletes a hold for good: only from his own click on 보관함. */
+  emptyHeld: (id: string) => request<{ freed: number }>("POST", `/api/held/${encodeURIComponent(id)}/empty`),
   /** 기록: old conversations and the jobs that ended, newest first. */
   records: () => request<TaskSummary[]>("GET", "/api/records"),
   skills: () => request<Skill[]>("GET", "/api/skills"),
   tasks: () => request<TaskSummary[]>("GET", "/api/tasks"),
   task: (id: string) => request<TaskSnapshot>("GET", `/api/tasks/${encodeURIComponent(id)}`),
   stop: (id: string) => request<void>("POST", `/api/tasks/${encodeURIComponent(id)}/stop`),
+  /** The job at work stops at its next step and keeps its place; one in line waits aside. */
+  pause: (id: string) => request<void>("POST", `/api/tasks/${encodeURIComponent(id)}/pause`),
   resume: (id: string) => request<TaskSummary>("POST", `/api/tasks/${encodeURIComponent(id)}/resume`),
+  /** One place earlier (-1) or later (1) in line. */
+  move: (id: string, by: number) => request<void>("POST", `/api/tasks/${encodeURIComponent(id)}/move`, { by }),
+  /** Takes back words of his that wait for a job. */
+  withdraw: (id: string, message: number) =>
+    request<void>("DELETE", `/api/tasks/${encodeURIComponent(id)}/queued/${message}`),
   /** Opens a result in its default app, or shows it in the file manager. No path: the working folder. */
   open: (id: string, path: string | null, reveal: boolean) =>
     request<void>("POST", `/api/tasks/${encodeURIComponent(id)}/open`, { path, reveal } satisfies OpenBody),
@@ -231,8 +258,8 @@ export const api = {
     request<FileText>("GET", `/api/skills/${encodeURIComponent(name)}/file?path=${encodeURIComponent(path)}`),
   deletedSkills: () => request<DeletedSkills>("GET", "/api/deleted-skills"),
   usage: (days: number) => request<Usage>("GET", `/api/usage?days=${days}`),
-  rules: () => request<StoredRule[]>("GET", "/api/rules"),
-  deleteRule: (id: string) => request<void>("DELETE", `/api/rules/${encodeURIComponent(id)}`),
+  grants: () => request<GrantsView>("GET", "/api/grants"),
+  revokeGrant: (id: string) => request<void>("DELETE", `/api/grants/${encodeURIComponent(id)}`),
   /** Asks the desktop app to exit; a browser tab gets a "not supported" error. */
   quitApp: () => request<void>("POST", "/api/app/quit"),
   /** Hides the quick-entry window (desktop app only). */

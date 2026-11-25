@@ -19,6 +19,11 @@ export type {
   DeskView,
   FileText,
   FolderDialogResult,
+  GrantChange,
+  GrantsView,
+  GrantView,
+  HeldItemView,
+  HeldView,
   HistoryItem,
   Info,
   JobView,
@@ -43,6 +48,7 @@ export type {
   Remember,
   ReportView,
   ResolveBody,
+  RestoredView,
   RuleOffer,
   RuleScopeView,
   RuleSpec,
@@ -58,7 +64,6 @@ export type {
   Speaker,
   Status,
   StepView,
-  StoredRule,
   TaskEvent,
   TaskKind,
   TaskSnapshot,
@@ -70,6 +75,11 @@ export type {
   ThreadWindow,
   TokenInfo,
   ToolView,
+  UndoEntries,
+  UndoEntryView,
+  UndoItem,
+  UndoRef,
+  UndoView,
   Upload,
   Usage,
   UsageDay,
@@ -79,8 +89,8 @@ export type {
   VersionText,
 } from "./generated/api";
 
-/** A job that has not ended: at work, waiting on the owner, or in line. */
-export const ACTIVE: ReadonlySet<Status> = new Set(["queued", "running", "waiting_approval", "waiting_answer"]);
+/** A job that has not ended: at work, waiting on the owner, paused, or in line. */
+export const ACTIVE: ReadonlySet<Status> = new Set(["queued", "running", "waiting_approval", "waiting_answer", "paused"]);
 
 /** Ended before the work was done, so the task can be continued. */
 export const RESUMABLE: ReadonlySet<Status> = new Set([
