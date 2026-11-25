@@ -342,6 +342,8 @@ fn describe_report(work: &WorkReport) -> String {
                 MismatchKind::UntouchedFile => "listed file was not changed in this run",
                 MismatchKind::UnlistedChange => "file was changed but is not listed",
                 MismatchKind::PendingWithDone => "reported done, but listed as pending",
+                MismatchKind::UnverifiedWithDone => "reported done, but listed as not verified",
+                MismatchKind::NoEvidence => "reported done after changes, with no evidence",
             };
             format!("{what}: {}", m.detail)
         })

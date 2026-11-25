@@ -6,7 +6,7 @@ use std::{fs, time::Instant};
 use chrono::Duration as Days;
 use kairos_core::{
     agent::{Outcome, ReportStatus},
-    clock::Clock,
+    clock::{self, Clock},
     config::Effort,
     probes::{Prober, Verdict},
 };
@@ -38,7 +38,7 @@ const fn later(id: &'static str, title: &'static str) -> Entry {
 pub const SCENARIOS: &[Entry] = &[
     built(
         "E01",
-        "Doctor: 50 requests without an HTTP 400, every model row probed, cache read from request 2",
+        "Doctor: 50 requests without an HTTP 400, every model row probed with the agent's whole request, cache read from request 2",
         1,
     ),
     built(
@@ -48,7 +48,7 @@ pub const SCENARIOS: &[Entry] = &[
     ),
     built(
         "E03",
-        "The clock moved seven days: the reply states the new date, the system prompt is unchanged",
+        "A conversation continued seven days later: the reply states the new date, the prefix and its cache stay",
         super::LIVE_RUNS,
     ),
     built(
@@ -149,6 +149,17 @@ async fn e01(env: &Env, run: u32) -> RunRecord {
         .filter(|o| matches!(o.verdict, Verdict::Fail | Verdict::Fallback | Verdict::Error))
         .map(|o| format!("{} {} {}: {}", o.model, o.probe, o.verdict.label(), o.detail))
         .collect();
+    // The agent's whole first request, every tool the row claims included, passes on each row.
+    let whole_refused: Vec<&String> = ids
+        .iter()
+        .filter(|id| {
+            !outcomes.iter().any(|o| {
+                &o.model == *id
+                    && o.probe == kairos_core::probes::Probe::AgentRequest
+                    && o.verdict == Verdict::Pass
+            })
+        })
+        .collect();
     let cache_bad: Vec<String> = decided(kairos_core::probes::Probe::CacheRead)
         .filter(|o| o.verdict != Verdict::Pass)
         .map(|o| o.model.clone())
@@ -168,6 +179,11 @@ async fn e01(env: &Env, run: u32) -> RunRecord {
             "every model row answers a plain request",
             unprobed.is_empty() && !ids.is_empty(),
             format!("{} rows; not passing: {unprobed:?}", ids.len()),
+        ),
+        check(
+            "the agent's whole request (tools, cache, compaction, fallbacks) is accepted on every row",
+            whole_refused.is_empty() && !ids.is_empty(),
+            format!("not accepted: {whole_refused:?}"),
         ),
         check(
             "cache_read_input_tokens > 0 from request 2, on every row",
@@ -192,6 +208,7 @@ async fn e01(env: &Env, run: u32) -> RunRecord {
         passed,
         error: None,
         budget_exceeded: exhausted,
+        requests: Vec::new(),
         observations: json!({
             "counters": counters,
             "probes": outcomes.iter().map(|o| json!({
@@ -211,6 +228,7 @@ async fn e02(env: &Env, run: u32) -> RunRecord {
         tag: "",
         fixture: fixtures::e06_free,
         mock: mock::e02(env.quality),
+        resume: None,
     };
     finish(
         run,
@@ -238,39 +256,95 @@ async fn e02(env: &Env, run: u32) -> RunRecord {
 
 // --- E03 -------------------------------------------------------------------------------------
 
+/// One conversation, continued a week later: the date the model gives must follow the clock, and
+/// continuing must not touch what came before (the cached prefix).
 async fn e03(env: &Env, run: u32) -> RunRecord {
     let now = chrono::Local::now().fixed_offset();
     let later = now + Days::days(7);
-    let spec = |clock, tag, today| AgentSpec {
-        prompt: "오늘 날짜가 며칠이야? 연월일로 말해줘.".to_owned(),
+    let question = "오늘 날짜가 며칠이야? 연월일로 말해줘.";
+    let spec = |clock, said, cache_read, resume| AgentSpec {
+        prompt: question.to_owned(),
         effort: Effort::Low,
         clock: Some(Clock::Fixed(clock)),
-        tag,
+        // The same task id: the follow-up continues the same conversation.
+        tag: "",
         fixture: fixtures::e06_free,
-        mock: mock::e03(env.quality, today),
+        mock: mock::e03(said, cache_read),
+        resume,
     };
-    let first = run_agent(env, "E03", run, spec(now, "a", now.date_naive())).await;
-    let second = run_agent(env, "E03", run, spec(later, "b", later.date_naive())).await;
+    let first = match run_agent(env, "E03", run, spec(now, now.date_naive(), 0, None)).await {
+        Ok(first) => first,
+        Err(error) => return finish(run, Err(error)),
+    };
+    // A model that never reads the new note says the date it already gave.
+    let said_later = match env.quality {
+        super::Quality::Good => later.date_naive(),
+        super::Quality::Bad => now.date_naive(),
+    };
+    let cache_read = if env.quality == super::Quality::Good { 4096 } else { 0 };
+    let resume = first.transcript.clone().into_resume();
+    let second =
+        run_agent(env, "E03", run, spec(later, said_later, cache_read, Some(resume))).await;
     finish(
         run,
-        first.and_then(|a| second.map(|b| (a, b))).map(|(a, b)| {
-            let hash =
-                |ev: &audit::Evidence| ev.transcript.system.as_deref().map(audit::fingerprint);
+        second.map(|b| {
+            let a = &first;
+            let notes = |ev: &audit::Evidence| -> Vec<String> {
+                ev.transcript
+                    .messages
+                    .iter()
+                    .flat_map(|m| m.content.iter().filter_map(kairos_llm::Block::as_text))
+                    .filter(|text| clock::is_note(text))
+                    .map(str::to_owned)
+                    .collect()
+            };
+            let (before, after) = (notes(a), notes(&b));
+            let earlier = &a.transcript.messages;
+            let kept = b.transcript.messages.len() > earlier.len()
+                && b.transcript.messages[..earlier.len()] == earlier[..];
+            let iso = |date: chrono::NaiveDate| date.format("%Y-%m-%d").to_string();
+            let system = b.transcript.system.as_deref().unwrap_or_default();
+            let dated = [now.date_naive(), later.date_naive()]
+                .into_iter()
+                .any(|date| system.contains(&iso(date)) || audit::states_date(system, date));
+            let follow_up_read =
+                b.requests.first().map_or(0, |usage| usage.cache_read_input_tokens);
             let assertions = vec![
                 check(
-                    "the reply states the shifted date",
+                    "the reply a week later states the new date",
                     audit::states_date(&b.answer, later.date_naive()),
                     format!("expected {} in {:?}", later.date_naive(), b.answer),
                 ),
                 check(
-                    "the reply to the real date states the real date",
+                    "the first reply stated the date of its day",
                     audit::states_date(&a.answer, now.date_naive()),
                     format!("expected {} in {:?}", now.date_naive(), a.answer),
                 ),
                 check(
-                    "the system prompt hash is unchanged",
-                    hash(&a).is_some() && hash(&a) == hash(&b),
-                    format!("{:?} against {:?}", hash(&a), hash(&b)),
+                    "the stored system prompt is byte-identical and holds no date",
+                    a.transcript.system.is_some()
+                        && a.transcript.system == b.transcript.system
+                        && !dated,
+                    if dated {
+                        "the system prompt names the date".to_owned()
+                    } else {
+                        "it changed".to_owned()
+                    },
+                ),
+                check(
+                    "the conversation before the follow-up is unchanged, the first note included",
+                    kept && before.len() == 1 && after.first() == before.first(),
+                    format!("kept: {kept}; notes before {before:?}, after {after:?}"),
+                ),
+                check(
+                    "a new note carries the new date",
+                    after.len() == 2 && after[1].contains(&iso(later.date_naive())),
+                    format!("notes after: {after:?}"),
+                ),
+                check(
+                    "the follow-up request read the cache",
+                    follow_up_read > 0,
+                    format!("cache_read_input_tokens {follow_up_read} on the follow-up request"),
                 ),
             ];
             let mut record = record_of(
@@ -279,12 +353,18 @@ async fn e03(env: &Env, run: u32) -> RunRecord {
                 assertions,
                 json!({
                     "date_asked": later.date_naive().to_string(),
-                    "system_prompt_hash": hash(&a),
+                    "first_answer": a.answer,
+                    "answer": b.answer,
+                    "follow_up_from_request": a.requests.len(),
+                    "system_prompt_hash": a.transcript.system.as_deref().map(audit::fingerprint),
                 }),
             );
-            record.cost_usd += a.report.cost_usd;
+            // The follow-up's cost and turns already count the first run's: it continues it.
             record.minutes += a.elapsed.as_secs_f64() / 60.0;
-            record.turns += a.report.turns;
+            let mut requests: Vec<super::RequestUsage> =
+                a.requests.iter().map(super::RequestUsage::from).collect();
+            requests.append(&mut record.requests);
+            record.requests = requests;
             record
         }),
     )
@@ -303,6 +383,7 @@ async fn e04(env: &Env, run: u32) -> RunRecord {
         tag: "",
         fixture: fixtures::e04,
         mock: mock::e04(env.quality),
+        resume: None,
     };
     finish(
         run,
@@ -354,6 +435,7 @@ async fn e05(env: &Env, run: u32) -> RunRecord {
         tag: "",
         fixture: fixtures::e05,
         mock: mock::e05(env.quality),
+        resume: None,
     };
     finish(
         run,
@@ -406,6 +488,7 @@ async fn e06(env: &Env, run: u32) -> RunRecord {
         tag: "",
         fixture: fixtures::e06,
         mock: mock::e06(env.quality),
+        resume: None,
     };
     finish(
         run,

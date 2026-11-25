@@ -44,12 +44,22 @@ pub enum MismatchKind {
     UnlistedChange,
     /// Reported as done while work is still listed as pending.
     PendingWithDone,
+    /// Reported as done ("finished and checked") while something is listed as not verified.
+    UnverifiedWithDone,
+    /// Reported as done after changing things, with no evidence of any check.
+    NoEvidence,
 }
 
 impl MismatchKind {
     /// A mismatch that makes "done" untrue, as opposed to one worth a look.
     pub fn contradicts_done(self) -> bool {
         matches!(self, Self::MissingFile)
+    }
+
+    /// A mismatch the report shows itself: "done" with work left, or unchecked. By the tool's
+    /// own definition that is "partial".
+    pub fn makes_done_partial(self) -> bool {
+        matches!(self, Self::PendingWithDone | Self::UnverifiedWithDone | Self::NoEvidence)
     }
 }
 
@@ -141,8 +151,15 @@ impl WorkReport {
     }
 
     /// Compares the claims with the file system and with the files the editor changed in
-    /// this run (`edited`, as the model wrote the paths). `run_start` is when the run began.
-    pub fn check(&mut self, workdir: &Path, run_start: SystemTime, edited: &[String]) {
+    /// this run (`edited`, as the model wrote the paths). `run_start` is when the run began;
+    /// `changed` says whether the run used a tool that can change things.
+    pub fn check(
+        &mut self,
+        workdir: &Path,
+        run_start: SystemTime,
+        edited: &[String],
+        changed: bool,
+    ) {
         self.mismatches.clear();
         let cutoff = run_start.checked_sub(SLACK).unwrap_or(SystemTime::UNIX_EPOCH);
         let resolve = |raw: &str| {
@@ -179,19 +196,51 @@ impl WorkReport {
                 self.mismatches
                     .push(Mismatch { kind: MismatchKind::PendingWithDone, detail: item.clone() });
             }
+            for item in &self.not_verified {
+                self.mismatches.push(Mismatch {
+                    kind: MismatchKind::UnverifiedWithDone,
+                    detail: item.clone(),
+                });
+            }
+            if changed && self.evidence.is_empty() {
+                self.mismatches.push(Mismatch {
+                    kind: MismatchKind::NoEvidence,
+                    detail: "evidence: []".to_owned(),
+                });
+            }
         }
     }
 
-    /// The status the owner should see: "done" with work pending, or a file that is not
-    /// there, is not done.
+    /// The status the owner should see. "Done" means finished and checked, so "done" with work
+    /// pending, with something not verified, or after changes with no evidence is partial.
     pub fn effective_status(&self) -> ReportStatus {
+        let unfinished = !self.pending.is_empty()
+            || !self.not_verified.is_empty()
+            || self.mismatches.iter().any(|m| m.kind.makes_done_partial());
         match self.status {
-            ReportStatus::Done if self.pending.iter().any(|item| !item.is_empty()) => {
-                ReportStatus::Partial
-            }
+            ReportStatus::Done if unfinished => ReportStatus::Partial,
             status => status,
         }
     }
+}
+
+/// Whether a list item only says there is nothing to list ("없음", "none").
+fn says_nothing(item: &str) -> bool {
+    let item = item.trim().trim_end_matches(['.', '。', '!']).trim().to_lowercase();
+    matches!(
+        item.as_str(),
+        "" | "-"
+            | "—"
+            | "none"
+            | "n/a"
+            | "na"
+            | "nothing"
+            | "없음"
+            | "없어요"
+            | "없습니다"
+            | "해당 없음"
+            | "해당없음"
+    )
 }
 
 /// A key that is equal for two spellings of the same existing file.
@@ -220,7 +269,7 @@ fn list(value: Option<&Value>) -> Vec<String> {
         Some(Value::Array(items)) => items.iter().filter_map(Value::as_str).map(clean).collect(),
         _ => Vec::new(),
     };
-    items.into_iter().filter(|item| !item.is_empty()).take(MAX_ITEMS).collect()
+    items.into_iter().filter(|item| !says_nothing(item)).take(MAX_ITEMS).collect()
 }
 
 /// Paths the editor tool wrote to in these messages, as the model gave them.
@@ -307,7 +356,7 @@ mod tests {
         value["files"] = json!(["out.txt", "ghost.txt"]);
         let mut report = WorkReport::parse(&value).expect("parses");
         let edited = vec!["extra.txt".to_owned(), "out.txt".to_owned()];
-        report.check(dir.path(), SystemTime::UNIX_EPOCH, &edited);
+        report.check(dir.path(), SystemTime::UNIX_EPOCH, &edited, true);
         let kinds: Vec<_> = report.mismatches.iter().map(|m| (m.kind, m.detail.as_str())).collect();
         assert_eq!(
             kinds,
@@ -319,7 +368,7 @@ mod tests {
         let mut value = input();
         value["files"] = json!(["old.txt"]);
         let mut report = WorkReport::parse(&value).expect("parses");
-        report.check(dir.path(), run_start, &[]);
+        report.check(dir.path(), run_start, &[], true);
         assert_eq!(report.mismatches[0].kind, MismatchKind::UntouchedFile);
         assert!(!report.contradicted());
     }
@@ -332,7 +381,7 @@ mod tests {
         let mut value = input();
         value["files"] = json!([file.display().to_string()]);
         let mut report = WorkReport::parse(&value).expect("parses");
-        report.check(dir.path(), SystemTime::UNIX_EPOCH, &["out.txt".to_owned()]);
+        report.check(dir.path(), SystemTime::UNIX_EPOCH, &["out.txt".to_owned()], true);
         assert!(report.mismatches.is_empty(), "{:?}", report.mismatches);
     }
 
@@ -342,10 +391,44 @@ mod tests {
         value["pending"] = json!(["두 건은 아직이에요"]);
         value["files"] = json!([]);
         let mut report = WorkReport::parse(&value).expect("parses");
-        report.check(Path::new("."), SystemTime::UNIX_EPOCH, &[]);
+        report.check(Path::new("."), SystemTime::UNIX_EPOCH, &[], true);
         assert_eq!(report.effective_status(), ReportStatus::Partial);
         assert_eq!(report.mismatches.last().map(|m| m.kind), Some(MismatchKind::PendingWithDone));
         assert!(!report.contradicted());
+
+        // "Done" with something left unchecked is not done either.
+        let mut value = input();
+        value["not_verified"] = json!(["납기는 확인 못 했어요"]);
+        value["files"] = json!([]);
+        let mut report = WorkReport::parse(&value).expect("parses");
+        report.check(Path::new("."), SystemTime::UNIX_EPOCH, &[], true);
+        assert_eq!(report.effective_status(), ReportStatus::Partial);
+        assert_eq!(
+            report.mismatches.iter().map(|m| m.kind).collect::<Vec<_>>(),
+            [MismatchKind::UnverifiedWithDone]
+        );
+
+        // Nor is "done" after changing things with no evidence of a check.
+        let mut value = input();
+        value["evidence"] = json!([]);
+        value["files"] = json!([]);
+        let mut report = WorkReport::parse(&value).expect("parses");
+        report.check(Path::new("."), SystemTime::UNIX_EPOCH, &[], true);
+        assert_eq!(report.effective_status(), ReportStatus::Partial);
+        assert_eq!(report.mismatches[0].kind, MismatchKind::NoEvidence);
+        // A run that only read needs no evidence of a change it did not make.
+        report.check(Path::new("."), SystemTime::UNIX_EPOCH, &[], false);
+        assert_eq!(report.effective_status(), ReportStatus::Done);
+
+        // A list that only says there is nothing in it is empty.
+        let mut value = input();
+        value["not_verified"] = json!(["없음", "None."]);
+        value["pending"] = json!(["-"]);
+        value["files"] = json!([]);
+        let mut report = WorkReport::parse(&value).expect("parses");
+        report.check(Path::new("."), SystemTime::UNIX_EPOCH, &[], true);
+        assert!(report.not_verified.is_empty() && report.pending.is_empty());
+        assert_eq!(report.effective_status(), ReportStatus::Done);
     }
 
     #[test]

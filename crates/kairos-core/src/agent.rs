@@ -10,6 +10,7 @@
 
 mod delegate;
 mod images;
+mod media;
 mod notice;
 mod plan;
 mod report;
@@ -234,6 +235,8 @@ pub enum AgentEvent<'a> {
     },
     TurnFinished {
         cost_usd: f64,
+        /// What this request used, cache reads and writes included.
+        usage: kairos_llm::Usage,
     },
     /// A tool that runs on Anthropic's servers (e.g. `web_search`) started.
     ServerTool {
@@ -845,7 +848,7 @@ pub async fn run<H: Host>(
         text
     });
     let tool_definitions =
-        tools::definitions(settings, toolbox, offered, task.mode, mcp_snapshot.as_ref());
+        tools::definitions(settings, &model, toolbox, offered, task.mode, mcp_snapshot.as_ref());
     let mut protected = vec![dirs.root.clone()];
     if let Some(config_dir) = crate::config::path_from_env()
         .or_else(crate::config::default_config_path)
@@ -902,6 +905,7 @@ pub async fn run<H: Host>(
     // instead of failing the request.
     let mut relax_binding = resumed;
     relax_binding |= limit_images(&mut messages, settings);
+    relax_binding |= limit_media(&mut messages, &mut state, settings);
 
     let save = |messages: &[Message], turns, cost_usd, outcome: Option<&Outcome>| {
         let transcript = TranscriptRef {
@@ -949,6 +953,7 @@ pub async fn run<H: Host>(
         system: base_prompt(false, false, true),
         definitions: tools::definitions(
             &delegate::helper_settings(settings),
+            &models::find(&delegate::helper_settings(settings).model),
             &delegate::helper_toolbox(toolbox),
             tools::Offered {
                 desktop: false,
@@ -1027,7 +1032,7 @@ pub async fn run<H: Host>(
             }
             messages.push(Message::assistant(history));
         }
-        host.event(AgentEvent::TurnFinished { cost_usd });
+        host.event(AgentEvent::TurnFinished { cost_usd, usage: response.usage() });
         save(&messages, turn, cost_usd, None);
 
         let stop_reason = response.stop_reason.as_deref().unwrap_or("");
@@ -1060,6 +1065,8 @@ pub async fn run<H: Host>(
         match stop_reason {
             "tool_use" if !tool_uses.is_empty() => {
                 let mut results = Vec::with_capacity(tool_uses.len());
+                // What the history holds before this turn's tools add to it.
+                state.media.measure(&messages);
                 // Computer actions in one turn run in order; after a failure
                 // the rest are skipped.
                 let mut computer_failed = false;
@@ -1157,11 +1164,59 @@ pub async fn run<H: Host>(
             }
         }
         relax_binding |= limit_images(&mut messages, settings);
+        relax_binding |= limit_media(&mut messages, &mut state, settings);
         save(&messages, turn, cost_usd, None);
     }
 
     let turns = last_turn;
     finish(&messages, turns, cost_usd, Outcome::TurnLimit { turns })
+}
+
+/// The first request the agent would send on `model`, with every optional tool the model's row
+/// claims (web search and fetch in the row's version, memory, the computer toolset, tool search
+/// over one deferred tool) and compaction and refusal fallbacks on together. The live probes send
+/// it, because a request can be refused for a combination no smaller probe has.
+pub fn probe_request(model: &Model, prompt: &str) -> MessageRequest {
+    let mut settings = Settings::from_config(&Config::default());
+    settings.model = model.id.clone();
+    settings.refusal_fallback = true;
+    settings.compact_at_tokens = settings.compact_at_tokens.max(150_000);
+    let toolbox =
+        Toolbox { web: true, memory: Some(PathBuf::from("memories")), ..Toolbox::default() };
+    let offered = tools::Offered {
+        desktop: model.computer_toolset,
+        ..tools::offered(&settings, &toolbox, RunMode::Normal)
+    };
+    let mut definitions =
+        tools::definitions(&settings, model, &toolbox, offered, RunMode::Normal, None);
+    if model.tool_search {
+        definitions.push(tools::tool_search_definition());
+        definitions.push(json!({
+            "name": "mcp__probe__lookup",
+            "description": "Look a word up in the probe's dictionary.",
+            "input_schema": {"type": "object", "properties": {"word": {"type": "string"}}},
+            "defer_loading": true,
+        }));
+    }
+    let system = prompt::system_prompt(&Environment {
+        os: os_name(),
+        shell: shell::shell_name(),
+        workdir: Path::new("."),
+        desktop: offered.desktop,
+        web: offered.web,
+        mcp_servers: &[],
+        tool_search: model.tool_search,
+        wsl: None,
+        memory: offered.memory,
+        skills: None,
+        project_instructions: None,
+        delegate: offered.delegate,
+        helper: false,
+    });
+    let messages = vec![Message::user_text(prompt)];
+    let note = clock::note_text(&chrono::Local::now().fixed_offset(), Presence::default());
+    let messages = clock::with_note(&messages, &note, model.system_messages).unwrap_or(messages);
+    build_request(&settings, model, &system, &definitions, messages, false)
 }
 
 /// What the loop knows when it judges how a run ended.
@@ -1193,11 +1248,20 @@ fn judge(
         }
     }
     if let Some(mut work) = state.take_report() {
-        work.check(check.workdir, check.run_start, &report::edited_paths(check.messages));
+        work.check(
+            check.workdir,
+            check.run_start,
+            &report::edited_paths(check.messages),
+            state.changed_things(),
+        );
         let answer = if answer.trim().is_empty() { work.did.clone() } else { answer };
         let outcome = match (work.status, work.effective_status()) {
             (ReportStatus::Done, _) if work.contradicted() => {
                 Outcome::NeedsConfirmation { answer, reason: ConfirmReason::Mismatch }
+            }
+            // "Done" and then a question to the owner: the question is still open.
+            (_, ReportStatus::Done) if asks_the_owner(&answer) => {
+                Outcome::NeedsConfirmation { answer, reason: ConfirmReason::Question }
             }
             (_, ReportStatus::Done) => Outcome::Completed { answer },
             (_, ReportStatus::Partial) => Outcome::Partial { answer },
@@ -1244,6 +1308,23 @@ fn deliver_queued<H: Host>(host: &H, messages: &mut Vec<Message>) -> bool {
 /// Applies the image limit. Returns whether earlier turns changed.
 fn limit_images(messages: &mut [Message], settings: &Settings) -> bool {
     let changed = images::limit(messages, settings.max_images);
+    if changed.is_empty() {
+        return false;
+    }
+    if models::find(&settings.model).preserved_thinking {
+        images::drop_stale_thinking(messages, &changed);
+    }
+    true
+}
+
+/// Keeps the images and documents of the history within one request. Returns whether earlier
+/// turns changed.
+fn limit_media(
+    messages: &mut [Message],
+    state: &mut tools::TaskState,
+    settings: &Settings,
+) -> bool {
+    let changed = media::limit(messages, &mut state.media);
     if changed.is_empty() {
         return false;
     }

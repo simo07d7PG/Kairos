@@ -78,6 +78,29 @@ export function StepGroup({
   );
 }
 
+/** Every step of a run as a plain list, for the thread's "어떻게 했는지". */
+export function StepList({
+  taskId,
+  steps,
+  onOpenScreen,
+  onPreviewPath,
+}: {
+  taskId: string;
+  steps: Step[];
+  onOpenScreen: (file: string) => void;
+  onPreviewPath: (path: string) => void;
+}) {
+  return (
+    <ol className="step-list">
+      {steps.map((step, index) => (
+        <li key={index}>
+          <StepRow taskId={taskId} step={step} onOpenScreen={onOpenScreen} onPreviewPath={onPreviewPath} />
+        </li>
+      ))}
+    </ol>
+  );
+}
+
 function StepRow({
   taskId,
   step,

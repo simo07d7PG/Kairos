@@ -3022,6 +3022,7 @@ dependencies = [
  "axum",
  "base64 0.22.1",
  "calamine",
+ "cfb",
  "chrono",
  "encoding_rs",
  "futures-util",

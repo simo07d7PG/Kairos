@@ -13,6 +13,9 @@ workspace = true
 [dependencies]
 base64.workspace = true
 calamine.workspace = true
+# Already in the build through Tauri; reads the workbook stream of an .xls file so its size can be
+# measured before calamine lays the sheets out.
+cfb = "0.14"
 encoding_rs.workspace = true
 lopdf.workspace = true
 quick-xml.workspace = true

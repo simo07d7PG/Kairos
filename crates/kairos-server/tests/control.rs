@@ -1153,7 +1153,7 @@ async fn an_always_allow_rule_is_offered_stored_used_logged_and_deleted() {
         text_reply("pushed again"),
         shell_reply("toolu_3", "git push --force origin main"),
         kairos_llm::testing::report_reply(),
-        text_reply("forced?"),
+        text_reply("not forced"),
         shell_reply("toolu_4", "git push origin main"),
         kairos_llm::testing::report_reply(),
         text_reply("after delete"),

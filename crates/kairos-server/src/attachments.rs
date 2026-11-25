@@ -362,7 +362,7 @@ pub fn claude_content(files: &[Attached]) -> Vec<Block> {
 }
 
 fn is_pdf_file(path: &Path) -> bool {
-    head(path).starts_with(b"%PDF-")
+    reader::is_pdf(&head(path))
 }
 
 /// The PDF as a `document` block, or why it is not sent directly.
@@ -371,9 +371,20 @@ fn inline_pdf(file: &Attached, used: u64) -> Result<(Block, u64), String> {
         return Err("too large to show directly".to_owned());
     }
     let bytes = fs::read(&file.path).map_err(|_| "cannot be read".to_owned())?;
-    let pages = reader::pdf_page_count(&bytes).ok_or("not a PDF that can be opened")?;
-    if pages > reader::MAX_NATIVE_PAGES {
-        return Err(format!("{pages} pages, more than can be shown at once"));
+    let info = reader::inspect_pdf(&bytes).ok_or("not a PDF that can be opened")?;
+    // The API cannot read an encrypted file, and a refused block would stay in the history and
+    // refuse every later request; read_file sends a decrypted copy, or says it is locked.
+    if info.locked {
+        return Err("protected by a password".to_owned());
+    }
+    if info.encrypted {
+        return Err("encrypted (it opens without a password, but not as it is)".to_owned());
+    }
+    if info.pages == 0 {
+        return Err("a PDF without pages".to_owned());
+    }
+    if info.pages > reader::MAX_NATIVE_PAGES {
+        return Err(format!("{} pages, more than can be shown at once", info.pages));
     }
     let data = base64::engine::general_purpose::STANDARD.encode(&bytes);
     let block = Block(json!({
@@ -606,6 +617,36 @@ mod tests {
         assert_eq!(content[1].0["type"], "document");
         assert_eq!(content[1].0["title"], "계약서.pdf");
         assert_eq!(content[1].0["source"]["media_type"], "application/pdf");
+    }
+
+    #[test]
+    fn an_encrypted_or_empty_pdf_is_left_to_read_file() {
+        use kairos_tools::fixtures;
+        let temp = tempfile::tempdir().expect("temp");
+        let dir = temp.path().join(ATTACHMENTS_DIR);
+        fs::create_dir_all(&dir).expect("dir");
+        let page = vec![vec!["Clause 1".to_owned()]];
+        fs::write(dir.join("잠김.pdf"), fixtures::encrypted_pdf(&page, "secret")).expect("pdf");
+        fs::write(dir.join("은행.pdf"), fixtures::encrypted_pdf(&page, "")).expect("pdf");
+        fs::write(dir.join("빈.pdf"), fixtures::pdf(&[], fixtures::PdfFont::Latin)).expect("pdf");
+        let attached = |name: &str| {
+            let size = fs::metadata(dir.join(name)).expect("meta").len();
+            Attached {
+                info: AttachmentInfo { name: name.to_owned(), size, kind: Kind::Other },
+                path: dir.join(name),
+            }
+        };
+        let content =
+            claude_content(&[attached("잠김.pdf"), attached("은행.pdf"), attached("빈.pdf")]);
+        assert_eq!(content.len(), 1, "no document block: {content:?}");
+        let note = content[0].as_text().expect("note");
+        assert!(note.contains("protected by a password"), "{note}");
+        assert!(note.contains("encrypted"), "{note}");
+        assert!(
+            note.contains("without pages") || note.contains("not a PDF that can be opened"),
+            "{note}"
+        );
+        assert_eq!(note.matches("read_file").count(), 3, "{note}");
     }
 
     #[test]

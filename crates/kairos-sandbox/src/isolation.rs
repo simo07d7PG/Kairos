@@ -87,6 +87,8 @@ pub struct ContainedCommand {
     pub denied: Vec<PathBuf>,
     pub network: Network,
     pub timeout: Duration,
+    /// The whole environment of the command; nothing else is inherited.
+    pub environment: Vec<(String, String)>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -159,6 +161,7 @@ mod tests {
                 denied: Vec::new(),
                 network: Network::Allow,
                 timeout: Duration::from_secs(1),
+                environment: Vec::new(),
             };
             assert!(run_contained(&command).is_err());
         }

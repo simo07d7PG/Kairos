@@ -22,7 +22,7 @@ use std::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::{Client, LlmError, MessageRequest};
+use crate::{Client, LlmError, Message, MessageRequest, Role};
 
 /// Effort levels, weakest first.
 pub const EFFORT_LEVELS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
@@ -149,6 +149,22 @@ impl Model {
         }
     }
 
+    /// Turns a feature off, so its fallback is used. `Request` changes nothing here: a model that
+    /// cannot answer a plain request is taken off the list instead.
+    pub fn switch_off(&mut self, capability: Capability) {
+        match capability {
+            Capability::SystemMessages => self.system_messages = false,
+            Capability::DocumentToolResults => self.document_tool_results = false,
+            Capability::Fallbacks => self.fallbacks = false,
+            Capability::Compaction => self.compaction = false,
+            Capability::ToolSearch => self.tool_search = false,
+            Capability::DynamicWeb => self.dynamic_web = false,
+            Capability::ComputerToolset => self.computer_toolset = false,
+            Capability::Cache1h => self.cache_1h = false,
+            Capability::Request => {}
+        }
+    }
+
     /// Kairos can build a valid request for this model.
     pub fn serves(&self) -> bool {
         self.thinking == Thinking::Adaptive
@@ -169,10 +185,15 @@ impl Model {
     }
 
     /// Sets the request's model-dependent parameters: thinking, effort, the
-    /// output limit, fallbacks and compaction, with the betas they need.
+    /// output limit, fallbacks and compaction, with the betas they need. On a
+    /// model without mid-conversation system messages, stored ones are sent as
+    /// text in the user turn before them.
     pub fn shape(&self, request: &mut MessageRequest, shape: &Shape<'_>) {
         if let Some(max) = self.max_output {
             request.max_tokens = request.max_tokens.min(max);
+        }
+        if !self.system_messages {
+            lower_system_messages(&mut request.messages);
         }
         if self.thinking == Thinking::Adaptive {
             let mut thinking = json!({"type": "adaptive", "display": "summarized"});
@@ -229,6 +250,30 @@ impl Model {
             json!({"type": "ephemeral"})
         }
     }
+}
+
+/// Moves every `role: "system"` message into the user message before it, as text blocks. Only
+/// the request changes: a stored conversation keeps its notes as they were written, so it can
+/// continue on a model that takes them and on one that does not, and the lowered history is the
+/// same bytes on every request.
+fn lower_system_messages(messages: &mut Vec<Message>) {
+    if !messages.iter().any(|message| message.role == Role::System) {
+        return;
+    }
+    let mut lowered: Vec<Message> = Vec::with_capacity(messages.len());
+    for message in messages.drain(..) {
+        if message.role != Role::System {
+            lowered.push(message);
+            continue;
+        }
+        match lowered.last_mut() {
+            Some(last) if last.role == Role::User => last.content.extend(message.content),
+            // The API joins consecutive user turns, so a note with no user turn before it
+            // becomes one of its own.
+            _ => lowered.push(Message::user(message.content)),
+        }
+    }
+    *messages = lowered;
 }
 
 fn push_beta(request: &mut MessageRequest, beta: &str) {
@@ -345,6 +390,12 @@ pub enum Capability {
     DocumentToolResults,
     Fallbacks,
     Compaction,
+    ToolSearch,
+    /// The dynamic-filtering web tool versions; without, the basic ones are sent.
+    DynamicWeb,
+    ComputerToolset,
+    /// The one-hour cache lifetime; without, the five-minute one.
+    Cache1h,
 }
 
 /// What a live probe found: `ok` false means the model refused the feature.
@@ -439,9 +490,18 @@ impl Catalog {
         let mut catalog = self.clone();
         for reported in api {
             let known = catalog.models.contains_key(&reported.id);
+            // A dated id the table knows by its undated row starts from that row, so it keeps
+            // what the Models API cannot report (fallbacks, tool search, system messages, ...).
             let mut model = catalog
                 .models
                 .remove(&reported.id)
+                .or_else(|| {
+                    catalog.get(&reported.id).cloned().map(|row| Model {
+                        id: reported.id.clone(),
+                        name: reported.display_name.clone(),
+                        ..row
+                    })
+                })
                 .unwrap_or_else(|| Model::plain(&reported.id, &reported.display_name, Source::Api));
             match (
                 reported.flag(&["thinking", "types", "adaptive"]),
@@ -460,7 +520,10 @@ impl Catalog {
             if reported.max_output.is_some() {
                 model.max_output = reported.max_output;
             }
-            if !known {
+            // A dated id whose undated alias is listed too is not offered twice.
+            let alias_listed =
+                undated(&reported.id).is_some_and(|base| api.iter().any(|other| other.id == base));
+            if !known && !alias_listed {
                 catalog.order.push(reported.id.clone());
             }
             catalog.models.insert(reported.id.clone(), model);
@@ -476,12 +539,7 @@ impl Catalog {
     }
 
     pub fn get(&self, id: &str) -> Option<&Model> {
-        self.models.get(id).or_else(|| {
-            let (base, date) = id.rsplit_once('-')?;
-            (date.len() == 8 && date.bytes().all(|b| b.is_ascii_digit()))
-                .then(|| self.models.get(base))
-                .flatten()
-        })
+        self.models.get(id).or_else(|| self.models.get(undated(id)?))
     }
 
     /// Ids the UI offers, newest first: models Kairos can serve, and for those
@@ -522,13 +580,7 @@ impl Catalog {
                     continue;
                 }
                 if let Some(model) = catalog.models.get_mut(&id) {
-                    match finding.capability {
-                        Capability::SystemMessages => model.system_messages = false,
-                        Capability::DocumentToolResults => model.document_tool_results = false,
-                        Capability::Fallbacks => model.fallbacks = false,
-                        Capability::Compaction => model.compaction = false,
-                        Capability::Request => {}
-                    }
+                    model.switch_off(finding.capability);
                 }
             }
         }
@@ -544,6 +596,12 @@ impl Catalog {
     pub fn from_api(&self) -> bool {
         self.listed.is_some()
     }
+}
+
+/// `claude-x-1-20251001` without its date, or `None` when the id carries none.
+fn undated(id: &str) -> Option<&str> {
+    let (base, date) = id.rsplit_once('-')?;
+    (date.len() == 8 && date.bytes().all(|b| b.is_ascii_digit())).then_some(base)
 }
 
 static CURRENT: LazyLock<RwLock<Arc<Catalog>>> =
@@ -671,7 +729,6 @@ fn fallback(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::Message;
 
     fn request() -> MessageRequest {
         MessageRequest::new("m", 64_000, vec![Message::user_text("hi")])
@@ -724,6 +781,25 @@ mod tests {
         // A request on the model with compaction switched off carries none.
         let request = shaped(&catalog.find("claude-opus-5-5"), "high", false);
         assert!(request.context_management.is_none());
+
+        // The tool columns are switched off the same way.
+        let catalog = Catalog::builtin().with_findings(
+            &[
+                Capability::ToolSearch,
+                Capability::DynamicWeb,
+                Capability::ComputerToolset,
+                Capability::Cache1h,
+            ]
+            .map(|capability| Finding {
+                model: "claude-opus-5-5".into(),
+                capability,
+                ok: false,
+            }),
+        );
+        let opus = catalog.find("claude-opus-5-5");
+        assert!(!opus.tool_search && !opus.dynamic_web && !opus.computer_toolset && !opus.cache_1h);
+        assert!(opus.cache_control(true).get("ttl").is_none());
+        assert!(catalog.find("claude-sonnet-5-5").dynamic_web);
     }
 
     #[test]
@@ -952,6 +1028,85 @@ mod tests {
         assert!(matches!(origin, Origin::StaleCache(_)), "{origin:?}");
         assert_eq!(catalog.find("claude-opus-5-5").efforts, ["low"]);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn stored_system_notes_become_text_on_a_model_without_them() {
+        let catalog = Catalog::builtin();
+        let history = || {
+            vec![
+                Message::user_text("hi"),
+                Message::system_text("[Kairos clock] Monday"),
+                Message::assistant(vec![crate::Block::text("hello")]),
+                Message::user_text("and today?"),
+                Message::system_text("[Kairos clock] Tuesday"),
+            ]
+        };
+        let shape = Shape {
+            effort: "high",
+            compact_at_tokens: 0,
+            refusal_fallback: false,
+            relax_binding: false,
+        };
+        let mut request = MessageRequest::new("m", 1000, history());
+        catalog.find("claude-sonnet-5").shape(&mut request, &shape);
+        assert!(request.messages.iter().all(|m| m.role != Role::System));
+        assert_eq!(request.messages.len(), 3);
+        let texts = |message: &Message| -> Vec<String> {
+            message.content.iter().filter_map(crate::Block::as_text).map(str::to_owned).collect()
+        };
+        assert_eq!(texts(&request.messages[0]), ["hi", "[Kairos clock] Monday"]);
+        assert_eq!(texts(&request.messages[2]), ["and today?", "[Kairos clock] Tuesday"]);
+        // Lowering is deterministic, so the prefix is the same bytes on every request.
+        let mut again = MessageRequest::new("m", 1000, history());
+        catalog.find("claude-sonnet-5").shape(&mut again, &shape);
+        assert_eq!(
+            serde_json::to_value(&request.messages).expect("json"),
+            serde_json::to_value(&again.messages).expect("json")
+        );
+        // A model that takes them gets them as stored.
+        let mut kept = MessageRequest::new("m", 1000, history());
+        catalog.find("claude-opus-5-5").shape(&mut kept, &shape);
+        assert_eq!(kept.messages, history());
+        // After a probe switched the feature off, the same model lowers them too.
+        let probed = catalog.with_findings(&[Finding {
+            model: "claude-opus-5-5".into(),
+            capability: Capability::SystemMessages,
+            ok: false,
+        }]);
+        let mut lowered = MessageRequest::new("m", 1000, history());
+        probed.find("claude-opus-5-5").shape(&mut lowered, &shape);
+        assert!(lowered.messages.iter().all(|m| m.role != Role::System));
+        // A note with no user turn before it becomes a user turn of its own.
+        let mut odd =
+            MessageRequest::new("m", 1000, vec![Message::system_text("[Kairos clock] x")]);
+        catalog.find("claude-sonnet-5").shape(&mut odd, &shape);
+        assert_eq!(odd.messages[0].role, Role::User);
+    }
+
+    #[test]
+    fn a_dated_id_from_the_models_api_keeps_the_capabilities_of_its_row() {
+        let api: Vec<ApiModel> = [
+            api_model("claude-opus-5-5-20260501", true, &["low", "high"], true),
+            api_model("claude-sonnet-5-5-20260601", true, &["low", "high"], true),
+            api_model("claude-sonnet-5-5", true, &["low", "high"], true),
+        ]
+        .iter()
+        .filter_map(ApiModel::from_json)
+        .collect();
+        let catalog = Catalog::builtin().with_api(&api);
+        let dated = catalog.find("claude-opus-5-5-20260501");
+        assert_eq!(dated.id, "claude-opus-5-5-20260501");
+        assert_eq!(dated.source, Source::Builtin);
+        assert!(dated.fallbacks && dated.system_messages && dated.tool_search && dated.cache_1h);
+        assert!(dated.document_tool_results && dated.computer_toolset);
+        assert_eq!(dated.efforts, ["low", "high"], "what the API reports still applies");
+        // Listed alone, the dated id is offered; listed next to its alias, only the alias is.
+        let offered = catalog.offered();
+        assert!(offered.contains(&"claude-opus-5-5-20260501".to_owned()), "{offered:?}");
+        assert!(!offered.contains(&"claude-sonnet-5-5-20260601".to_owned()), "{offered:?}");
+        assert!(offered.contains(&"claude-sonnet-5-5".to_owned()));
+        assert!(catalog.find("claude-sonnet-5-5-20260601").fallbacks);
     }
 
     #[test]

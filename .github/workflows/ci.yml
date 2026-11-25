@@ -228,7 +228,9 @@ jobs:
   # ANTHROPIC_API_KEY secret. Without it the job skips itself. With it the exam spends up to the
   # cap below and uploads the JSON record; the step never fails the job, because a live run is
   # a measurement, not a gate (the record and the step summary say what failed). The key is read
-  # from the environment by the program and is never printed or written to the record.
+  # from the environment by the program; no command the agent runs inherits it, and before the
+  # record and the transcripts are written the program searches them for the key: if it is found
+  # they are deleted, the record says so, and the step fails.
   real-api:
     name: Live exam
     runs-on: ubuntu-latest

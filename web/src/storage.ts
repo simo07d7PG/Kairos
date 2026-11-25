@@ -8,6 +8,16 @@ export const KEYS = {
   workdir: "kairos.workdir",
   askEveryCommand: "kairos.askEveryCommand",
   recentFolders: "kairos.recentFolders",
+  /** The new shell: the pinned thread's id, as a fallback when it could not be marked. */
+  thread: "kairos.thread",
+  /** `light` or `dark`; absent follows the system. */
+  theme: "kairos.theme",
+  /** `classic` keeps the old shell. */
+  shell: "kairos.shell",
+  /** Prefix of the times this device saw a task's items arrive. */
+  seen: "kairos.seen.",
+  /** Reviews the owner marked as looked at. */
+  acknowledged: "kairos.acknowledged",
 } as const;
 
 export function readStored(key: string): string | null {

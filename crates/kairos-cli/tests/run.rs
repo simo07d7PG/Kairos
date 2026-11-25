@@ -20,6 +20,8 @@ async fn kairos(config: &Path, workdir: &Path, args: &[&str], api_key: Option<&s
     let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_kairos"));
     command.arg("--config").arg(config).arg("run").arg("--dir").arg(workdir).args(args);
     command.env_remove("ANTHROPIC_API_KEY").env_remove("KAIROS_LOG").env("NO_COLOR", "1");
+    // Nor the owner's stored key, on a PC that has one.
+    command.env(kairos_core::secrets::NO_STORE_ENV, "1");
     if let Some(key) = api_key {
         command.env("ANTHROPIC_API_KEY", key);
     }

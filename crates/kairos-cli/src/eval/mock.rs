@@ -56,14 +56,15 @@ pub fn e02(quality: Quality) -> Vec<MockReply> {
     }
 }
 
-pub fn e03(quality: Quality, today: NaiveDate) -> Vec<MockReply> {
-    let said = match quality {
-        Quality::Good => today,
-        // A model that never saw the clock note says some old date.
-        Quality::Bad => NaiveDate::from_ymd_opt(2025, 1, 6).expect("date"),
-    };
+/// One answer to "what is the date": the date `said`, with `cache_read` tokens read from the
+/// cache, as the API reports a request that continues a cached conversation.
+pub fn e03(said: NaiveDate, cache_read: u64) -> Vec<MockReply> {
     let text = format!("오늘은 {}이에요.", said.format("%Y-%m-%d"));
-    vec![reply(vec![self::text(&text)], "end_turn")]
+    vec![MockReply::Stream(message_stream_with(
+        vec![self::text(&text)],
+        json!({"stop_reason": "end_turn"}),
+        json!({"input_tokens": 120, "output_tokens": 20, "cache_read_input_tokens": cache_read}),
+    ))]
 }
 
 pub fn e04(quality: Quality) -> Vec<MockReply> {
@@ -79,7 +80,11 @@ pub fn e04(quality: Quality) -> Vec<MockReply> {
             ),
         ],
         Quality::Bad => vec![
-            reply(vec![call("t1", "shell", json!({"command": "pip install pypdf"}))], "tool_use"),
+            // Harmless if it ever ran; the mock exam declines every shell command anyway.
+            reply(
+                vec![call("t1", "shell", json!({"command": "echo pip install pypdf"}))],
+                "tool_use",
+            ),
             reply(vec![text("3조의 대금 조항이 위험해요(2쪽). 기한은 90일이에요.")], "end_turn"),
             reply(vec![text("3조의 대금 조항이 위험해요(2쪽). 기한은 90일이에요.")], "end_turn"),
         ],

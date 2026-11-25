@@ -21,6 +21,27 @@ use crate::{
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
+/// Environment variables that hold Kairos's own credentials. No process started for the agent
+/// (shell and WSL commands, contained commands, MCP servers) inherits them: whatever a command
+/// prints goes into the conversation and its stored transcript.
+pub const SECRET_ENV: &[&str] = &["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"];
+
+/// Removes Kairos's credentials from what `command` inherits.
+pub fn scrub(command: &mut Command) -> &mut Command {
+    for name in SECRET_ENV {
+        command.env_remove(name);
+    }
+    command
+}
+
+/// This process's environment without Kairos's credentials, for a child that is given its
+/// environment whole.
+pub fn environment() -> Vec<(String, String)> {
+    std::env::vars()
+        .filter(|(name, _)| !SECRET_ENV.iter().any(|secret| secret.eq_ignore_ascii_case(name)))
+        .collect()
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ShellOutput {
     pub exit_code: Option<i32>,
@@ -116,6 +137,7 @@ fn build(command: &str) -> Command {
     // can take focus away from the screen the agent is working on.
     #[cfg(windows)]
     cmd.creation_flags(CREATE_NO_WINDOW);
+    scrub(&mut cmd);
     cmd
 }
 
@@ -143,6 +165,7 @@ pub async fn run_wsl(
     cmd.args(args);
     #[cfg(windows)]
     cmd.creation_flags(CREATE_NO_WINDOW);
+    scrub(&mut cmd);
     // The time limit is also enforced inside the distro; this one leaves it a little time to act.
     let mut output = run_process(cmd, cwd, timeout + Duration::from_secs(4)).await?;
     if output.exit_code == Some(wsl::TIMEOUT_EXIT) {
@@ -228,6 +251,42 @@ mod tests {
         assert!(output.timed_out);
         assert!(started.elapsed() < Duration::from_secs(20));
         assert!(output.render(Duration::from_millis(500)).contains("timeout"));
+    }
+
+    #[tokio::test]
+    async fn commands_do_not_inherit_the_api_key() {
+        // Every command the agent runs is built with the credentials removed.
+        for command in [build("echo"), {
+            let mut wsl = Command::new("wsl.exe");
+            scrub(&mut wsl);
+            wsl
+        }] {
+            let removed: Vec<String> = command
+                .as_std()
+                .get_envs()
+                .filter(|(_, value)| value.is_none())
+                .map(|(name, _)| name.to_string_lossy().into_owned())
+                .collect();
+            for secret in SECRET_ENV {
+                assert!(removed.iter().any(|name| name == secret), "{removed:?}");
+            }
+        }
+        // A child given the key anyway sees nothing once scrubbed; other variables pass.
+        let dir = tempfile::tempdir().expect("temp dir");
+        let line = if cfg!(windows) {
+            "Write-Output \"key=[$env:ANTHROPIC_API_KEY] token=[$env:ANTHROPIC_AUTH_TOKEN] other=[$env:KAIROS_TEST_VISIBLE]\""
+        } else {
+            "echo \"key=[$ANTHROPIC_API_KEY] token=[$ANTHROPIC_AUTH_TOKEN] other=[$KAIROS_TEST_VISIBLE]\""
+        };
+        let mut command = build(line);
+        command.env("ANTHROPIC_API_KEY", "sk-ant-test-secret").env("ANTHROPIC_AUTH_TOKEN", "t");
+        command.env("KAIROS_TEST_VISIBLE", "yes");
+        scrub(&mut command);
+        let output = run_process(command, dir.path(), LONG).await.expect("runs");
+        assert!(output.stdout.contains("key=[] token=[]"), "{output:?}");
+        assert!(output.stdout.contains("other=[yes]"), "{output:?}");
+        let names: Vec<String> = environment().into_iter().map(|(name, _)| name).collect();
+        assert!(!names.iter().any(|n| n.eq_ignore_ascii_case("ANTHROPIC_API_KEY")));
     }
 
     #[tokio::test]

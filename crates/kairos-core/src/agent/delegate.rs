@@ -605,6 +605,8 @@ async fn work<H: Host>(shared: &Shared<'_, H>, index: usize, helper: &HelperRef)
     };
 
     let model = models::find(&settings.model);
+    // Set once old images or documents were replaced to keep a request within its limits.
+    let mut relax_binding = false;
     for turn in 1..=settings.max_turns {
         // The parent's check: helpers have no screen, but the emergency shortcut stops them too.
         if let Some(reason) = ctx.stop_requested() {
@@ -644,7 +646,7 @@ async fn work<H: Host>(shared: &Shared<'_, H>, index: usize, helper: &HelperRef)
             &system,
             &delegation.definitions,
             noted.as_ref().unwrap_or(&messages).clone(),
-            false,
+            relax_binding,
         );
         let response = delegation.client.stream(&request, &mut |_| {}).await;
         let response = match response {
@@ -730,6 +732,7 @@ async fn work<H: Host>(shared: &Shared<'_, H>, index: usize, helper: &HelperRef)
         match stop_reason {
             "tool_use" if !tool_uses.is_empty() => {
                 let mut results = Vec::with_capacity(tool_uses.len());
+                state.media.measure(&messages);
                 for tool in &tool_uses {
                     let step = if let Some(raw) = response.invalid_tool_inputs.get(tool.id) {
                         tools::Step::Done {
@@ -797,12 +800,30 @@ async fn work<H: Host>(shared: &Shared<'_, H>, index: usize, helper: &HelperRef)
                     outcome,
                 );
             }
-            _ => {
-                let report = if answer.trim().is_empty() {
-                    "The helper finished without writing a report.".to_owned()
+            // An empty ending or a question nobody can answer is not a finished brief.
+            _ if answer.trim().is_empty() || super::asks_the_owner(&answer) => {
+                let (why, reason) = if answer.trim().is_empty() {
+                    ("The helper ended without writing a report.", super::ConfirmReason::Empty)
                 } else {
-                    answer.clone()
+                    (
+                        "The helper ended with a question instead of a report; nobody answered it.",
+                        super::ConfirmReason::Question,
+                    )
                 };
+                let report = partial(&last_text, why.to_owned());
+                let outcome = Outcome::NeedsConfirmation { answer, reason };
+                return end(
+                    &messages,
+                    &state,
+                    HelperStatus::Failed,
+                    report,
+                    turns,
+                    cost_usd,
+                    outcome,
+                );
+            }
+            _ => {
+                let report = answer.clone();
                 let outcome = Outcome::Completed { answer };
                 return end(
                     &messages,
@@ -815,6 +836,7 @@ async fn work<H: Host>(shared: &Shared<'_, H>, index: usize, helper: &HelperRef)
                 );
             }
         }
+        relax_binding |= super::limit_media(&mut messages, &mut state, settings);
         save(&messages, turns, cost_usd, None);
     }
 

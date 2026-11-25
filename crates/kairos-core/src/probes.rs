@@ -53,10 +53,15 @@ pub enum Probe {
     CompactionDelta,
     /// The second identical request reads the cache.
     CacheRead,
+    /// A cache breakpoint that lives an hour is accepted.
+    Cache1h,
+    /// The whole first request of the agent: system prompt, every tool the row claims, cache
+    /// breakpoints, compaction and fallbacks together.
+    AgentRequest,
 }
 
 impl Probe {
-    pub const ALL: [Probe; 8] = [
+    pub const ALL: [Probe; 10] = [
         Self::Request,
         Self::Small,
         Self::SystemMessage,
@@ -65,6 +70,8 @@ impl Probe {
         Self::CompactionAccepted,
         Self::CompactionDelta,
         Self::CacheRead,
+        Self::Cache1h,
+        Self::AgentRequest,
     ];
 
     pub fn id(self) -> &'static str {
@@ -77,6 +84,8 @@ impl Probe {
             Self::CompactionAccepted => "compaction_accepted",
             Self::CompactionDelta => "compaction_delta",
             Self::CacheRead => "cache_read",
+            Self::Cache1h => "cache_1h",
+            Self::AgentRequest => "agent_request",
         }
     }
 
@@ -90,6 +99,11 @@ impl Probe {
             Self::Fallbacks => "a refusal is reported as one",
             Self::CompactionAccepted | Self::CompactionDelta => "no compaction for the model",
             Self::CacheRead => "none (costs more, still works)",
+            Self::Cache1h => "cache breakpoints live five minutes",
+            Self::AgentRequest => {
+                "the refused tool or feature is switched off for the model (a refused request \
+                 shape takes the model off the list)"
+            }
         }
     }
 
@@ -101,8 +115,60 @@ impl Probe {
             Self::DocumentInToolResult => Some(Capability::DocumentToolResults),
             Self::Fallbacks => Some(Capability::Fallbacks),
             Self::CompactionAccepted | Self::CompactionDelta => Some(Capability::Compaction),
-            Self::Small | Self::CacheRead => None,
+            Self::Cache1h => Some(Capability::Cache1h),
+            // What it switches off depends on what the refusal names; see `blame`.
+            Self::Small | Self::CacheRead | Self::AgentRequest => None,
         }
+    }
+
+    /// Words one of which a 400 must contain to say something about what this probe tests. A
+    /// 400 can have nothing to do with the feature (an empty credit balance is one too), and
+    /// recording it as a refusal would switch the feature off until the next probe.
+    fn subject(self) -> &'static [&'static str] {
+        match self {
+            Self::Request => &["thinking", "effort", "output_config", "adaptive", "display"],
+            Self::Small => &["thinking", "effort", "max_tokens", "between_tools", "disabled"],
+            Self::SystemMessage => &["system"],
+            Self::DocumentInToolResult => &["document", "tool_result", "pdf"],
+            Self::Fallbacks => &["fallback"],
+            Self::CompactionAccepted | Self::CompactionDelta => &["context_management", "compact"],
+            Self::CacheRead => &["cache_control", "cache"],
+            Self::Cache1h => &["ttl", "cache_control"],
+            Self::AgentRequest => &[
+                "tools",
+                "tool",
+                "thinking",
+                "effort",
+                "output_config",
+                "cache_control",
+                "system",
+                "fallback",
+                "context_management",
+            ],
+        }
+    }
+}
+
+/// Which feature a refusal of the agent's whole request names, by the tool types and parameters
+/// in its message.
+fn blame(message: &str) -> Option<Capability> {
+    let message = message.to_lowercase();
+    let names = |words: &[&str]| words.iter().any(|word| message.contains(word));
+    if names(&["web_search_2026", "web_fetch_2026", "dynamic filtering", "web_search", "web_fetch"])
+    {
+        Some(Capability::DynamicWeb)
+    } else if names(&["computer"]) {
+        Some(Capability::ComputerToolset)
+    } else if names(&["tool_search", "defer_loading"]) {
+        Some(Capability::ToolSearch)
+    } else if names(&["fallback"]) {
+        Some(Capability::Fallbacks)
+    } else if names(&["context_management", "compact"]) {
+        Some(Capability::Compaction)
+    } else if names(&["role", "system message"]) && names(&["system"]) {
+        Some(Capability::SystemMessages)
+    } else {
+        None
     }
 }
 
@@ -143,11 +209,20 @@ pub struct Outcome {
     pub probe: Probe,
     pub verdict: Verdict,
     pub detail: String,
+    /// The feature this outcome is about when it is not the probe's own: the agent request can
+    /// find any of several refused.
+    #[serde(default)]
+    pub capability: Option<Capability>,
 }
 
 impl Outcome {
     fn new(model: &str, probe: Probe, verdict: Verdict, detail: impl Into<String>) -> Self {
-        Self { model: model.to_owned(), probe, verdict, detail: detail.into() }
+        Self { model: model.to_owned(), probe, verdict, detail: detail.into(), capability: None }
+    }
+
+    /// The feature the outcome switches on or off, if any.
+    pub fn capability(&self) -> Option<Capability> {
+        self.capability.or_else(|| self.probe.capability())
     }
 }
 
@@ -222,11 +297,24 @@ impl<'a> Prober<'a> {
     }
 
     /// Every probe that applies to `model`. `compaction_delta` runs only when asked, because it
-    /// needs a request of about 60,000 tokens.
+    /// needs a request of about 60,000 tokens. Nothing about a feature is decided unless the
+    /// plain request passed first: when even that fails, a 400 on a feature says nothing about it.
     pub async fn run_model(&mut self, model: &Model, compaction_delta: bool) -> Vec<Outcome> {
         let mut outcomes = Vec::new();
+        let mut request_passed = false;
         for probe in Probe::ALL {
+            if probe == Probe::AgentRequest && request_passed {
+                outcomes.extend(self.agent_requests(model).await);
+                continue;
+            }
             let outcome = match probe {
+                Probe::Request => self.run(model, probe).await,
+                _ if !request_passed => skipped(
+                    model,
+                    probe,
+                    "not decided: the plain request did not pass, so a failure here would say \
+                     nothing about this feature",
+                ),
                 Probe::SystemMessage if !model.system_messages => {
                     skipped(model, probe, "the table says this model takes none")
                 }
@@ -245,8 +333,40 @@ impl<'a> Prober<'a> {
                 Probe::CompactionDelta if !compaction_delta => {
                     skipped(model, probe, "runs on one model only")
                 }
+                Probe::Cache1h if !model.cache_1h => {
+                    skipped(model, probe, "the table says this model has none")
+                }
                 _ => self.run(model, probe).await,
             };
+            if probe == Probe::Request {
+                request_passed = outcome.verdict == Verdict::Pass;
+            }
+            outcomes.push(outcome);
+        }
+        outcomes
+    }
+
+    /// The agent's whole request, again after each refusal that names one feature with that
+    /// feature off, so several refused tools are all found. At most five requests.
+    async fn agent_requests(&mut self, model: &Model) -> Vec<Outcome> {
+        let mut row = model.clone();
+        let mut outcomes = Vec::new();
+        for _ in 0..5 {
+            let mut outcome = self.run(&row, Probe::AgentRequest).await;
+            let refused = outcome.capability.filter(|_| outcome.verdict == Verdict::Fallback);
+            let Some(capability) = refused else {
+                outcomes.push(outcome);
+                break;
+            };
+            let before = row.clone();
+            row.switch_off(capability);
+            if row == before {
+                // Refused again with that feature already off: what is left cannot be sent.
+                outcome.verdict = Verdict::Fail;
+                outcome.capability = Some(Capability::Request);
+                outcomes.push(outcome);
+                break;
+            }
             outcomes.push(outcome);
         }
         outcomes
@@ -263,17 +383,45 @@ impl<'a> Prober<'a> {
             Probe::CompactionAccepted => self.compaction_accepted(model).await,
             Probe::CompactionDelta => self.compaction_delta(model).await,
             Probe::CacheRead => self.cache_read(model).await,
+            Probe::Cache1h => self.cache_1h(model).await,
+            Probe::AgentRequest => self.agent_request(model).await,
+        };
+        // A feature with a built-in fallback falls back; a plain request or a probe that
+        // switches nothing off fails.
+        let refused = |detail: String, capability: Option<Capability>| {
+            let verdict = match capability {
+                Some(capability) if capability != Capability::Request => Verdict::Fallback,
+                _ => Verdict::Fail,
+            };
+            Outcome { capability, ..Outcome::new(&model.id, probe, verdict, detail) }
         };
         match result {
             Ok(detail) => Outcome::new(&model.id, probe, Verdict::Pass, detail),
-            Err(Failure::Wrong(detail)) | Err(Failure::Refused(Refused::Invalid(detail))) => {
-                // A feature with a built-in fallback falls back; a plain request or a probe that
-                // switches nothing off fails.
-                let verdict = match probe.capability() {
-                    Some(capability) if capability != Capability::Request => Verdict::Fallback,
-                    _ => Verdict::Fail,
-                };
-                Outcome::new(&model.id, probe, verdict, detail)
+            Err(Failure::Wrong(detail)) => refused(detail, probe.capability()),
+            Err(Failure::Refused(Refused::Invalid(detail))) => {
+                let lower = detail.to_lowercase();
+                if !probe.subject().iter().any(|word| lower.contains(word)) {
+                    // Not about this feature (a credit balance, a key without access): undecided.
+                    return Outcome::new(
+                        &model.id,
+                        probe,
+                        Verdict::Error,
+                        format!("HTTP 400 that does not name what this probe tests: {detail}"),
+                    );
+                }
+                match probe {
+                    // Whatever it names is switched off; a refused request shape removes the model.
+                    Probe::AgentRequest => {
+                        let capability = blame(&detail).or(Some(Capability::Request));
+                        let what = match capability {
+                            Some(Capability::Request) | None => "the request shape".to_owned(),
+                            Some(capability) => format!("{capability:?}"),
+                        };
+                        refused(format!("refused {what}: {detail}"), capability)
+                    }
+                    Probe::Request => refused(detail, Some(Capability::Request)),
+                    _ => refused(detail, probe.capability()),
+                }
             }
             Err(Failure::Refused(Refused::Unknown(detail))) => {
                 Outcome::new(&model.id, probe, Verdict::Error, detail)
@@ -357,7 +505,7 @@ impl<'a> Prober<'a> {
         let content = reader::Output {
             parts: vec![
                 reader::Part::Text("File: probe.pdf (PDF, 1 pages)".to_owned()),
-                reader::Part::Pdf { title: "probe.pdf".to_owned(), data: pdf },
+                reader::Part::Pdf { title: "probe.pdf".to_owned(), data: pdf, pages: 1 },
             ],
         }
         .to_content();
@@ -379,6 +527,45 @@ impl<'a> Prober<'a> {
                 "accepted, but the model did not see the PDF (it said {text:?})"
             )))
         }
+    }
+
+    async fn cache_1h(&mut self, model: &Model) -> Result<String, Failure> {
+        let mut request =
+            self.base(model, vec![Message::user_text("Reply with the single word: ok")]);
+        request.system = vec![Block(json!({
+            "type": "text",
+            "text": "You are a probe.",
+            "cache_control": model.cache_control(true),
+        }))];
+        if request.system[0].0["cache_control"]["ttl"] != "1h" {
+            return Err(Failure::Wrong("the request carried no one-hour breakpoint".to_owned()));
+        }
+        let response = self.send(&request).await?;
+        answered(&response)?;
+        Ok("accepted".to_owned())
+    }
+
+    async fn agent_request(&mut self, model: &Model) -> Result<String, Failure> {
+        let request = crate::agent::probe_request(model, "Reply with the single word: ok");
+        let tools: Vec<String> = request
+            .tools
+            .iter()
+            .map(|tool| tool["type"].as_str().or(tool["name"].as_str()).unwrap_or("?").to_owned())
+            .collect();
+        let response = self.send(&request).await?;
+        if response.stop_reason.as_deref() == Some("refusal") {
+            return Err(Failure::Refused(Refused::Unknown(
+                "the model declined the probe".to_owned(),
+            )));
+        }
+        // Any answer will do: what is tested is that the whole shape is accepted.
+        Ok(format!(
+            "accepted with {} tools ({}), compaction {} and fallbacks {}",
+            tools.len(),
+            tools.join(", "),
+            if request.context_management.is_some() { "on" } else { "off" },
+            if request.fallbacks.is_some() { "on" } else { "off" }
+        ))
     }
 
     async fn fallbacks(&mut self, model: &Model) -> Result<String, Failure> {
@@ -552,7 +739,7 @@ impl Findings {
                 matches!(outcome.verdict, Verdict::Pass | Verdict::Fail | Verdict::Fallback)
             })
             .filter_map(|outcome| {
-                let capability = outcome.probe.capability()?;
+                let capability = outcome.capability()?;
                 let model = if outcome.probe == Probe::CompactionDelta {
                     "*".to_owned()
                 } else {
@@ -563,15 +750,18 @@ impl Findings {
             .collect()
     }
 
-    /// Replaces the stored results for the models in `fresh`, keeping those of other models.
+    /// Replaces the stored results of every model and probe that `fresh` decided, keeping the
+    /// rest. One probe may decide several things (the agent request), and all of them replace
+    /// what the probe found before.
     pub fn merge(&mut self, fresh: &[Outcome]) {
-        let decided = |outcome: &Outcome| {
-            matches!(outcome.verdict, Verdict::Pass | Verdict::Fail | Verdict::Fallback)
-        };
-        for outcome in fresh.iter().filter(|o| decided(o)) {
-            self.results.retain(|old| !(old.model == outcome.model && old.probe == outcome.probe));
-            self.results.push(outcome.clone());
-        }
+        let decided: Vec<&Outcome> = fresh
+            .iter()
+            .filter(|o| matches!(o.verdict, Verdict::Pass | Verdict::Fail | Verdict::Fallback))
+            .collect();
+        self.results.retain(|old| {
+            !decided.iter().any(|new| new.model == old.model && new.probe == old.probe)
+        });
+        self.results.extend(decided.into_iter().cloned());
         self.checked_at = chrono::Local::now().to_rfc3339();
     }
 }
@@ -619,6 +809,8 @@ mod tests {
         testing::{MockReply, MockServer, message_stream, message_stream_with},
     };
     use std::time::Duration;
+
+    use kairos_llm::models::Capability;
 
     use super::*;
 
@@ -803,6 +995,152 @@ mod tests {
         let next = prober.run(&model, Probe::Small).await;
         assert_eq!(next.verdict, Verdict::Skipped);
         assert_eq!(server.requests().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_400_that_does_not_name_the_feature_decides_nothing() {
+        let temp = tempfile::tempdir().expect("temp");
+        let credit = || {
+            MockReply::status(
+                400,
+                "invalid_request_error",
+                "Your credit balance is too low to access the Anthropic API.",
+            )
+        };
+        let server = MockServer::start(vec![credit(), credit()]).await;
+        let client = client(&server);
+        let mut prober = prober(&client, temp.path(), 5.0);
+        let model = kairos_llm::models::find("claude-opus-5-5");
+        let outcome = prober.run(&model, Probe::SystemMessage).await;
+        assert_eq!(outcome.verdict, Verdict::Error, "{outcome:?}");
+        assert!(outcome.detail.contains("credit balance"), "the API's message is reported");
+
+        // With the plain request refused the same way, nothing else is asked or decided.
+        let outcomes = prober.run_model(&model, true).await;
+        assert_eq!(outcomes[0].verdict, Verdict::Error);
+        assert!(outcomes[1..].iter().all(|o| o.verdict == Verdict::Skipped), "{outcomes:?}");
+        assert_eq!(server.requests().len(), 2);
+        let mut findings = Findings::default();
+        findings.merge(&outcomes);
+        assert!(findings.to_findings().is_empty());
+        assert_eq!(
+            Catalog::builtin().with_findings(&findings.to_findings()),
+            Catalog::builtin().with_findings(&[])
+        );
+    }
+
+    #[tokio::test]
+    async fn the_agent_request_finds_each_refused_tool_and_switches_it_off() {
+        let temp = tempfile::tempdir().expect("temp");
+        let server = MockServer::start(vec![
+            MockReply::status(
+                400,
+                "invalid_request_error",
+                "tools.9: Input tag 'web_search_20260209' found using 'type' does not match any of the expected tags",
+            ),
+            MockReply::status(400, "invalid_request_error", "tools.6: 'computer_toolset_20260801' is not supported on this model"),
+            text_reply("ok"),
+        ])
+        .await;
+        let client = client(&server);
+        let mut prober = prober(&client, temp.path(), 5.0);
+        let model = kairos_llm::models::find("claude-opus-5-5");
+        let outcomes = prober.agent_requests(&model).await;
+        let verdicts: Vec<_> = outcomes.iter().map(|o| (o.verdict, o.capability)).collect();
+        assert_eq!(
+            verdicts,
+            [
+                (Verdict::Fallback, Some(Capability::DynamicWeb)),
+                (Verdict::Fallback, Some(Capability::ComputerToolset)),
+                (Verdict::Pass, None),
+            ]
+        );
+        let requests = server.requests();
+        // The first request is the agent's whole first turn on this row.
+        let first = &requests[0].body;
+        let types: Vec<&str> = first["tools"]
+            .as_array()
+            .expect("tools")
+            .iter()
+            .filter_map(|t| t["type"].as_str())
+            .collect();
+        for expected in [
+            "web_search_20260209",
+            "computer_toolset_20260801",
+            "memory_20250818",
+            "tool_search_tool_bm25_20251119",
+        ] {
+            assert!(types.contains(&expected), "{expected} missing from {types:?}");
+        }
+        assert!(
+            first["tools"].as_array().expect("tools").iter().any(|t| t["defer_loading"] == true)
+        );
+        assert!(first.get("context_management").is_some() && first["fallbacks"] == "default");
+        assert_eq!(first["system"][0]["cache_control"]["type"], "ephemeral");
+        assert_eq!(first["cache_control"]["type"], "ephemeral");
+        assert_eq!(
+            first["messages"].as_array().expect("messages").last().expect("note")["role"],
+            "system"
+        );
+        // Each retry has the refused feature off, and nothing else.
+        let types = |n: usize| requests[n].body["tools"].to_string();
+        assert!(types(1).contains("web_search_20250305") && types(1).contains("computer_toolset"));
+        assert!(!types(2).contains("computer_toolset") && types(2).contains("tool_search"));
+
+        let mut findings = Findings::default();
+        findings.merge(&outcomes);
+        let catalog = Catalog::builtin().with_findings(&findings.to_findings());
+        let opus = catalog.find("claude-opus-5-5");
+        assert!(!opus.dynamic_web && !opus.computer_toolset && opus.tool_search);
+        assert!(catalog.find("claude-sonnet-5-5").dynamic_web, "other models are untouched");
+        // A later run that passes clears what the earlier one switched off.
+        findings.merge(&[Outcome::new(
+            "claude-opus-5-5",
+            Probe::AgentRequest,
+            Verdict::Pass,
+            "ok",
+        )]);
+        assert!(
+            Catalog::builtin()
+                .with_findings(&findings.to_findings())
+                .find("claude-opus-5-5")
+                .dynamic_web
+        );
+    }
+
+    #[tokio::test]
+    async fn a_refused_request_shape_takes_the_model_off_the_list() {
+        let temp = tempfile::tempdir().expect("temp");
+        let server = MockServer::start(vec![MockReply::status(
+            400,
+            "invalid_request_error",
+            "thinking.type: adaptive thinking is not supported on this model",
+        )])
+        .await;
+        let client = client(&server);
+        let mut prober = prober(&client, temp.path(), 5.0);
+        let outcome =
+            prober.run(&kairos_llm::models::find("claude-opus-5-5"), Probe::Request).await;
+        assert_eq!(
+            (outcome.verdict, outcome.capability()),
+            (Verdict::Fail, Some(Capability::Request))
+        );
+        let mut findings = Findings::default();
+        findings.merge(&[outcome]);
+        let catalog = Catalog::builtin().with_findings(&findings.to_findings());
+        assert!(!catalog.offered().contains(&"claude-opus-5-5".to_owned()));
+    }
+
+    #[tokio::test]
+    async fn the_hour_cache_probe_sends_a_one_hour_breakpoint() {
+        let temp = tempfile::tempdir().expect("temp");
+        let server = MockServer::start(vec![text_reply("ok")]).await;
+        let client = client(&server);
+        let mut prober = prober(&client, temp.path(), 5.0);
+        let outcome =
+            prober.run(&kairos_llm::models::find("claude-opus-5-5"), Probe::Cache1h).await;
+        assert_eq!(outcome.verdict, Verdict::Pass, "{outcome:?}");
+        assert_eq!(server.requests()[0].body["system"][0]["cache_control"]["ttl"], "1h");
     }
 
     #[test]

@@ -341,6 +341,57 @@ async fn done_with_pending_work_is_partial_and_an_unlisted_change_is_recorded() 
 }
 
 #[tokio::test]
+async fn done_with_something_unchecked_or_without_evidence_is_partial() {
+    for (overrides, kind) in [
+        (json!({"not_verified": ["납기는 확인 못 했어요"]}), MismatchKind::UnverifiedWithDone),
+        (json!({"evidence": []}), MismatchKind::NoEvidence),
+    ] {
+        let fixture = fixture();
+        let (_, report) = run(
+            &fixture,
+            vec![
+                reply(vec![shell("t1")], "tool_use"),
+                reply(vec![report_call("r1", overrides.clone())], "tool_use"),
+                reply(vec![text("다 했어요.")], "end_turn"),
+            ],
+            "Go",
+        )
+        .await;
+        assert_eq!(
+            report.outcome,
+            Outcome::Partial { answer: "다 했어요.".to_owned() },
+            "{overrides}"
+        );
+        let work = report.work.expect("report");
+        assert_eq!(work.status, ReportStatus::Done, "the claim is kept as made");
+        assert!(work.mismatches.iter().any(|m| m.kind == kind), "{:?}", work.mismatches);
+    }
+}
+
+#[tokio::test]
+async fn a_done_report_followed_by_a_question_waits_for_the_owner() {
+    let fixture = fixture();
+    let (_, report) = run(
+        &fixture,
+        vec![
+            reply(vec![shell("t1")], "tool_use"),
+            reply(vec![report_call("r1", json!({}))], "tool_use"),
+            reply(vec![text("끝냈어요. 원본 파일도 지울까요?")], "end_turn"),
+        ],
+        "Go",
+    )
+    .await;
+    assert_eq!(
+        report.outcome,
+        Outcome::NeedsConfirmation {
+            answer: "끝냈어요. 원본 파일도 지울까요?".to_owned(),
+            reason: ConfirmReason::Question
+        }
+    );
+    assert!(report.work.is_some(), "the report stays attached");
+}
+
+#[tokio::test]
 async fn a_report_goes_stale_when_more_is_changed_after_it() {
     let fixture = fixture();
     let (server, report) = run(
@@ -588,6 +639,34 @@ async fn a_model_without_system_messages_gets_the_note_in_the_user_message() {
     assert_eq!(sent[0]["content"][0]["text"], "안녕");
     assert!(sent[0]["content"][1]["text"].as_str().expect("note").starts_with("[Kairos clock]"));
     assert!(is_note(&sent[0]));
+}
+
+#[tokio::test]
+async fn a_conversation_moved_to_a_model_without_system_messages_sends_none() {
+    // Started on Opus 5.5, whose notes are system messages.
+    let mut fixture = fixture();
+    let (_, report) =
+        run(&fixture, vec![reply(vec![text("안녕하세요.")], "end_turn")], "안녕").await;
+    let transcript = Transcript::load(&report.task_dir).expect("transcript");
+    assert!(transcript.messages.iter().any(|m| m.role == kairos_llm::Role::System));
+
+    // Continued a day later on a model that answers 400 to `role: "system"`.
+    fixture.settings.model = "claude-sonnet-5".to_owned();
+    fixture.toolbox.clock = at("2026-11-26T10:00:00+09:00");
+    let resume = transcript.into_resume().with_follow_up("오늘 며칠이야?");
+    let server = MockServer::start(vec![reply(vec![text("26일이에요.")], "end_turn")]).await;
+    let report = run_with(&fixture, &server, "안녕", Some(resume)).await;
+    assert!(matches!(report.outcome, Outcome::Completed { .. }), "{:?}", report.outcome);
+    let sent = messages(&server.requests()[0].body);
+    assert!(sent.iter().all(|m| m["role"] != "system"), "{sent:?}");
+    // Both notes still reach the model, as text in the user turns they followed.
+    let all = sent.iter().map(note_text).collect::<Vec<_>>().join("\n");
+    assert!(
+        all.contains("2026-11-25 Wednesday 14:32") && all.contains("2026-11-26 Thursday 10:00")
+    );
+    // The stored conversation keeps the earlier note as it was written.
+    let stored = Transcript::load(&report.task_dir).expect("transcript");
+    assert_eq!(stored.messages[1].role, kairos_llm::Role::System);
 }
 
 #[tokio::test]

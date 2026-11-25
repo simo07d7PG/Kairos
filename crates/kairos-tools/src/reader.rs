@@ -7,8 +7,9 @@
 //! "cannot read this format". Every cap says so when it cuts something off.
 
 use std::{
+    collections::BTreeMap,
     fs,
-    io::{Cursor, Read},
+    io::{BufReader, Read},
     panic::{AssertUnwindSafe, catch_unwind},
     path::Path,
 };
@@ -30,14 +31,29 @@ pub const MAX_NATIVE_BYTES: usize = 10 * 1024 * 1024;
 /// Largest image sent as an image block, and the largest side the API takes.
 pub const MAX_IMAGE_BYTES: usize = 3_500_000;
 pub const MAX_IMAGE_SIDE: u32 = 8000;
-/// Largest file the reader opens at all.
+/// Largest file the reader opens at all. Zipped formats are read from disk part by part, so
+/// only they may come near it; other kinds have lower limits of their own below.
 const MAX_FILE_BYTES: u64 = 256 * 1024 * 1024;
+/// Largest PDF opened: it is parsed whole in memory.
+const MAX_PDF_FILE_BYTES: u64 = 100 * 1024 * 1024;
+/// Largest old binary Excel file opened: it is read whole.
+const MAX_COMPOUND_BYTES: u64 = 100 * 1024 * 1024;
 /// Largest text file decoded; larger ones are cut by the shell instead.
 const MAX_TEXT_BYTES: u64 = 32 * 1024 * 1024;
-/// Largest XML part of an Office file unpacked (a guard against zip bombs).
+/// Largest XML part of an Office file unpacked whole (a guard against zip bombs).
 const MAX_XML_BYTES: u64 = 64 * 1024 * 1024;
-/// Rows of a sheet shown per call.
+/// XML unpacked from one file in all, across its parts.
+const MAX_UNPACKED_BYTES: u64 = 256 * 1024 * 1024;
+/// Rows with content of a sheet shown per call.
 const MAX_SHEET_ROWS: usize = 2000;
+/// Columns of a sheet shown, from its first used one.
+const MAX_SHEET_COLUMNS: u32 = 256;
+/// Cells an `.xls` or `.ods` workbook may span. Those formats are laid out whole, every sheet as
+/// large as the area between its outermost cells, so a sheet with one cell at A1 and one far away
+/// would otherwise take gigabytes.
+const MAX_SHEET_CELLS: u64 = 1_000_000;
+/// Bytes read to tell what a file is.
+const HEAD_BYTES: u64 = 8192;
 
 /// The page range of a request: 1-based and inclusive.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -79,7 +95,7 @@ pub struct Options {
 pub enum Part {
     Text(String),
     Image { media_type: &'static str, data: Vec<u8> },
-    Pdf { title: String, data: Vec<u8> },
+    Pdf { title: String, data: Vec<u8>, pages: u32 },
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -104,12 +120,23 @@ impl Output {
             .join("\n")
     }
 
-    /// Bytes of PDF documents in the result.
-    pub fn document_bytes(&self) -> usize {
+    /// Characters the images and documents of the result add to a request, base64-encoded.
+    pub fn media_bytes(&self) -> usize {
         self.parts
             .iter()
             .map(|part| match part {
-                Part::Pdf { data, .. } => data.len(),
+                Part::Pdf { data, .. } | Part::Image { data, .. } => base64_len(data.len()),
+                Part::Text(_) => 0,
+            })
+            .sum()
+    }
+
+    /// Pages of the PDF documents in the result.
+    pub fn document_pages(&self) -> u32 {
+        self.parts
+            .iter()
+            .map(|part| match part {
+                Part::Pdf { pages, .. } => *pages,
                 _ => 0,
             })
             .sum()
@@ -135,7 +162,7 @@ impl Output {
                         "type": "image",
                         "source": {"type": "base64", "media_type": media_type, "data": engine.encode(data)},
                     }),
-                    Part::Pdf { title, data } => json!({
+                    Part::Pdf { title, data, .. } => json!({
                         "type": "document",
                         "title": title,
                         "source": {"type": "base64", "media_type": "application/pdf", "data": engine.encode(data)},
@@ -144,6 +171,11 @@ impl Output {
                 .collect(),
         )
     }
+}
+
+/// Length of `bytes` bytes once base64-encoded.
+pub fn base64_len(bytes: usize) -> usize {
+    bytes.div_ceil(3) * 4
 }
 
 /// The tool definition sent to the model.
@@ -200,23 +232,16 @@ pub fn parse_input(input: &Value, native_pdf: bool) -> Result<(String, Options),
     Ok((path, Options { pages, sheet, offset, native_pdf }))
 }
 
-/// The kinds of file the reader tells apart.
+/// The kinds of zipped document the reader tells apart.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Kind {
-    Pdf,
-    Image(&'static str),
     Docx,
     Xlsx,
     Pptx,
     Hwpx,
-    /// An old binary Excel file, which the spreadsheet reader takes.
-    Xls,
     /// An Open Document spreadsheet.
     Ods,
-    /// Binary `.hwp`.
-    Hwp,
-    /// Old Word, PowerPoint or other compound files.
-    LegacyOffice,
+    /// A zip of something else.
     Text,
 }
 
@@ -262,7 +287,8 @@ pub fn image_size(bytes: &[u8]) -> Option<(u32, u32)> {
             b"VP8 " => Some((le16(bytes, 26)? & 0x3fff, le16(bytes, 28)? & 0x3fff)),
             b"VP8L" => {
                 let bits = u32::from_le_bytes(bytes.get(21..25)?.try_into().ok()?);
-                Some(((bits >> 8 & 0x3fff) + 1, (bits >> 22 & 0x3fff) + 1))
+                // After the signature byte: 14 bits of width - 1, then 14 of height - 1.
+                Some(((bits & 0x3fff) + 1, ((bits >> 14) & 0x3fff) + 1))
             }
             _ => None,
         },
@@ -291,75 +317,88 @@ fn jpeg_size(bytes: &[u8]) -> Option<(u32, u32)> {
     None
 }
 
-/// Whether the bytes start like a PDF.
+/// Whether the bytes start like a PDF: `%PDF-` at the start, after an optional byte order mark
+/// and white space.
 pub fn is_pdf(head: &[u8]) -> bool {
-    head.iter()
-        .take(1024)
-        .collect::<Vec<_>>()
-        .windows(5)
-        .any(|w| w == [&b'%', &b'P', &b'D', &b'F', &b'-'])
+    let head = head.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(head);
+    let start = head.iter().position(|byte| !byte.is_ascii_whitespace()).unwrap_or(head.len());
+    head[start..].starts_with(b"%PDF-")
+}
+
+/// Whether `%PDF-` is in the first kilobyte, where PDF readers still find it after junk; only
+/// trusted for a file named `.pdf`.
+fn has_pdf_marker(head: &[u8]) -> bool {
+    head[..head.len().min(1024)].windows(5).any(|window| window == b"%PDF-")
 }
 
 fn extension(path: &Path) -> String {
     path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default()
 }
 
-fn zip_has(archive: &mut zip::ZipArchive<Cursor<&[u8]>>, name: &str) -> bool {
-    archive.by_name(name).is_ok()
+const MB: u64 = 1024 * 1024;
+const COMPOUND_MAGIC: [u8; 8] = [0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1];
+
+/// The first bytes of a file, which say what it is.
+fn head_of(path: &Path) -> Result<Vec<u8>, String> {
+    let file = fs::File::open(path).map_err(|e| format!("cannot open {}: {e}", path.display()))?;
+    let mut head = Vec::new();
+    file.take(HEAD_BYTES)
+        .read_to_end(&mut head)
+        .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+    Ok(head)
 }
 
-fn sniff(bytes: &[u8], ext: &str) -> Kind {
-    if is_pdf(bytes) {
-        return Kind::Pdf;
+fn read_all(path: &Path) -> Result<Vec<u8>, String> {
+    fs::read(path).map_err(|e| format!("cannot read {}: {e}", path.display()))
+}
+
+fn open_file(path: &Path) -> Result<BufReader<fs::File>, String> {
+    fs::File::open(path)
+        .map(BufReader::new)
+        .map_err(|e| format!("cannot open {}: {e}", path.display()))
+}
+
+type Archive = zip::ZipArchive<BufReader<fs::File>>;
+
+fn zip_has(archive: &Archive, name: &str) -> bool {
+    archive.index_for_name(name).is_some()
+}
+
+/// What a zip file holds, by its parts; by the extension when the parts say nothing.
+fn zip_kind(archive: &Archive, ext: &str) -> Kind {
+    if zip_has(archive, "word/document.xml") {
+        return Kind::Docx;
     }
-    if let Some(media_type) = image_type(bytes) {
-        return Kind::Image(media_type);
+    if zip_has(archive, "xl/workbook.xml") {
+        return Kind::Xlsx;
     }
-    if bytes.starts_with(b"PK\x03\x04") {
-        if let Ok(mut archive) = zip::ZipArchive::new(Cursor::new(bytes)) {
-            if zip_has(&mut archive, "word/document.xml") {
-                return Kind::Docx;
-            }
-            if zip_has(&mut archive, "xl/workbook.xml") {
-                return Kind::Xlsx;
-            }
-            if zip_has(&mut archive, "ppt/presentation.xml") {
-                return Kind::Pptx;
-            }
-            let hwpx = zip_has(&mut archive, "Contents/content.hpf")
-                || (0..archive.len()).any(|i| {
-                    archive
-                        .by_index(i)
-                        .is_ok_and(|f| f.name().is_ok_and(|n| n.starts_with("Contents/section")))
-                });
-            if hwpx {
-                return Kind::Hwpx;
-            }
-            if zip_has(&mut archive, "content.xml") && ext == "ods" {
-                return Kind::Ods;
-            }
-        }
-        // A zip of something else, or a Word file with an unusual layout: let the extension say.
-        return match ext {
-            "docx" => Kind::Docx,
-            "xlsx" | "xlsm" => Kind::Xlsx,
-            "pptx" => Kind::Pptx,
-            "hwpx" => Kind::Hwpx,
-            _ => Kind::Text,
-        };
+    if zip_has(archive, "ppt/presentation.xml") {
+        return Kind::Pptx;
     }
-    if bytes.starts_with(&[0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1]) {
-        return match ext {
-            "hwp" => Kind::Hwp,
-            "xls" => Kind::Xls,
-            _ => Kind::LegacyOffice,
-        };
+    let hwpx = zip_has(archive, "Contents/content.hpf")
+        || archive.file_names().any(|n| n.is_ok_and(|n| n.starts_with("Contents/section")));
+    if hwpx {
+        return Kind::Hwpx;
     }
-    // A `.hwp` file that is not a compound file is still not text.
-    if ext == "hwp" {
-        return Kind::Hwp;
+    if zip_has(archive, "content.xml") && ext == "ods" {
+        return Kind::Ods;
     }
-    Kind::Text
+    // A Word file with an unusual layout, or a zip of something else.
+    match ext {
+        "docx" => Kind::Docx,
+        "xlsx" | "xlsm" => Kind::Xlsx,
+        "pptx" => Kind::Pptx,
+        "hwpx" => Kind::Hwpx,
+        _ => Kind::Text,
+    }
+}
+
+fn hwp_refusal(name: &str) -> String {
+    format!(
+        "Cannot read this format: {name} is a binary .hwp file (Hancom Word), which this \
+         computer has no way to open. Tell the owner you could not read it, and ask them to \
+         save it as .hwpx or PDF from Hancom Office."
+    )
 }
 
 /// Reads `path`. The error is a sentence for the model.
@@ -372,63 +411,196 @@ pub fn read(path: &Path, options: &Options) -> Result<Output, String> {
             path.display()
         ));
     }
-    if metadata.len() > MAX_FILE_BYTES {
+    let size = metadata.len();
+    if size > MAX_FILE_BYTES {
         return Err(format!(
             "{} is {} MB, larger than the reader opens ({} MB); use the shell to look at part of it.",
             path.display(),
-            metadata.len() / (1024 * 1024),
-            MAX_FILE_BYTES / (1024 * 1024)
+            size / MB,
+            MAX_FILE_BYTES / MB
         ));
     }
     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let ext = extension(path);
-    // Text files are the only ones that can be large and still be read whole, so they are cut by
-    // size first.
-    let bytes = fs::read(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
-    let kind = sniff(&bytes, &ext);
-    match kind {
-        Kind::Pdf => read_pdf(&name, bytes, options),
-        Kind::Image(media_type) => read_image(&name, bytes, media_type),
-        Kind::Docx => office(&name, "Word document", bytes, options, docx_text),
-        Kind::Pptx => read_pptx(&name, &bytes, options),
-        Kind::Hwpx => office(&name, "Hancom HWPX document", bytes, options, hwpx_text),
-        Kind::Xlsx | Kind::Xls | Kind::Ods => read_sheets(&name, bytes, options),
-        Kind::Hwp => Err(format!(
-            "Cannot read this format: {name} is a binary .hwp file (Hancom Word), which this \
-             computer has no way to open. Tell the owner you could not read it, and ask them to \
-             save it as .hwpx or PDF from Hancom Office."
-        )),
-        Kind::LegacyOffice => Err(format!(
-            "Cannot read this format: {name} is an old binary Office file (.doc, .ppt or similar). \
-             Tell the owner you could not read it; saved as .docx, .pptx or PDF it can be read."
-        )),
-        Kind::Text => {
-            if metadata.len() > MAX_TEXT_BYTES {
-                return Err(format!(
-                    "{name} is {} MB of text, larger than the reader decodes in one go; use the \
-                     shell to look at part of it.",
-                    metadata.len() / (1024 * 1024)
-                ));
-            }
-            read_text(&name, &bytes, options)
+    // The kind comes from the first bytes, so each kind can have its own size limit before
+    // anything large is read into memory.
+    let head = head_of(path)?;
+    let too_large = |limit: u64, what: &str| {
+        if size > limit {
+            Err(format!(
+                "{name} is {} MB, larger than the reader opens for {what} ({} MB). Tell the owner, \
+                 or use the shell to look at part of it.",
+                size / MB,
+                limit / MB
+            ))
+        } else {
+            Ok(())
         }
+    };
+    if is_pdf(&head) || (ext == "pdf" && has_pdf_marker(&head)) {
+        too_large(MAX_PDF_FILE_BYTES, "a PDF")?;
+        return match read_pdf(&name, read_all(path)?, options) {
+            Ok(output) => Ok(output),
+            // Text that happens to begin like a PDF, in a file not named as one.
+            Err(PdfError::Unreadable(error)) if ext != "pdf" => {
+                read_text_file(path, &name, size, options).map_err(|_| error)
+            }
+            Err(PdfError::Unreadable(error) | PdfError::Refused(error)) => Err(error),
+        };
+    }
+    if let Some(media_type) = image_type(&head) {
+        if size > MAX_IMAGE_BYTES as u64 {
+            return Err(format!(
+                "{name} is an image of {} MB, larger than the {} MB shown directly. Scale it down \
+                 with the shell first, or tell the owner you could not look at it.",
+                size / MB,
+                MAX_IMAGE_BYTES as u64 / MB
+            ));
+        }
+        return read_image(&name, read_all(path)?, media_type);
+    }
+    if head.starts_with(b"PK\x03\x04") {
+        let archive = match zip::ZipArchive::new(open_file(path)?) {
+            Ok(archive) => archive,
+            Err(error) if matches!(ext.as_str(), "docx" | "xlsx" | "xlsm" | "pptx" | "hwpx") => {
+                return Err(format!("{name} could not be opened (it is damaged): {error}"));
+            }
+            Err(_) => return read_text_file(path, &name, size, options),
+        };
+        return match zip_kind(&archive, &ext) {
+            Kind::Docx => office(&name, "Word document", archive, options, docx_text),
+            Kind::Hwpx => office(&name, "Hancom HWPX document", archive, options, hwpx_text),
+            Kind::Pptx => read_pptx(&name, archive, options),
+            Kind::Xlsx => read_xlsx(&name, path, archive, options),
+            Kind::Ods => read_ods(&name, path, archive, options),
+            _ => read_text_file(path, &name, size, options),
+        };
+    }
+    if head.starts_with(&COMPOUND_MAGIC) {
+        return match ext.as_str() {
+            "hwp" => Err(hwp_refusal(&name)),
+            "xls" => {
+                too_large(MAX_COMPOUND_BYTES, "an old Excel file")?;
+                read_xls(&name, path, options)
+            }
+            _ => Err(format!(
+                "Cannot read this format: {name} is an old binary Office file (.doc, .ppt or \
+                 similar). Tell the owner you could not read it; saved as .docx, .pptx or PDF it \
+                 can be read."
+            )),
+        };
+    }
+    // A `.hwp` file that is not a compound file is still not text.
+    if ext == "hwp" {
+        return Err(hwp_refusal(&name));
+    }
+    read_text_file(path, &name, size, options)
+}
+
+fn read_text_file(path: &Path, name: &str, size: u64, options: &Options) -> Result<Output, String> {
+    if size > MAX_TEXT_BYTES {
+        return Err(format!(
+            "{name} is {} MB of text, larger than the reader decodes in one go; use the shell to \
+             look at part of it.",
+            size / MB
+        ));
+    }
+    read_text(name, &read_all(path)?, options)
+}
+
+/// Why extracted text stops before the end of the file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Stop {
+    /// It already holds everything this call can show; the rest is read by a call with `offset`.
+    Enough,
+    /// The file unpacks to more XML than the reader takes.
+    TooMuchXml,
+}
+
+/// Text extracted for one call, and whether it is the whole of the file.
+struct Sink {
+    text: String,
+    /// Bytes of text past which this call needs no more. A character takes at most four bytes,
+    /// so this many bytes always hold the window the call shows.
+    enough_at: usize,
+    /// XML unpacked so far, across the parts of the file.
+    unpacked: u64,
+    stopped: Option<Stop>,
+    /// Parts that broke off before their end.
+    damaged: usize,
+}
+
+impl Sink {
+    fn new(options: &Options) -> Self {
+        Self {
+            text: String::new(),
+            enough_at: options.offset.saturating_add(MAX_TEXT_CHARS).saturating_mul(4),
+            unpacked: 0,
+            stopped: None,
+            damaged: 0,
+        }
+    }
+
+    /// Text that is complete as it is.
+    fn whole(text: String) -> Self {
+        Self { text, enough_at: usize::MAX, unpacked: 0, stopped: None, damaged: 0 }
+    }
+
+    /// Whether nothing more should be read.
+    fn full(&mut self) -> bool {
+        if self.stopped.is_none() && self.text.len() > self.enough_at {
+            self.stopped = Some(Stop::Enough);
+        }
+        self.stopped.is_some()
+    }
+
+    fn end_line(&mut self) {
+        end_line(&mut self.text);
+    }
+
+    /// Notes that a part broke off, where it did.
+    fn damaged_here(&mut self, part: &str) {
+        self.damaged += 1;
+        self.end_line();
+        self.text.push_str(&format!(
+            "[The file is damaged here: the rest of {part} could not be read.]\n"
+        ));
     }
 }
 
-/// Cuts `text` to the window the options ask for and says what was left out.
-fn window(header: &str, text: &str, options: &Options) -> Output {
+fn end_line(text: &mut String) {
+    if !text.is_empty() && !text.ends_with('\n') {
+        text.push('\n');
+    }
+}
+
+/// Cuts the text to the window the options ask for and says what was left out.
+fn window(header: &str, sink: Sink, options: &Options) -> Output {
+    let text = sink.text;
     let total = text.chars().count();
     let start = options.offset.min(total);
     let shown: String = text.chars().skip(start).take(MAX_TEXT_CHARS).collect();
     let end = start + shown.chars().count();
     let mut out = format!("{header}\n\n{shown}");
-    if end < total {
+    if end < total || (sink.stopped == Some(Stop::Enough) && end > start) {
+        let of = if sink.stopped == Some(Stop::Enough) {
+            "of more".to_owned()
+        } else {
+            format!("of {total}")
+        };
         out.push_str(&format!(
-            "\n\n[Truncated: showing characters {start}-{end} of {total}. Call read_file again with \
+            "\n\n[Truncated: showing characters {start}-{end} {of}. Call read_file again with \
              offset={end} to continue.]"
         ));
     } else if start > 0 {
         out.push_str(&format!("\n\n[End of file: characters {start}-{total} of {total}.]"));
+    }
+    if sink.stopped == Some(Stop::TooMuchXml) {
+        out.push_str(&format!(
+            "\n\n[Reading stopped: the file unpacks to more than {} MB, more than the reader \
+             takes, so the parts after this point were not read. Tell the owner if they matter.]",
+            MAX_UNPACKED_BYTES / MB
+        ));
     }
     Output::text(out)
 }
@@ -501,7 +673,7 @@ fn read_text(name: &str, bytes: &[u8], options: &Options) -> Result<Output, Stri
         "File: {name} (text, {encoding}, {lines} lines, {} characters)",
         text.chars().count()
     );
-    Ok(window(&header, &text, options))
+    Ok(window(&header, Sink::whole(text), options))
 }
 
 fn read_image(name: &str, bytes: Vec<u8>, media_type: &'static str) -> Result<Output, String> {
@@ -530,44 +702,84 @@ fn read_image(name: &str, bytes: Vec<u8>, media_type: &'static str) -> Result<Ou
 
 // --- PDF -------------------------------------------------------------------------------------
 
-/// Number of pages of a PDF, or `None` when it cannot be parsed.
-pub fn pdf_page_count(bytes: &[u8]) -> Option<u32> {
-    let doc = catch_unwind(AssertUnwindSafe(|| lopdf::Document::load_mem(bytes))).ok()?.ok()?;
-    u32::try_from(doc.get_pages().len()).ok()
+/// What lopdf could tell about a PDF.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PdfInfo {
+    pub pages: u32,
+    /// It needs a password to open.
+    pub locked: bool,
+    /// It was encrypted with an empty user password (an owner password only): it opens, but the
+    /// file itself is still encrypted, which the API does not read.
+    pub encrypted: bool,
 }
 
-fn read_pdf(name: &str, bytes: Vec<u8>, options: &Options) -> Result<Output, String> {
-    let loaded = catch_unwind(AssertUnwindSafe(|| lopdf::Document::load_mem(&bytes)))
-        .map_err(|_| format!("{name} is a PDF that could not be opened (it is damaged)."))?;
-    let mut doc = loaded.map_err(|e| format!("{name} is a PDF that could not be opened: {e}"))?;
+fn load_pdf(bytes: &[u8]) -> Option<lopdf::Document> {
+    catch_unwind(AssertUnwindSafe(|| lopdf::Document::load_mem(bytes))).ok()?.ok()
+}
+
+/// Pages and protection of a PDF, or `None` when it cannot be parsed.
+pub fn inspect_pdf(bytes: &[u8]) -> Option<PdfInfo> {
+    let doc = load_pdf(bytes)?;
+    Some(PdfInfo {
+        pages: u32::try_from(doc.get_pages().len()).unwrap_or(u32::MAX),
+        locked: doc.is_encrypted(),
+        encrypted: doc.was_encrypted(),
+    })
+}
+
+/// Number of pages of a PDF, or `None` when it cannot be parsed.
+pub fn pdf_page_count(bytes: &[u8]) -> Option<u32> {
+    inspect_pdf(bytes).map(|info| info.pages)
+}
+
+enum PdfError {
+    /// lopdf could not parse it.
+    Unreadable(String),
+    /// It is a PDF, and this request cannot be served.
+    Refused(String),
+}
+
+fn read_pdf(name: &str, bytes: Vec<u8>, options: &Options) -> Result<Output, PdfError> {
+    let refused = |text: String| PdfError::Refused(text);
+    let loaded =
+        catch_unwind(AssertUnwindSafe(|| lopdf::Document::load_mem(&bytes))).map_err(|_| {
+            PdfError::Unreadable(format!(
+                "{name} is a PDF that could not be opened (it is damaged)."
+            ))
+        })?;
+    let mut doc = loaded.map_err(|e| {
+        PdfError::Unreadable(format!("{name} is a PDF that could not be opened: {e}"))
+    })?;
     if doc.is_encrypted() {
-        return Err(format!(
+        return Err(refused(format!(
             "Cannot read this format: {name} is a password-protected PDF. Ask the owner for an \
              unprotected copy, or tell them you could not read it."
-        ));
+        )));
     }
+    // Opened with the empty user password: the bytes on disk are still encrypted.
+    let decrypted = doc.was_encrypted();
     let pages = u32::try_from(doc.get_pages().len()).unwrap_or(u32::MAX);
     if pages == 0 {
-        return Err(format!("{name} is a PDF without pages."));
+        return Err(refused(format!("{name} is a PDF without pages.")));
     }
     let (from, to, asked) = match options.pages {
         Some(range) => {
             if range.from > pages {
-                return Err(format!(
+                return Err(refused(format!(
                     "{name} has {pages} pages; page {} does not exist.",
                     range.from
-                ));
+                )));
             }
             (range.from, range.to.min(pages), true)
         }
         None => (1, pages.min(MAX_NATIVE_PAGES), false),
     };
     if asked && to - from + 1 > MAX_NATIVE_PAGES && options.native_pdf {
-        return Err(format!(
+        return Err(refused(format!(
             "{name} has {pages} pages; at most {MAX_NATIVE_PAGES} can be shown at once. Ask for \
              a range such as pages=\"{from}-{}\".",
             from + MAX_NATIVE_PAGES - 1
-        ));
+        )));
     }
     let (from, to) =
         if options.native_pdf { (from, to.min(from + MAX_NATIVE_PAGES - 1)) } else { (from, to) };
@@ -585,28 +797,37 @@ fn read_pdf(name: &str, bytes: Vec<u8>, options: &Options) -> Result<Output, Str
         ));
     }
     if options.native_pdf {
-        let data = if whole && bytes.len() <= MAX_NATIVE_BYTES {
+        let data = if whole && !decrypted && bytes.len() <= MAX_NATIVE_BYTES {
             bytes
         } else {
+            // Cut to the pages asked for; a decrypted document is written out without its
+            // encryption either way.
             let keep: Vec<u32> = (from..=to).collect();
             let drop: Vec<u32> = (1..=pages).filter(|page| !keep.contains(page)).collect();
-            doc.delete_pages(&drop);
-            doc.prune_objects();
+            if !drop.is_empty() {
+                doc.delete_pages(&drop);
+                doc.prune_objects();
+            }
             let mut out = Vec::new();
-            doc.save_to(&mut out).map_err(|e| format!("cannot cut pages out of {name}: {e}"))?;
+            catch_unwind(AssertUnwindSafe(|| doc.save_to(&mut out)))
+                .map_err(|_| refused(format!("cannot write the pages of {name} (it is damaged).")))?
+                .map_err(|e| refused(format!("cannot cut pages out of {name}: {e}")))?;
             out
         };
         if data.len() > MAX_NATIVE_BYTES {
-            return Err(format!(
+            return Err(refused(format!(
                 "{name} (pages {from}-{to}) is {} MB, more than the {} MB that can be shown at \
                  once. Ask for fewer pages, e.g. pages=\"{from}-{}\".",
                 data.len() / (1024 * 1024),
                 MAX_NATIVE_BYTES / (1024 * 1024),
                 from + (to - from) / 2
-            ));
+            )));
         }
         return Ok(Output {
-            parts: vec![Part::Text(note), Part::Pdf { title: name.to_owned(), data }],
+            parts: vec![
+                Part::Text(note),
+                Part::Pdf { title: name.to_owned(), data, pages: to - from + 1 },
+            ],
         });
     }
     // The text of each page, when the model cannot be given the document itself.
@@ -620,19 +841,43 @@ fn read_pdf(name: &str, bytes: Vec<u8>, options: &Options) -> Result<Output, Str
             empty += 1;
         }
         text.push_str(&format!("--- page {page} ---\n{}\n", extracted.trim()));
+        if text.len() > options.offset.saturating_add(MAX_TEXT_CHARS).saturating_mul(4) && page < to
+        {
+            note.push_str(&format!(
+                "\n[Text extraction stopped after page {page}: that is more than one call shows.]"
+            ));
+            break;
+        }
     }
     note.push_str("\n[The text of the pages, extracted from the file; layout and pictures are lost and the extraction can be incomplete.]");
     if empty == to - from + 1 {
         note.push_str("\n[No text could be extracted: the PDF may be a scan. Tell the owner the content could not be read.]");
     }
-    Ok(window(&note, &text, options))
+    Ok(window(&note, Sink::whole(text), options))
 }
 
 // --- Office ----------------------------------------------------------------------------------
 
-fn read_entry(archive: &mut zip::ZipArchive<Cursor<&[u8]>>, name: &str) -> Result<Vec<u8>, String> {
+/// Unpacks one XML part, or `None` when the file already unpacked as much as the reader takes.
+fn read_entry(
+    archive: &mut Archive,
+    name: &str,
+    sink: &mut Sink,
+) -> Result<Option<Vec<u8>>, String> {
     let entry =
         archive.by_name(name).map_err(|e| format!("cannot read {name} in the file: {e}"))?;
+    // The size the archive declares; reading more than it is an error in the zip reader.
+    let declared = entry.size();
+    if declared > MAX_XML_BYTES {
+        return Err(format!(
+            "{name} inside the file is larger than {} MB unpacked.",
+            MAX_XML_BYTES / MB
+        ));
+    }
+    if sink.unpacked + declared > MAX_UNPACKED_BYTES {
+        sink.stopped = Some(Stop::TooMuchXml);
+        return Ok(None);
+    }
     let mut data = Vec::new();
     entry
         .take(MAX_XML_BYTES + 1)
@@ -641,34 +886,68 @@ fn read_entry(archive: &mut zip::ZipArchive<Cursor<&[u8]>>, name: &str) -> Resul
     if data.len() as u64 > MAX_XML_BYTES {
         return Err(format!(
             "{name} inside the file is larger than {} MB unpacked.",
-            MAX_XML_BYTES / (1024 * 1024)
+            MAX_XML_BYTES / MB
         ));
     }
-    Ok(data)
+    sink.unpacked += data.len() as u64;
+    Ok(Some(data))
 }
 
-type Archive<'a> = zip::ZipArchive<Cursor<&'a [u8]>>;
+/// Checks, before a library unpacks them whole, that the XML parts of a file stay within the
+/// reader's limits. Parts that `streamed` says are read piece by piece are left out.
+fn check_parts(
+    archive: &mut Archive,
+    name: &str,
+    streamed: impl Fn(&str) -> bool,
+) -> Result<(), String> {
+    let mut total = 0u64;
+    for index in 0..archive.len() {
+        let Ok(entry) = archive.by_index_raw(index) else { continue };
+        let Ok(part) = entry.name().map(|n| n.into_owned()) else { continue };
+        if streamed(&part) || !(part.ends_with(".xml") || part.ends_with(".rels")) {
+            continue;
+        }
+        let size = entry.size();
+        if size > MAX_XML_BYTES {
+            return Err(format!(
+                "{name} cannot be read: its part {part} unpacks to more than {} MB.",
+                MAX_XML_BYTES / MB
+            ));
+        }
+        total += size;
+    }
+    if total > MAX_UNPACKED_BYTES {
+        return Err(format!(
+            "{name} cannot be read: it unpacks to more than {} MB.",
+            MAX_UNPACKED_BYTES / MB
+        ));
+    }
+    Ok(())
+}
 
 fn office(
     name: &str,
     what: &str,
-    bytes: Vec<u8>,
+    mut archive: Archive,
     options: &Options,
-    extract: fn(&mut Archive<'_>) -> Result<String, String>,
+    extract: fn(&mut Archive, &mut Sink) -> Result<(), String>,
 ) -> Result<Output, String> {
-    let mut archive = zip::ZipArchive::new(Cursor::new(bytes.as_slice()))
-        .map_err(|e| format!("{name} could not be opened as a {what}: {e}"))?;
-    let text = extract(&mut archive)?;
-    if text.trim().is_empty() {
+    let mut sink = Sink::new(options);
+    extract(&mut archive, &mut sink)?;
+    if sink.text.trim().is_empty() {
         return Ok(Output::text(format!(
             "File: {name} ({what}) has no text in it. Pictures and text boxes inside it are not read."
         )));
     }
-    let header = format!(
-        "File: {name} ({what}, {} characters of text; pictures are not shown)",
-        text.chars().count()
-    );
-    Ok(window(&header, &text, options))
+    let count = sink.text.chars().count();
+    let amount = if sink.stopped == Some(Stop::Enough) {
+        format!("more than {count} characters of text")
+    } else {
+        format!("{count} characters of text")
+    };
+    let damage = if sink.damaged > 0 { "; damaged in places, see the notes" } else { "" };
+    let header = format!("File: {name} ({what}, {amount}; pictures are not shown{damage})");
+    Ok(window(&header, sink, options))
 }
 
 #[derive(Clone, Copy)]
@@ -681,20 +960,18 @@ struct XmlRules {
     line_break: &'static str,
 }
 
-/// The text of an XML part: one line per paragraph, one line per table row with the cells
-/// separated by tabs.
-fn xml_text(data: &[u8], rules: XmlRules) -> String {
+/// Adds the text of an XML part to the sink: one line per paragraph, one line per table row with
+/// the cells separated by tabs. Returns `false` when the XML broke off before its end.
+fn xml_text(data: &[u8], rules: XmlRules, sink: &mut Sink) -> bool {
     let mut reader = XmlReader::from_reader(data);
-    let mut out = String::new();
     let mut in_text = false;
     let mut in_cell = 0usize;
     let mut cell_started = false;
-    let end_line = |out: &mut String| {
-        if !out.is_empty() && !out.ends_with('\n') {
-            out.push('\n');
-        }
-    };
     loop {
+        if sink.full() {
+            return true;
+        }
+        let out = &mut sink.text;
         match reader.read_event() {
             Ok(Event::Start(e)) => {
                 let name = e.local_name().into_inner();
@@ -728,7 +1005,7 @@ fn xml_text(data: &[u8], rules: XmlRules) -> String {
                             out.push(' ');
                         }
                     } else {
-                        end_line(&mut out);
+                        end_line(out);
                     }
                 } else if name == rules.cell {
                     in_cell = in_cell.saturating_sub(1);
@@ -736,7 +1013,7 @@ fn xml_text(data: &[u8], rules: XmlRules) -> String {
                         out.pop();
                     }
                 } else if name == rules.row {
-                    end_line(&mut out);
+                    end_line(out);
                     cell_started = false;
                 }
             }
@@ -755,11 +1032,11 @@ fn xml_text(data: &[u8], rules: XmlRules) -> String {
                     }
                 }
             }
-            Ok(Event::Eof) | Err(_) => break,
+            Ok(Event::Eof) => return true,
+            Err(_) => return false,
             Ok(_) => {}
         }
     }
-    out
 }
 
 const DOCX_RULES: XmlRules =
@@ -775,29 +1052,43 @@ const HWPX_RULES: XmlRules = XmlRules {
     line_break: "lineBreak",
 };
 
-fn docx_text(archive: &mut zip::ZipArchive<Cursor<&[u8]>>) -> Result<String, String> {
-    let mut text = xml_text(&read_entry(archive, "word/document.xml")?, DOCX_RULES);
-    for (part, title) in [("word/footnotes.xml", "Footnotes"), ("word/endnotes.xml", "Endnotes")] {
-        if let Ok(data) = read_entry(archive, part) {
-            let notes = xml_text(&data, DOCX_RULES);
-            if !notes.trim().is_empty() {
-                text.push_str(&format!("\n{title}:\n{notes}"));
-            }
-        }
+/// Adds one part's text; notes where it broke off.
+fn part_text(
+    archive: &mut Archive,
+    part: &str,
+    rules: XmlRules,
+    sink: &mut Sink,
+) -> Result<(), String> {
+    if let Some(data) = read_entry(archive, part, sink)?
+        && !xml_text(&data, rules, sink)
+    {
+        sink.damaged_here(part);
     }
-    Ok(text)
+    Ok(())
 }
 
-/// Numbers in file names such as `section12.xml`, for ordering.
-fn numbered(
-    archive: &mut zip::ZipArchive<Cursor<&[u8]>>,
-    dir: &str,
-    stem: &str,
-) -> Vec<(u32, String)> {
-    let mut found: Vec<(u32, String)> = (0..archive.len())
-        .filter_map(|i| {
-            archive.by_index(i).ok().and_then(|f| f.name().ok().map(|n| n.into_owned()))
-        })
+fn docx_text(archive: &mut Archive, sink: &mut Sink) -> Result<(), String> {
+    part_text(archive, "word/document.xml", DOCX_RULES, sink)?;
+    for (part, title) in [("word/footnotes.xml", "Footnotes"), ("word/endnotes.xml", "Endnotes")] {
+        if sink.full() || !zip_has(archive, part) {
+            continue;
+        }
+        let mark = sink.text.len();
+        sink.text.push_str(&format!("\n{title}:\n"));
+        let heading_end = sink.text.len();
+        part_text(archive, part, DOCX_RULES, sink)?;
+        if sink.text[heading_end..].trim().is_empty() {
+            sink.text.truncate(mark);
+        }
+    }
+    Ok(())
+}
+
+/// Numbers in part names such as `section12.xml`, for ordering.
+fn numbered(archive: &Archive, dir: &str, stem: &str) -> Vec<(u32, String)> {
+    let mut found: Vec<(u32, String)> = archive
+        .file_names()
+        .filter_map(|name| name.ok().map(|n| n.into_owned()))
         .filter_map(|name| {
             let rest = name.strip_prefix(dir)?.strip_prefix(stem)?.strip_suffix(".xml")?;
             Some((rest.parse::<u32>().ok()?, name))
@@ -807,22 +1098,22 @@ fn numbered(
     found
 }
 
-fn hwpx_text(archive: &mut zip::ZipArchive<Cursor<&[u8]>>) -> Result<String, String> {
+fn hwpx_text(archive: &mut Archive, sink: &mut Sink) -> Result<(), String> {
     let sections = numbered(archive, "Contents/", "section");
     if sections.is_empty() {
         return Err("the HWPX file has no Contents/section*.xml parts.".to_owned());
     }
-    let mut text = String::new();
-    for (_, name) in sections {
-        text.push_str(&xml_text(&read_entry(archive, &name)?, HWPX_RULES));
+    for (_, part) in sections {
+        if sink.full() {
+            break;
+        }
+        part_text(archive, &part, HWPX_RULES, sink)?;
     }
-    Ok(text)
+    Ok(())
 }
 
-fn read_pptx(name: &str, bytes: &[u8], options: &Options) -> Result<Output, String> {
-    let mut archive = zip::ZipArchive::new(Cursor::new(bytes))
-        .map_err(|e| format!("{name} could not be opened as a presentation: {e}"))?;
-    let slides = numbered(&mut archive, "ppt/slides/", "slide");
+fn read_pptx(name: &str, mut archive: Archive, options: &Options) -> Result<Output, String> {
+    let slides = numbered(&archive, "ppt/slides/", "slide");
     if slides.is_empty() {
         return Ok(Output::text(format!("File: {name} (presentation) has no slides.")));
     }
@@ -834,29 +1125,43 @@ fn read_pptx(name: &str, bytes: &[u8], options: &Options) -> Result<Output, Stri
         Some(range) => (range.from, range.to.min(total)),
         None => (1, total),
     };
-    let notes = numbered(&mut archive, "ppt/notesSlides/", "notesSlide");
-    let mut text = String::new();
+    let notes = numbered(&archive, "ppt/notesSlides/", "notesSlide");
+    let mut sink = Sink::new(options);
     for (number, part) in &slides {
         if *number < from || *number > to {
             continue;
         }
-        text.push_str(&format!(
-            "--- slide {number} ---\n{}\n",
-            xml_text(&read_entry(&mut archive, part)?, PPTX_RULES).trim()
-        ));
-        if let Some((_, note)) = notes.iter().find(|(n, _)| n == number) {
-            let spoken = xml_text(&read_entry(&mut archive, note)?, PPTX_RULES);
-            if !spoken.trim().is_empty() {
-                text.push_str(&format!("Speaker notes: {}\n", spoken.trim()));
+        if sink.full() {
+            break;
+        }
+        sink.text.push_str(&format!("--- slide {number} ---\n"));
+        part_text(&mut archive, part, PPTX_RULES, &mut sink)?;
+        sink.end_line();
+        if let Some((_, note)) = notes.iter().find(|(n, _)| n == number)
+            && !sink.full()
+        {
+            let mark = sink.text.len();
+            sink.text.push_str("Speaker notes: ");
+            let heading_end = sink.text.len();
+            part_text(&mut archive, note, PPTX_RULES, &mut sink)?;
+            if sink.text[heading_end..].trim().is_empty() {
+                sink.text.truncate(mark);
+            } else {
+                let spoken = sink.text.split_off(heading_end);
+                sink.text.push_str(spoken.trim());
+                sink.text.push('\n');
             }
         }
     }
-    let header = if from == 1 && to == total {
+    let mut header = if from == 1 && to == total {
         format!("File: {name} (presentation, {total} slides; pictures are not shown)")
     } else {
         format!("File: {name} (presentation, {total} slides; showing slides {from}-{to})")
     };
-    Ok(window(&header, &text, options))
+    if sink.damaged > 0 {
+        header.push_str(" [damaged in places, see the notes]");
+    }
+    Ok(window(&header, sink, options))
 }
 
 // --- Spreadsheets ----------------------------------------------------------------------------
@@ -886,71 +1191,513 @@ fn cell_text(cell: &Data) -> String {
     }
 }
 
-fn read_sheets(name: &str, bytes: Vec<u8>, options: &Options) -> Result<Output, String> {
-    let mut workbook = calamine::open_workbook_auto_from_rs(Cursor::new(bytes))
-        .map_err(|e| format!("{name} could not be opened as a spreadsheet: {e}"))?;
-    let names = workbook.sheet_names();
-    let wanted: Vec<String> = match &options.sheet {
-        Some(sheet) => {
-            let found = names.iter().find(|candidate| candidate.eq_ignore_ascii_case(sheet));
-            match found {
-                Some(found) => vec![found.clone()],
-                None => {
-                    return Err(format!(
-                        "{name} has no sheet named `{sheet}`. Its sheets are: {}.",
-                        names.join(", ")
-                    ));
+/// The used cells of one sheet that one call shows, kept sparse: a sheet with one stray cell far
+/// from the rest costs nothing.
+#[derive(Default)]
+struct Table {
+    rows: BTreeMap<u32, Vec<(u32, String)>>,
+    /// The first row with content that is not shown, when rows were left out.
+    next_row: Option<u32>,
+    /// Text bytes held, against the sink's budget.
+    bytes: usize,
+    /// The text budget ran out before the sheet did.
+    enough: bool,
+    cut_columns: bool,
+    formulas: usize,
+    /// Where the sheet broke off, when it did.
+    damaged: Option<String>,
+}
+
+impl Table {
+    /// Adds a cell. Returns `false` once the table holds everything one call shows.
+    fn push(&mut self, (row, column): (u32, u32), text: String, budget: usize) -> bool {
+        if text.is_empty() {
+            return true;
+        }
+        if !self.rows.contains_key(&row) && self.rows.len() >= MAX_SHEET_ROWS {
+            self.next_row = Some(row);
+            return false;
+        }
+        let cells = self.rows.entry(row).or_default();
+        if cells.len() >= MAX_SHEET_COLUMNS as usize {
+            self.cut_columns = true;
+            return true;
+        }
+        self.bytes += text.len() + 1;
+        cells.push((column, text));
+        if self.bytes > budget {
+            self.enough = true;
+            return false;
+        }
+        true
+    }
+
+    fn complete(&self) -> bool {
+        self.next_row.is_none() && !self.enough && self.damaged.is_none()
+    }
+
+    /// Writes the sheet: a heading with its size, then one line per row with content, the row
+    /// number first as the owner sees it in Excel.
+    fn write(mut self, sink: &mut Sink, sheet: &str) {
+        let first_column = self.rows.values().flatten().map(|(column, _)| *column).min();
+        let last_column = self.rows.values().flatten().map(|(column, _)| *column).max();
+        let first_row = self.rows.keys().next().copied();
+        let last_row = self.rows.keys().next_back().copied();
+        let size = match (first_row, last_row, first_column, last_column) {
+            (Some(first_row), Some(last_row), Some(first), Some(last)) => {
+                let (rows, columns) = (last_row - first_row + 1, last - first + 1);
+                if self.complete() {
+                    format!("{rows} rows, {columns} columns")
+                } else {
+                    format!("at least {rows} rows, {columns} columns")
                 }
             }
-        }
-        None => names.clone(),
-    };
-    let mut text = String::new();
-    for sheet in &wanted {
-        let range = workbook
-            .worksheet_range(sheet)
-            .map_err(|e| format!("cannot read sheet `{sheet}` of {name}: {e}"))?;
-        let (rows, columns) = range.get_size();
-        text.push_str(&format!("## Sheet `{sheet}` ({rows} rows, {columns} columns)\n"));
-        let (first_row, first_column) = range.start().unwrap_or((0, 0));
-        for (index, row) in range.rows().enumerate() {
-            if index >= MAX_SHEET_ROWS {
-                text.push_str(&format!(
-                    "[Rows after {MAX_SHEET_ROWS} are not shown; the sheet has {rows}. Spreadsheet row {} is the next.]\n",
-                    first_row as usize + index + 1
-                ));
-                break;
+            _ => "empty".to_owned(),
+        };
+        sink.text.push_str(&format!("## Sheet `{sheet}` ({size})\n"));
+        let first_column = first_column.unwrap_or(0);
+        for (row, mut cells) in std::mem::take(&mut self.rows) {
+            cells.sort_by_key(|(column, _)| *column);
+            let mut line: Vec<String> = Vec::new();
+            for (column, text) in cells {
+                let at = (column - first_column) as usize;
+                if at >= MAX_SHEET_COLUMNS as usize {
+                    self.cut_columns = true;
+                    continue;
+                }
+                if line.len() <= at {
+                    line.resize(at + 1, String::new());
+                }
+                line[at] = text;
             }
-            let mut cells: Vec<String> = row.iter().map(cell_text).collect();
-            while cells.last().is_some_and(String::is_empty) {
-                cells.pop();
-            }
-            // The row number is the one the owner sees in Excel.
-            text.push_str(&format!("{}\t{}\n", first_row as usize + index + 1, cells.join("\t")));
+            sink.text.push_str(&format!("{}\t{}\n", row as u64 + 1, line.join("\t")));
         }
-        let _ = first_column;
-        let formulas = workbook
-            .worksheet_formula(sheet)
-            .map(|range| range.rows().flatten().filter(|f| !f.is_empty()).count())
-            .unwrap_or(0);
-        if formulas > 0 {
-            text.push_str(&format!(
-                "[{formulas} cells hold formulas; the values shown are the ones stored in the file.]\n"
+        if let Some(next) = self.next_row {
+            sink.text.push_str(&format!(
+                "[Only the first {MAX_SHEET_ROWS} rows with content are shown; spreadsheet row {} is the next. Use the shell for the rest.]\n",
+                next as u64 + 1
             ));
         }
-        text.push('\n');
+        if self.cut_columns {
+            sink.text.push_str(&format!(
+                "[Columns beyond the first {MAX_SHEET_COLUMNS} from the first used one are not shown.]\n"
+            ));
+        }
+        if self.formulas > 0 {
+            sink.text.push_str(&format!(
+                "[{} of the cells read hold formulas; the values shown are the ones stored in the file.]\n",
+                self.formulas
+            ));
+        }
+        if let Some(error) = &self.damaged {
+            sink.text.push_str(&format!(
+                "[The sheet is damaged here ({error}); the rest of it could not be read.]\n"
+            ));
+            sink.damaged += 1;
+        }
+        if self.enough {
+            sink.stopped = Some(Stop::Enough);
+        }
+        sink.text.push('\n');
     }
+}
+
+/// The sheets a call asks for: one by name, or all of them.
+fn wanted_sheets(name: &str, names: &[String], options: &Options) -> Result<Vec<String>, String> {
+    match &options.sheet {
+        Some(sheet) => match names.iter().find(|candidate| candidate.eq_ignore_ascii_case(sheet)) {
+            Some(found) => Ok(vec![found.clone()]),
+            None => Err(format!(
+                "{name} has no sheet named `{sheet}`. Its sheets are: {}.",
+                names.join(", ")
+            )),
+        },
+        None => Ok(names.to_vec()),
+    }
+}
+
+fn sheets_output(name: &str, names: &[String], sink: Sink, options: &Options) -> Output {
     let header = format!(
         "File: {name} (spreadsheet, {} sheet{}: {}). The first column is the row number in the sheet.",
         names.len(),
         if names.len() == 1 { "" } else { "s" },
         names.join(", ")
     );
-    Ok(window(&header, &text, options))
+    window(&header, sink, options)
+}
+
+/// An XLSX workbook, read cell by cell from the XML stream: nothing the size of the used area is
+/// ever built, so a stray cell at XFD1048576 costs no memory, and reading stops once a call has
+/// what it can show.
+fn read_xlsx(
+    name: &str,
+    path: &Path,
+    mut archive: Archive,
+    options: &Options,
+) -> Result<Output, String> {
+    // Worksheets are streamed; the shared strings, styles and the workbook are unpacked whole.
+    check_parts(&mut archive, name, |part| part.starts_with("xl/worksheets/"))?;
+    drop(archive);
+    let opened = catch_unwind(AssertUnwindSafe(|| -> Result<_, String> {
+        calamine::Xlsx::new(open_file(path)?).map_err(|e| e.to_string())
+    }));
+    let mut workbook = match opened {
+        Ok(Ok(workbook)) => workbook,
+        Ok(Err(error)) => {
+            return Err(format!("{name} could not be opened as a spreadsheet: {error}"));
+        }
+        Err(_) => {
+            return Err(format!("{name} could not be opened as a spreadsheet (it is damaged)."));
+        }
+    };
+    let names = workbook.sheet_names();
+    let wanted = wanted_sheets(name, &names, options)?;
+    let mut sink = Sink::new(options);
+    for sheet in &wanted {
+        if sink.full() {
+            break;
+        }
+        let budget = sink.enough_at.saturating_sub(sink.text.len());
+        let table = catch_unwind(AssertUnwindSafe(|| -> Result<Table, String> {
+            let mut cells = workbook
+                .worksheet_cells_reader(sheet)
+                .map_err(|e| format!("cannot read sheet `{sheet}` of {name}: {e}"))?;
+            let mut table = Table::default();
+            loop {
+                match cells.next_cell_with_formula_metadata() {
+                    Ok(Some(record)) => {
+                        table.formulas += usize::from(record.formula.is_some());
+                        let text = cell_text(&Data::from(record.value));
+                        if !table.push(record.pos, text, budget) {
+                            break;
+                        }
+                    }
+                    Ok(None) => break,
+                    Err(error) => {
+                        table.damaged = Some(error.to_string());
+                        break;
+                    }
+                }
+            }
+            Ok(table)
+        }));
+        match table {
+            Ok(Ok(table)) => table.write(&mut sink, sheet),
+            Ok(Err(error)) => return Err(error),
+            Err(_) => {
+                return Err(format!("cannot read sheet `{sheet}` of {name} (it is damaged)."));
+            }
+        }
+    }
+    Ok(sheets_output(name, &names, sink, options))
+}
+
+/// Writes sheets that a library has already read whole (`.xls`, `.ods`).
+fn read_whole_sheets<RS, W>(
+    name: &str,
+    mut workbook: W,
+    options: &Options,
+) -> Result<Output, String>
+where
+    RS: Read + std::io::Seek,
+    W: calamine::Reader<RS>,
+    W::Error: std::fmt::Display,
+{
+    let names = workbook.sheet_names();
+    let wanted = wanted_sheets(name, &names, options)?;
+    let mut sink = Sink::new(options);
+    for sheet in &wanted {
+        if sink.full() {
+            break;
+        }
+        let range = workbook
+            .worksheet_range(sheet)
+            .map_err(|e| format!("cannot read sheet `{sheet}` of {name}: {e}"))?;
+        let budget = sink.enough_at.saturating_sub(sink.text.len());
+        let formulas = workbook
+            .worksheet_formula(sheet)
+            .map(|formulas| formulas.rows().flatten().filter(|f| !f.is_empty()).count())
+            .unwrap_or(0);
+        let mut table = Table { formulas, ..Table::default() };
+        let (first_row, first_column) = range.start().unwrap_or((0, 0));
+        'rows: for (index, row) in range.rows().enumerate() {
+            for (offset, cell) in row.iter().enumerate() {
+                let at = (first_row + index as u32, first_column + offset as u32);
+                if !table.push(at, cell_text(cell), budget) {
+                    break 'rows;
+                }
+            }
+        }
+        table.write(&mut sink, sheet);
+    }
+    Ok(sheets_output(name, &names, sink, options))
+}
+
+/// Refuses a workbook whose sheets span more cells than the reader lets a library lay out.
+fn check_cells(name: &str, cells: u64) -> Result<(), String> {
+    if cells > MAX_SHEET_CELLS {
+        return Err(format!(
+            "{name} cannot be read here: its sheets span about {cells} cells, more than the \
+             {MAX_SHEET_CELLS} the reader lays out for this format. Ask the owner to save it as \
+             .xlsx or .csv, or tell them you could not read it."
+        ));
+    }
+    Ok(())
+}
+
+/// An Open Document spreadsheet. The library lays every sheet out whole, as large as its used
+/// area with repeated rows and columns expanded, so that area is measured first.
+fn read_ods(
+    name: &str,
+    path: &Path,
+    mut archive: Archive,
+    options: &Options,
+) -> Result<Output, String> {
+    check_parts(&mut archive, name, |_| false)?;
+    check_cells(name, ods_cells(&mut archive)?)?;
+    drop(archive);
+    let opened = catch_unwind(AssertUnwindSafe(|| -> Result<_, String> {
+        let workbook: calamine::Ods<_> = calamine::Reader::new(open_file(path)?)
+            .map_err(|e: calamine::OdsError| e.to_string())?;
+        Ok(workbook)
+    }));
+    match opened {
+        Ok(Ok(workbook)) => read_whole_sheets(name, workbook, options),
+        Ok(Err(error)) => Err(format!("{name} could not be opened as a spreadsheet: {error}")),
+        Err(_) => Err(format!("{name} could not be opened as a spreadsheet (it is damaged).")),
+    }
+}
+
+/// The used area of the tables of `content.xml`, in cells, counted as the library will lay them
+/// out: repeated rows and columns count as many times as they repeat, up to the last cell that
+/// holds something.
+fn ods_cells(archive: &mut Archive) -> Result<u64, String> {
+    let entry =
+        archive.by_name("content.xml").map_err(|e| format!("cannot read content.xml: {e}"))?;
+    let mut reader = XmlReader::from_reader(BufReader::new(entry));
+    let repeats = |e: &quick_xml::events::BytesStart<'_>, key: &str| -> u64 {
+        e.try_get_attribute(key)
+            .ok()
+            .flatten()
+            .and_then(|a| a.value.parse::<u64>().ok())
+            .unwrap_or(1)
+            .max(1)
+    };
+    #[derive(Default)]
+    struct Extent {
+        rows: Option<(u64, u64)>,
+        columns: Option<(u64, u64)>,
+    }
+    let widen = |range: &mut Option<(u64, u64)>, from: u64, to: u64| {
+        *range = Some(match *range {
+            Some((low, high)) => (low.min(from), high.max(to)),
+            None => (from, to),
+        });
+    };
+    let mut total = 0u64;
+    let mut table = Extent::default();
+    let (mut row_at, mut row_repeats, mut column_at) = (0u64, 1u64, 0u64);
+    let mut row_columns: Option<(u64, u64)> = None;
+    let mut buf = Vec::new();
+    loop {
+        buf.clear();
+        let (start, empty) = match reader.read_event_into(&mut buf) {
+            Ok(Event::Start(e)) => (e.into_owned(), false),
+            Ok(Event::Empty(e)) => (e.into_owned(), true),
+            Ok(Event::End(e)) => {
+                match e.name().0 {
+                    "table:table-row" => {
+                        if let Some((low, high)) = row_columns.take() {
+                            widen(&mut table.rows, row_at, row_at + row_repeats - 1);
+                            widen(&mut table.columns, low, high);
+                        }
+                        row_at += row_repeats;
+                    }
+                    "table:table" => {
+                        if let (Some((r0, r1)), Some((c0, c1))) = (table.rows, table.columns) {
+                            total = total.saturating_add((r1 - r0 + 1).saturating_mul(c1 - c0 + 1));
+                        }
+                        table = Extent::default();
+                        row_at = 0;
+                    }
+                    _ => {}
+                }
+                continue;
+            }
+            Ok(Event::Eof) => break,
+            Err(error) => return Err(format!("content.xml is damaged: {error}")),
+            Ok(_) => continue,
+        };
+        match start.name().0 {
+            "table:table-row" => {
+                row_repeats = repeats(&start, "table:number-rows-repeated");
+                column_at = 0;
+                row_columns = None;
+                if empty {
+                    row_at += row_repeats;
+                }
+            }
+            "table:table-cell" | "table:covered-table-cell" => {
+                let count = repeats(&start, "table:number-columns-repeated");
+                let holds = !empty
+                    || start.try_get_attribute("office:value-type").ok().flatten().is_some()
+                    || start.try_get_attribute("table:formula").ok().flatten().is_some();
+                if holds {
+                    widen(&mut row_columns, column_at, column_at + count - 1);
+                }
+                column_at = column_at.saturating_add(count);
+            }
+            _ => {}
+        }
+    }
+    Ok(total)
+}
+
+/// An old binary Excel file. The library lays every sheet out whole at open, as large as the
+/// area between its outermost cells (and reserves what each sheet's DIMENSIONS record claims),
+/// so both are measured first.
+fn read_xls(name: &str, path: &Path, options: &Options) -> Result<Output, String> {
+    let measured = catch_unwind(AssertUnwindSafe(|| -> Result<u64, String> {
+        let mut file = cfb::CompoundFile::open(open_file(path)?)
+            .map_err(|e| format!("{name} could not be opened as an Excel file: {e}"))?;
+        let stream = ["/Workbook", "/Book"]
+            .iter()
+            .find_map(|stream| file.open_stream(stream).ok())
+            .ok_or_else(|| format!("{name} has no workbook in it."))?;
+        let mut data = Vec::new();
+        stream
+            .take(MAX_COMPOUND_BYTES)
+            .read_to_end(&mut data)
+            .map_err(|e| format!("cannot read {name}: {e}"))?;
+        Ok(xls_cells(&data))
+    }));
+    let cells = match measured {
+        Ok(result) => result?,
+        Err(_) => return Err(format!("{name} could not be opened (it is damaged).")),
+    };
+    check_cells(name, cells)?;
+    let opened = catch_unwind(AssertUnwindSafe(|| -> Result<_, String> {
+        let workbook: calamine::Xls<_> = calamine::Reader::new(open_file(path)?)
+            .map_err(|e: calamine::XlsError| e.to_string())?;
+        Ok(workbook)
+    }));
+    match opened {
+        Ok(Ok(workbook)) => read_whole_sheets(name, workbook, options),
+        Ok(Err(error)) => Err(format!("{name} could not be opened as a spreadsheet: {error}")),
+        Err(_) => Err(format!("{name} could not be opened as a spreadsheet (it is damaged).")),
+    }
+}
+
+fn u16_at(data: &[u8], at: usize) -> Option<u64> {
+    Some(u64::from(u16::from_le_bytes(data.get(at..at + 2)?.try_into().ok()?)))
+}
+
+fn u32_at(data: &[u8], at: usize) -> Option<u64> {
+    Some(u64::from(u32::from_le_bytes(data.get(at..at + 4)?.try_into().ok()?)))
+}
+
+/// The lowest and highest row (or column) seen, when any.
+type Span = Option<(u64, u64)>;
+
+/// The cells the library would lay out for a BIFF workbook stream: for each sheet the box
+/// between its outermost cells, and the cells its DIMENSIONS record claims. A record the library
+/// would read as a box of negative size counts as too large.
+fn xls_cells(stream: &[u8]) -> u64 {
+    // Sheets start where the BOUNDSHEET records of the workbook globals say.
+    let mut starts = Vec::new();
+    let mut at = 0usize;
+    while let (Some(kind), Some(len)) = (u16_at(stream, at), u16_at(stream, at + 2)) {
+        let data = stream.get(at + 4..(at + 4 + len as usize).min(stream.len())).unwrap_or(&[]);
+        match kind {
+            0x0085 => starts.extend(u32_at(data, 0)),
+            0x000A => break,
+            _ => {}
+        }
+        at += 4 + len as usize;
+    }
+    let mut total = 0u64;
+    for start in starts {
+        let mut rows: Span = None;
+        let mut columns: Span = None;
+        let mut declared = 0u64;
+        let mut depth = 0usize;
+        let mut seen_bof = false;
+        let mut at = start as usize;
+        let widen = |range: &mut Span, from: u64, to: u64| {
+            *range = Some(match *range {
+                Some((low, high)) => (low.min(from), high.max(to)),
+                None => (from.min(to), from.max(to)),
+            });
+        };
+        while let (Some(kind), Some(len)) = (u16_at(stream, at), u16_at(stream, at + 2)) {
+            let data = stream.get(at + 4..(at + 4 + len as usize).min(stream.len())).unwrap_or(&[]);
+            at += 4 + len as usize;
+            if depth > 0 {
+                match kind {
+                    0x0809 => depth += 1,
+                    0x000A => depth -= 1,
+                    _ => {}
+                }
+                continue;
+            }
+            match kind {
+                0x0809 if seen_bof => depth += 1,
+                0x0809 => seen_bof = true,
+                0x000A => break,
+                // DIMENSIONS: BIFF8 rows are 32-bit, older ones 16-bit.
+                0x0200 => {
+                    let (first_row, last_row, first_col, last_col) = if data.len() >= 14 {
+                        (u32_at(data, 0), u32_at(data, 4), u16_at(data, 8), u16_at(data, 10))
+                    } else {
+                        (u16_at(data, 0), u16_at(data, 2), u16_at(data, 4), u16_at(data, 6))
+                    };
+                    if let (Some(fr), Some(lr), Some(fc), Some(lc)) =
+                        (first_row, last_row, first_col, last_col)
+                    {
+                        let fc = if fc > 0xFF || lc < fc { 0 } else { fc };
+                        declared = if lr >= 1 && lc >= 1 {
+                            if lr - 1 < fr || lc - 1 < fc {
+                                u64::MAX
+                            } else {
+                                (lr - fr).saturating_mul(lc - fc)
+                            }
+                        } else {
+                            1
+                        };
+                    }
+                }
+                // Cells with a row and a column at the start.
+                0x0203 | 0x0204 | 0x00D6 | 0x0205 | 0x027E | 0x00FD | 0x0006 => {
+                    if let (Some(row), Some(col)) = (u16_at(data, 0), u16_at(data, 2)) {
+                        widen(&mut rows, row, row);
+                        widen(&mut columns, col, col);
+                    }
+                }
+                // MULRK: a row, the first column, and the last column at the end.
+                0x00BD if data.len() >= 6 => {
+                    if let (Some(row), Some(first), Some(last)) =
+                        (u16_at(data, 0), u16_at(data, 2), u16_at(data, data.len() - 2))
+                    {
+                        widen(&mut rows, row, row);
+                        widen(&mut columns, first, last);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let spanned = match (rows, columns) {
+            (Some((r0, r1)), Some((c0, c1))) => (r1 - r0 + 1).saturating_mul(c1 - c0 + 1),
+            _ => 0,
+        };
+        total = total.saturating_add(spanned.max(declared));
+    }
+    total
 }
 
 #[cfg(test)]
 mod tests {
+    use std::io::Cursor;
+
     use super::*;
     use crate::fixtures::{self, Cell, PdfFont};
 
@@ -1217,6 +1964,221 @@ mod tests {
         );
         assert!(parse_input(&json!({}), true).is_err());
         assert!(parse_input(&json!({"path": "a", "pages": "x"}), true).is_err());
+    }
+
+    #[test]
+    fn a_sheet_with_one_cell_far_away_is_read_without_laying_it_out() {
+        // A1 and XFD1048576: a dense table of this sheet would be about 1.7e10 cells.
+        let rows = "<row r=\"1\"><c r=\"A1\" t=\"inlineStr\"><is><t>첫 칸</t></is></c></row>\
+                    <row r=\"1048576\"><c r=\"XFD1048576\"><v>7</v></c></row>"
+            .to_owned();
+        let xlsx = fixtures::xlsx_sheet_data(&[("시트", rows)]);
+        let out = text(read_bytes("먼칸.xlsx", &xlsx, &options()));
+        assert!(out.contains("1\t첫 칸"), "{out}");
+        assert!(out.contains("Columns beyond the first 256"), "{out}");
+        assert!(!out.contains("1048576\t7"), "the far column is cut: {out}");
+        // A far row in the first column is shown with its own row number.
+        let rows = "<row r=\"1\"><c r=\"A1\"><v>1</v></c></row>\
+                    <row r=\"1048576\"><c r=\"A1048576\"><v>2</v></c></row>"
+            .to_owned();
+        let out =
+            text(read_bytes("먼줄.xlsx", &fixtures::xlsx_sheet_data(&[("s", rows)]), &options()));
+        assert!(out.contains("(1048576 rows, 1 columns)") && out.contains("1048576\t2"), "{out}");
+    }
+
+    #[test]
+    fn formulas_are_counted_in_the_same_pass_and_rows_are_capped() {
+        let mut rows = String::from(
+            "<row r=\"1\"><c r=\"A1\"><v>1</v></c><c r=\"B1\"><f>A1*2</f><v>2</v></c></row>",
+        );
+        for row in 2..=MAX_SHEET_ROWS + 5 {
+            rows.push_str(&format!("<row r=\"{row}\"><c r=\"A{row}\"><v>{row}</v></c></row>"));
+        }
+        let xlsx = fixtures::xlsx_sheet_data(&[("계산", rows)]);
+        let out = text(read_bytes("계산.xlsx", &xlsx, &options()));
+        assert!(
+            out.contains("1\t1\t2") && out.contains("1 of the cells read hold formulas"),
+            "{out}"
+        );
+        assert!(
+            out.contains("Only the first 2000 rows") && out.contains("row 2001 is the next"),
+            "{out}"
+        );
+        assert!(out.contains(&format!("at least {MAX_SHEET_ROWS} rows")), "{out}");
+    }
+
+    #[test]
+    fn an_ods_sheet_is_read_and_a_huge_one_is_refused_before_it_is_laid_out() {
+        let row = |cells: &str| format!("<table:table-row>{cells}</table:table-row>");
+        let small = fixtures::ods(
+            &[
+                row(&fixtures::ods_number(12.0)),
+                row(&format!("{}{}", fixtures::ods_number(3.0), fixtures::ods_number(4.5))),
+            ]
+            .concat(),
+        );
+        let out = text(read_bytes("작은.ods", &small, &options()));
+        assert!(out.contains("1\t12") && out.contains("2\t3\t4.5"), "{out}");
+        // A row repeated a million times with values in the first column and in column 16002:
+        // laid out, about 1.6e10 cells.
+        let huge = fixtures::ods(&format!(
+            "<table:table-row table:number-rows-repeated=\"1000000\">{}<table:table-cell table:number-columns-repeated=\"16000\"/>{}</table:table-row>",
+            fixtures::ods_number(1.0),
+            fixtures::ods_number(2.0)
+        ));
+        let error = read_bytes("큰.ods", &huge, &options()).expect_err("refused");
+        assert!(error.contains("cannot be read here") && error.contains(".xlsx"), "{error}");
+        // Trailing empty rows, as LibreOffice writes them, do not count.
+        let tail = fixtures::ods(&format!(
+            "{}<table:table-row table:number-rows-repeated=\"1048000\"><table:table-cell table:number-columns-repeated=\"1024\"/></table:table-row>",
+            row(&fixtures::ods_number(5.0))
+        ));
+        assert!(text(read_bytes("꼬리.ods", &tail, &options())).contains("1\t5"));
+    }
+
+    #[test]
+    fn an_xls_spanning_too_many_cells_is_refused_before_it_is_laid_out() {
+        // Two numbers at opposite corners of the sheet.
+        let far = fixtures::xls(&[
+            fixtures::xls_number(0, 0, 1.0),
+            fixtures::xls_number(65535, 255, 2.0),
+        ]);
+        let error = read_bytes("구석.xls", &far, &options()).expect_err("refused");
+        assert!(error.contains("cannot be read here"), "{error}");
+        // A DIMENSIONS record whose box has a negative size would be laid out as a huge one.
+        let lying = fixtures::xls(&[fixtures::xls_dimensions(10, 2, 0, 3)]);
+        assert!(
+            read_bytes("거짓.xls", &lying, &options())
+                .expect_err("refused")
+                .contains("cannot be read here")
+        );
+        // As does one that claims the whole sheet.
+        let claims = fixtures::xls(&[fixtures::xls_dimensions(0, 65536, 0, 256)]);
+        assert!(read_bytes("전부.xls", &claims, &options()).is_err());
+        assert!(xls_cells(&[]) == 0);
+    }
+
+    #[test]
+    fn a_small_xls_passes_the_measure() {
+        let small = fixtures::xls(&[
+            fixtures::xls_dimensions(0, 2, 0, 2),
+            fixtures::xls_number(0, 0, 10.0),
+            fixtures::xls_number(1, 1, 20.0),
+        ]);
+        // The measure reads the workbook stream as the library will.
+        let mut file = cfb::CompoundFile::open(Cursor::new(small.clone())).expect("cfb");
+        let mut stream = Vec::new();
+        file.open_stream("/Workbook").expect("stream").read_to_end(&mut stream).expect("read");
+        assert_eq!(xls_cells(&stream), 4);
+        let out = text(read_bytes("작은.xls", &small, &options()));
+        assert!(out.contains("(2 rows, 2 columns)") && out.contains("1\t10\n2\t\t20"), "{out}");
+    }
+
+    #[test]
+    fn long_documents_stop_unpacking_once_a_call_has_what_it_shows() {
+        let slide = "가".repeat(5000);
+        let slides: Vec<[&str; 1]> = (0..60).map(|_| [slide.as_str()]).collect();
+        let slides: Vec<&[&str]> = slides.iter().map(|s| s.as_slice()).collect();
+        let pptx = fixtures::pptx(&slides);
+        let first = text(read_bytes("긴발표.pptx", &pptx, &options()));
+        assert!(first.contains("slide 1 ---") && !first.contains("slide 60 ---"), "stopped early");
+        assert!(
+            first.contains("of more") && first.contains("offset=60000"),
+            "{}",
+            &first[first.len() - 300..]
+        );
+        // The next call reads further.
+        let next = text(read_bytes("긴발표.pptx", &pptx, &Options { offset: 60_000, ..options() }));
+        assert!(next.contains("slide 13 ---"), "{}", &next[..300]);
+    }
+
+    #[test]
+    fn the_total_unpacked_from_one_file_is_capped() {
+        let docx = fixtures::docx(&["본문"]);
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("a.docx");
+        fs::write(&path, &docx).expect("write");
+        let mut archive = zip::ZipArchive::new(open_file(&path).expect("open")).expect("zip");
+        let mut sink = Sink::new(&options());
+        sink.unpacked = MAX_UNPACKED_BYTES - 10;
+        assert!(read_entry(&mut archive, "word/document.xml", &mut sink).expect("read").is_none());
+        assert_eq!(sink.stopped, Some(Stop::TooMuchXml));
+        let out = window("File", sink, &options()).text_of();
+        assert!(out.contains("Reading stopped"), "{out}");
+    }
+
+    #[test]
+    fn a_damaged_part_says_where_it_broke_off() {
+        let docx = fixtures::docx_body(
+            "<w:p><w:r><w:t>제1조 계약 기간</w:t></w:r></w:p><w:p><w:r><w:t>제2조</w:t></w:q>",
+        );
+        let out = text(read_bytes("깨진.docx", &docx, &options()));
+        assert!(out.contains("제1조 계약 기간"), "{out}");
+        assert!(out.contains("damaged here") && out.contains("damaged in places"), "{out}");
+    }
+
+    #[test]
+    fn lossless_webp_sizes_come_from_the_right_bits() {
+        // The smallest valid lossless WebP: one pixel.
+        let one: &[u8] = b"RIFF\x1a\x00\x00\x00WEBPVP8L\x0d\x00\x00\x00\x2f\x00\x00\x00\x10\x07\x10\x11\x11\x88\x88\xfe\x07\x00";
+        assert_eq!(image_size(one), Some((1, 1)));
+        let header = |width: u32, height: u32| {
+            let mut bytes = b"RIFF\0\0\0\0WEBPVP8L\0\0\0\0\x2f".to_vec();
+            bytes.extend(((width - 1) | (height - 1) << 14).to_le_bytes());
+            bytes
+        };
+        assert_eq!(image_size(&header(4000, 3000)), Some((4000, 3000)));
+        assert_eq!(image_size(&header(16384, 2)), Some((16384, 2)));
+    }
+
+    #[test]
+    fn only_a_pdf_marker_at_the_start_makes_a_pdf_unless_the_name_says_so() {
+        let note = "Notes on %PDF-1.7 files and how to fix them.\n둘째 줄";
+        let out = text(read_bytes("메모.txt", note.as_bytes(), &options()));
+        assert!(out.contains("둘째 줄") && out.contains("UTF-8"), "{out}");
+        assert!(is_pdf(b"%PDF-1.4") && is_pdf(b"\xEF\xBB\xBF  %PDF-1.4") && !is_pdf(b"x %PDF-1.4"));
+        // A text file that starts like a PDF but is not one, under another name, is still text.
+        let fake = text(read_bytes("x.md", b"%PDF-1.4 is the version we use", &options()));
+        assert!(fake.contains("version we use"), "{fake}");
+        // A real PDF with junk before the marker is still a PDF when named as one.
+        let mut junk = b"junk\n".to_vec();
+        junk.extend(fixtures::pdf(&pages(1), PdfFont::Latin));
+        assert!(read_bytes("j.pdf", &junk, &options()).is_ok_and(|out| out.has_media()));
+    }
+
+    #[test]
+    fn encrypted_pdfs_are_refused_or_sent_decrypted() {
+        let locked = fixtures::encrypted_pdf(&pages(2), "secret");
+        let error = read_bytes("잠김.pdf", &locked, &options()).expect_err("locked");
+        assert!(error.contains("password-protected"), "{error}");
+        let info = inspect_pdf(&locked).expect("parses");
+        assert!(info.locked);
+
+        // An owner password only: it opens, and what is sent is no longer encrypted.
+        let owner_only = fixtures::encrypted_pdf(&pages(2), "");
+        let info = inspect_pdf(&owner_only).expect("parses");
+        assert!(!info.locked && info.encrypted && info.pages == 2, "{info:?}");
+        let out = read_bytes("은행.pdf", &owner_only, &options()).expect("opens");
+        let Part::Pdf { data, pages: sent, .. } = &out.parts[1] else {
+            panic!("document expected")
+        };
+        assert_ne!(data, &owner_only, "the encrypted bytes are not sent");
+        let resent = inspect_pdf(data).expect("the sent copy parses");
+        assert!(
+            !resent.locked && !resent.encrypted && resent.pages == 2 && *sent == 2,
+            "{resent:?}"
+        );
+        // Without document blocks its text is extracted from the decrypted document.
+        let text_only = read_bytes("은행.pdf", &owner_only, &Options::default()).expect("text");
+        assert!(text_only.text_of().contains("Clause number 2"), "{}", text_only.text_of());
+    }
+
+    #[test]
+    fn an_image_too_large_to_show_is_refused_before_it_is_read() {
+        let mut big = fixtures::PNG_1X1.to_vec();
+        big.resize(MAX_IMAGE_BYTES + 10, 0);
+        let error = read_bytes("큰사진.png", &big, &options()).expect_err("too large");
+        assert!(error.contains("larger than") && error.contains("Scale it down"), "{error}");
     }
 
     #[test]

@@ -34,6 +34,8 @@ pub struct Evidence {
     pub questions_asked: usize,
     pub first_text: Option<Duration>,
     pub elapsed: Duration,
+    /// What each request to the model used, in order.
+    pub requests: Vec<kairos_llm::Usage>,
 }
 
 impl Evidence {

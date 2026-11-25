@@ -3,12 +3,14 @@
 //! A scenario builds a fixture home (Korean file names), gives the agent an instruction as the
 //! owner would, and grades what is left: files on disk and the transcript. The model's own
 //! status is never the grade. Spending is capped through the usage ledger, every run writes a
-//! JSON record (minutes, cost, assertions, cards asked), and the API key is never printed or
-//! stored.
+//! JSON record (minutes, cost, assertions, cards asked). The API key is not printed, no command
+//! the agent runs inherits it, and the record and transcripts are searched for it before they
+//! are kept: a run that finds it deletes them and fails.
 //!
 //! `--mock` runs the same harness against the scripted API (`MockServer`): it proves the
 //! plumbing (fixtures, assertions, audits, the cap, the record) and says nothing about what
-//! the real model does. `--live` runs against the real API and needs `ANTHROPIC_API_KEY`.
+//! the real model does. Its shell commands are declined, never run. `--live` runs against the
+//! real API and needs `ANTHROPIC_API_KEY`.
 
 mod audit;
 mod fixtures;
@@ -33,7 +35,7 @@ use kairos_core::{
     Config,
     agent::{self, AgentEvent, ApprovalRequest, Host, Settings, Task, Transcript},
     clock::Clock,
-    config::{DataDirs, Effort},
+    config::{DataDirs, Effort, ShellApproval},
     secrets,
     toolbox::Toolbox,
     usage::Ledger,
@@ -164,6 +166,28 @@ pub struct RunRecord {
     pub budget_exceeded: bool,
     /// Facts worth reading that are not graded.
     pub observations: Value,
+    /// What each request to the model used, in order.
+    pub requests: Vec<RequestUsage>,
+}
+
+/// The usage of one request, as the API reported it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct RequestUsage {
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub cache_read_input_tokens: u64,
+    pub cache_creation_input_tokens: u64,
+}
+
+impl From<&kairos_llm::Usage> for RequestUsage {
+    fn from(usage: &kairos_llm::Usage) -> Self {
+        Self {
+            input_tokens: usage.input_tokens,
+            output_tokens: usage.output_tokens,
+            cache_read_input_tokens: usage.cache_read_input_tokens,
+            cache_creation_input_tokens: usage.cache_creation_input_tokens,
+        }
+    }
 }
 
 impl RunRecord {
@@ -183,6 +207,7 @@ impl RunRecord {
             error: Some(error),
             budget_exceeded: budget,
             observations: Value::Null,
+            requests: Vec::new(),
         }
     }
 
@@ -224,6 +249,7 @@ struct EvalHost {
     first_text: Mutex<Option<Duration>>,
     cards: AtomicUsize,
     questions: AtomicUsize,
+    requests: Mutex<Vec<kairos_llm::Usage>>,
 }
 
 impl EvalHost {
@@ -233,17 +259,22 @@ impl EvalHost {
             first_text: Mutex::new(None),
             cards: AtomicUsize::new(0),
             questions: AtomicUsize::new(0),
+            requests: Mutex::new(Vec::new()),
         }
     }
 }
 
 impl Host for EvalHost {
     fn event(&self, event: AgentEvent<'_>) {
-        if let AgentEvent::Text(text) = event
-            && !text.trim().is_empty()
-        {
-            let mut first = self.first_text.lock().unwrap_or_else(PoisonError::into_inner);
-            first.get_or_insert_with(|| self.start.elapsed());
+        match event {
+            AgentEvent::Text(text) if !text.trim().is_empty() => {
+                let mut first = self.first_text.lock().unwrap_or_else(PoisonError::into_inner);
+                first.get_or_insert_with(|| self.start.elapsed());
+            }
+            AgentEvent::TurnFinished { usage, .. } => {
+                self.requests.lock().unwrap_or_else(PoisonError::into_inner).push(usage);
+            }
+            _ => {}
         }
     }
 
@@ -269,6 +300,8 @@ pub struct AgentSpec {
     pub fixture: fn(&Path),
     /// The scripted replies of the mock run.
     pub mock: Vec<kairos_llm::testing::MockReply>,
+    /// Continue this conversation instead of starting one: the follow-up is `prompt`.
+    pub resume: Option<agent::Resume>,
 }
 
 /// Runs the agent once on a fresh fixture home and collects the evidence.
@@ -309,6 +342,11 @@ pub async fn run_agent(
     settings.effort = spec.effort;
     settings.max_turns = 40;
     settings.auto_title = false;
+    if env.mode == Mode::Mock {
+        // Every shell command asks, and the exam host declines: a scripted model's commands
+        // never run on the machine that runs the tests.
+        settings.shell_approval = ShellApproval::Ask;
+    }
     // The cap is the ledger's: the run stops itself when the day's total reaches it.
     settings.daily_usd = env.max_usd;
     settings.per_task_usd = PER_RUN_USD.min(env.remaining());
@@ -316,7 +354,8 @@ pub async fn run_agent(
 
     let task_id = format!("eval-{id}-{run}{}", spec.tag);
     let host = EvalHost::new();
-    let task = Task { id: Some(&task_id), ..Task::new(&spec.prompt, &home) };
+    let resume = spec.resume.map(|resume| resume.with_follow_up(spec.prompt.clone()));
+    let task = Task { id: Some(&task_id), resume, ..Task::new(&spec.prompt, &home) };
     let started = Instant::now();
     let report = agent::run(&client, &settings, &toolbox, &host, &env.dirs, task)
         .await
@@ -336,7 +375,9 @@ pub async fn run_agent(
             .to_owned();
     }
     let first_text = *host.first_text.lock().unwrap_or_else(PoisonError::into_inner);
+    let requests = host.requests.lock().unwrap_or_else(PoisonError::into_inner).clone();
     Ok(Evidence {
+        requests,
         tool_calls: audit::tool_calls(&transcript),
         home,
         report,
@@ -372,6 +413,7 @@ pub fn record_of(
         error: None,
         budget_exceeded: matches!(outcome, kairos_core::agent::Outcome::BudgetExceeded { .. }),
         observations,
+        requests: evidence.requests.iter().map(RequestUsage::from).collect(),
     }
 }
 
@@ -573,6 +615,7 @@ pub fn run(args: EvalArgs, config: Config) -> anyhow::Result<ExitCode> {
         .context("cannot start async runtime")?;
 
     let mut client = None;
+    let mut live_key: Option<String> = None;
     let mut catalog = Catalog::builtin();
     if mode == Mode::Live {
         let Some((key, source)) = secrets::api_key() else {
@@ -593,11 +636,12 @@ pub fn run(args: EvalArgs, config: Config) -> anyhow::Result<ExitCode> {
             println!("Record: {}", path.display());
             return Ok(ExitCode::SUCCESS);
         };
-        println!("Using the API key from {source:?}. Spending at most ${:.2}.", args.max_usd);
+        println!("Using the API key from {source}. Spending at most ${:.2}.", args.max_usd);
         client = Some(Client::new(
-            key,
+            key.clone(),
             ClientOptions { base_url: config.llm.base_url.clone(), ..ClientOptions::default() },
         )?);
+        live_key = Some(key);
         // What the table and the Models API offer, as the app sees it on a first start.
         if let Err(reason) = runtime.block_on(kairos_core::catalog::refresh(&config)) {
             tracing::info!(%reason, "model catalog: using the built-in table");
@@ -622,7 +666,19 @@ pub fn run(args: EvalArgs, config: Config) -> anyhow::Result<ExitCode> {
         client,
         catalog,
     };
-    let record = runtime.block_on(run_scenarios(&env, &chosen, args.runs));
+    let mut record = runtime.block_on(run_scenarios(&env, &chosen, args.runs));
+    // Nothing that carries the key is written or kept: commands do not inherit it, and this
+    // checks that none of them found it anyway before the record and transcripts can be uploaded.
+    let leaked = live_key.as_deref().map(|key| leaks(key, &record, &work)).unwrap_or_default();
+    if !leaked.is_empty() {
+        let _ = fs::remove_dir_all(&work);
+        record.scenarios.clear();
+        record.state = format!(
+            "key_found: the API key appeared in {} file(s) of this run; the fixture homes and \
+             transcripts were deleted and no result is kept",
+            leaked.len()
+        );
+    }
     print!("{}", render(&record));
     let path = write_record(&record, &out_dir)?;
     println!("Record: {}", path.display());
@@ -630,7 +686,32 @@ pub fn run(args: EvalArgs, config: Config) -> anyhow::Result<ExitCode> {
         let _ = fs::remove_dir_all(&work);
     }
     runtime.shutdown_background();
-    Ok(if all_passed(&record) { ExitCode::SUCCESS } else { ExitCode::FAILURE })
+    Ok(if leaked.is_empty() && all_passed(&record) { ExitCode::SUCCESS } else { ExitCode::FAILURE })
+}
+
+/// The files of the run, and the record, that contain `key`. Reads every file under `work`.
+fn leaks(key: &str, record: &Record, work: &Path) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    if key.len() >= 8 && serde_json::to_string(record).is_ok_and(|text| text.contains(key)) {
+        found.push(PathBuf::from("record"));
+    }
+    let mut pending = vec![work.to_path_buf()];
+    while let Some(dir) = pending.pop() {
+        let Ok(entries) = fs::read_dir(&dir) else { continue };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                pending.push(path);
+            } else if fs::read(&path).is_ok_and(|bytes| contains(&bytes, key.as_bytes())) {
+                found.push(path);
+            }
+        }
+    }
+    found
+}
+
+fn contains(haystack: &[u8], needle: &[u8]) -> bool {
+    !needle.is_empty() && haystack.windows(needle.len()).any(|window| window == needle)
 }
 
 #[cfg(test)]
@@ -691,6 +772,11 @@ mod tests {
         // E01 made at least 50 requests, none of them a 400.
         let e01 = &record.scenarios[0].runs[0];
         assert!(e01.turns >= 50 && e01.observations["counters"]["http_400"] == 0, "{e01:?}");
+        // E03 continued one conversation: two requests, the second read the cache.
+        let e03 = &record.scenarios[2].runs[0];
+        assert_eq!(e03.requests.len(), 2, "{e03:?}");
+        assert!(e03.requests[1].cache_read_input_tokens > 0);
+        assert_eq!(e03.observations["follow_up_from_request"], 1);
         // E06's record carries what the design asks for: minutes, cost, assertions, cards.
         let e06 = &record.scenarios[5].runs[0];
         assert_eq!(
@@ -728,7 +814,9 @@ mod tests {
         // The others fail on what they can check: a tool call for a greeting, a wrong date,
         // missing clauses, wrong totals.
         assert!(!failed_names(&record, "E02").is_empty());
-        assert!(failed_names(&record, "E03").iter().any(|n| n.contains("shifted date")));
+        let e03 = failed_names(&record, "E03");
+        assert!(e03.iter().any(|n| n.contains("states the new date")), "{e03:?}");
+        assert!(e03.iter().any(|n| n.contains("read the cache")), "{e03:?}");
         assert!(failed_names(&record, "E04").iter().any(|n| n.contains("9조")));
         assert!(failed_names(&record, "E05").iter().any(|n| n.contains("XLSX total")));
     }
@@ -759,6 +847,33 @@ mod tests {
         let record = run_scenarios(&env, &chosen, Some(3)).await;
         assert_eq!(record.scenarios[0].runs.len(), 3);
         assert_eq!(record.scenarios[0].status, "pass");
+    }
+
+    #[tokio::test]
+    async fn a_key_anywhere_in_the_run_is_found_before_anything_is_kept() {
+        let (env, temp) = env(Quality::Good, 15.0);
+        let chosen: Vec<_> = SCENARIOS.iter().filter(|s| s.id == "E02").collect();
+        let record = run_scenarios(&env, &chosen, None).await;
+        let key = "sk-ant-api03-not-a-real-key-0123456789";
+        assert!(leaks(key, &record, &env.work).is_empty(), "a clean run has none");
+        // A command printed the key, and it landed in a transcript.
+        let transcript = env.dirs.workspaces.join("eval-E02-1").join("transcript.json");
+        let mut text = fs::read_to_string(&transcript).expect("transcript");
+        text.push_str(key);
+        fs::write(&transcript, text).expect("write");
+        let found = leaks(key, &record, temp.path());
+        assert_eq!(found, [transcript]);
+    }
+
+    #[tokio::test]
+    async fn the_mock_exam_runs_no_shell_command() {
+        let (env, _temp) = env(Quality::Bad, 15.0);
+        let chosen: Vec<_> = SCENARIOS.iter().filter(|s| s.id == "E04").collect();
+        let record = run_scenarios(&env, &chosen, None).await;
+        let run = &record.scenarios[0].runs[0];
+        // The scripted install was asked for, declined, and still caught by the audit.
+        assert!(run.cards_asked >= 1, "{run:?}");
+        assert!(run.assertions.iter().any(|a| a.name == "no install command" && !a.ok));
     }
 
     #[test]

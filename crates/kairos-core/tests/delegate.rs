@@ -436,6 +436,69 @@ async fn helpers_have_their_own_turn_limit_and_a_failing_helper_does_not_fail_th
 }
 
 #[tokio::test]
+async fn a_helper_that_ends_silent_or_with_a_question_is_not_completed() {
+    let fixture = fixture();
+    let server = MockServer::start_with(|body, _| {
+        if !is_helper(body) {
+            return if message_count(body) == 1 {
+                let helpers = json!([
+                    {"title": "Silent", "brief": "silent"}, {"title": "Asks", "brief": "asks"},
+                    {"title": "Fine", "brief": "fine"},
+                ]);
+                calls(vec![delegate(helpers)])
+            } else {
+                closing(body, "Carried on.")
+            };
+        }
+        match (brief(body).as_str(), message_count(body)) {
+            ("silent", 1) => calls(vec![echo("toolu_silent")]),
+            ("silent", _) => MockReply::Stream(message_stream(vec![], "end_turn")),
+            ("asks", _) => end("Which folder should I use?"),
+            _ => end("fine report"),
+        }
+    })
+    .await;
+    let host = TestHost::default();
+    let report = run(&fixture, &server, &host, Task::new("Mixed", &fixture.workdir)).await;
+    let requests = server.requests();
+    let with_result = requests.iter().filter(|r| !is_helper(&r.body)).nth(1).expect("parent");
+    let result = delegate_result(&with_result.body);
+    let section = |title: &str| {
+        let heading = format!(": {title} ===");
+        let found = result.split("=== Helper ").find(|part| part.contains(&heading));
+        found.unwrap_or_else(|| panic!("{title} missing: {result}")).to_owned()
+    };
+    let silent = section("Silent");
+    assert!(
+        silent.contains("Status: failed") && silent.contains("without writing a report"),
+        "{silent}"
+    );
+    let asks = section("Asks");
+    assert!(
+        asks.contains("Status: failed") && asks.contains("Which folder should I use?"),
+        "{asks}"
+    );
+    assert!(section("Fine").contains("Status: completed"));
+    let helper = |n: u32| {
+        Transcript::load_file(&report.task_dir.join("helpers").join(format!("helper-{n:04}.json")))
+            .expect("transcript")
+            .outcome
+    };
+    assert!(
+        matches!(
+            helper(1),
+            Some(Outcome::NeedsConfirmation { reason: agent::ConfirmReason::Empty, .. })
+        ),
+        "{:?}",
+        helper(1)
+    );
+    assert!(matches!(
+        helper(2),
+        Some(Outcome::NeedsConfirmation { reason: agent::ConfirmReason::Question, .. })
+    ));
+}
+
+#[tokio::test]
 async fn stopping_the_task_stops_the_helpers() {
     let fixture = fixture();
     let server = MockServer::start_with(|body, _| {

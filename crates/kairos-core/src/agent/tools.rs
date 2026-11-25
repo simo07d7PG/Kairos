@@ -24,7 +24,7 @@ use serde_json::{Value, json};
 use tokio::sync::OwnedMutexGuard;
 
 use super::{
-    AgentEvent, ApprovalRequest, Decision, Host, RuleScope, RunMode, Settings, notice, plan,
+    AgentEvent, ApprovalRequest, Decision, Host, RuleScope, RunMode, Settings, media, notice, plan,
     report::{self, WorkReport},
     screens,
 };
@@ -65,8 +65,6 @@ pub(super) const DELEGATE_TOOL: &str = "delegate";
 const MAX_BACKLOG_PER_RUN: usize = 3;
 pub(super) const COMPUTER_TOOLSET: &str = "computer";
 
-/// PDF bytes one run may put into its history as documents.
-const MAX_DOCUMENT_BYTES_PER_RUN: usize = 15_000_000;
 const MAX_SHELL_TIMEOUT_SECS: u64 = 3600;
 const PREVIEW_CHARS: usize = 400;
 /// Longest piece of text shown when asking to approve a memory write.
@@ -160,6 +158,7 @@ pub(super) fn offered(settings: &Settings, toolbox: &Toolbox, mode: RunMode) -> 
 
 pub(super) fn definitions(
     settings: &Settings,
+    model: &models::Model,
     toolbox: &Toolbox,
     offered: Offered,
     mode: RunMode,
@@ -336,7 +335,7 @@ pub(super) fn definitions(
         tools.push(skill_definition());
     }
     if offered.web {
-        let dynamic = models::find(&settings.model).dynamic_web;
+        let dynamic = model.dynamic_web;
         let (search, fetch) = if dynamic {
             ("web_search_20260209", "web_fetch_20260209")
         } else {
@@ -352,10 +351,10 @@ pub(super) fn definitions(
             .into_iter()
             .filter(|tool| mode != RunMode::ReadOnly || tool.read_only)
             .collect();
-        if use_tool_search(settings, snapshot, connected.len()) {
+        if !connected.is_empty() && snapshot.wants_search() && model.tool_search {
             // The search tool and its deferred definitions stay the same for the whole task,
             // and a deferred definition costs no tokens until a search finds it.
-            tools.push(json!({"type": TOOL_SEARCH_TYPE, "name": TOOL_SEARCH_TOOL}));
+            tools.push(tool_search_definition());
             tools.extend(connected.iter().map(|tool| {
                 let mut definition = tool.definition();
                 definition["defer_loading"] = json!(true);
@@ -366,6 +365,11 @@ pub(super) fn definitions(
         }
     }
     tools
+}
+
+/// Anthropic's tool search tool.
+pub(super) fn tool_search_definition() -> Value {
+    json!({"type": TOOL_SEARCH_TYPE, "name": TOOL_SEARCH_TOOL})
 }
 
 /// Whether the connected tools are searched instead of listed: there are too
@@ -532,8 +536,8 @@ pub(super) struct TaskState {
     changed_things: bool,
     /// The newest report; cleared when something is changed after it.
     report: Option<WorkReport>,
-    /// Bytes of PDF documents `read_file` has put into this run's history.
-    document_bytes: usize,
+    /// The images and documents the conversation carries, which every request sends again.
+    pub(super) media: media::Tracker,
 }
 
 impl TaskState {
@@ -1213,17 +1217,21 @@ async fn run_read_file<H: Host>(
         Ok(Err(message)) => return text(message, true),
         Err(error) => return text(format!("The reader crashed: {error}"), true),
     };
-    // Every request carries all earlier documents again and may not pass 32 MB, so a run has
-    // a budget for them; past it a PDF comes as text instead.
-    let output = if state.document_bytes + output.document_bytes() > MAX_DOCUMENT_BYTES_PER_RUN {
+    // Every request carries all earlier images and documents again, those of earlier runs and
+    // the owner's attachments included; past the request limits a PDF comes as text instead.
+    let added = media::Usage { bytes: output.media_bytes(), pages: output.document_pages() };
+    let output = if output.document_pages() > 0 && !state.media.has_room(added) {
         let options = reader::Options { native_pdf: false, ..options };
         match tokio::task::spawn_blocking(move || reader::read(&target, &options)).await {
             Ok(Ok(mut text_only)) => {
+                let held = state.media.usage;
                 text_only.parts.insert(
                     0,
                     reader::Part::Text(format!(
-                        "[This conversation already holds {} MB of documents, so this PDF is given as extracted text.]",
-                        state.document_bytes / (1024 * 1024)
+                        "[This conversation already holds {} MB of documents and images ({} PDF page{}), so this PDF is given as extracted text.]",
+                        held.bytes * 3 / 4 / (1024 * 1024),
+                        held.pages,
+                        if held.pages == 1 { "" } else { "s" }
                     )),
                 );
                 text_only
@@ -1234,7 +1242,7 @@ async fn run_read_file<H: Host>(
     } else {
         output
     };
-    state.document_bytes += output.document_bytes();
+    state.media.add(media::Usage { bytes: output.media_bytes(), pages: output.document_pages() });
     Step::Done { content: output.to_content(), is_error: false }
 }
 

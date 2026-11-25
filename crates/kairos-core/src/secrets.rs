@@ -9,8 +9,22 @@ use std::{fmt, sync::Arc};
 
 use kairos_tools::mcp::vault::Vault;
 
-/// Environment variable holding the Claude API key.
+/// Environment variable holding the Claude API key. No command the agent runs inherits it
+/// (`kairos_tools::shell::SECRET_ENV`).
 pub const API_KEY_ENV: &str = "ANTHROPIC_API_KEY";
+
+/// Set to any value to keep Kairos away from the credential store: the key then comes from
+/// `ANTHROPIC_API_KEY` alone, and nothing is stored. Tests that start the `kairos` program set
+/// it, so they never read or spend the owner's stored key.
+pub const NO_STORE_ENV: &str = "KAIROS_NO_CREDENTIAL_STORE";
+
+/// Whether the credential store is switched off for this process.
+pub fn store_disabled() -> bool {
+    std::env::var_os(NO_STORE_ENV).is_some_and(|value| !value.is_empty())
+}
+
+const STORE_DISABLED: &str =
+    "the credential store is switched off for this process (KAIROS_NO_CREDENTIAL_STORE)";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum KeySource {
@@ -32,12 +46,15 @@ pub fn api_key() -> Option<(String, KeySource)> {
     if let Some(key) = std::env::var(API_KEY_ENV).ok().filter(|key| !key.trim().is_empty()) {
         return Some((key.trim().to_owned(), KeySource::Environment));
     }
+    if store_disabled() {
+        return None;
+    }
     store::get().map(|key| (key, KeySource::CredentialManager))
 }
 
 /// Whether this platform has a credential store Kairos can use.
 pub fn store_supported() -> bool {
-    cfg!(windows)
+    cfg!(windows) && !store_disabled()
 }
 
 /// Checks the shape of a key typed by the user.
@@ -54,11 +71,17 @@ pub fn validate_key(key: &str) -> Result<&str, String> {
 
 /// Saves the key in the credential store.
 pub fn save_api_key(key: &str) -> Result<(), String> {
+    if store_disabled() {
+        return Err(STORE_DISABLED.to_owned());
+    }
     store::set(validate_key(key)?)
 }
 
 /// Removes the stored key. Returns whether one was stored.
 pub fn delete_api_key() -> Result<bool, String> {
+    if store_disabled() {
+        return Err(STORE_DISABLED.to_owned());
+    }
     store::delete()
 }
 
@@ -169,6 +192,9 @@ impl<R: RawStore> ChunkedVault<R> {
 /// The credential store for connector secrets: Windows Credential Manager,
 /// or nothing where there is none (secrets are then refused, never written to disk).
 pub fn system_vault() -> Arc<dyn Vault> {
+    if store_disabled() {
+        return Arc::new(kairos_tools::mcp::vault::NoVault);
+    }
     #[cfg(windows)]
     {
         Arc::new(ChunkedVault::new(vault_store::Raw))

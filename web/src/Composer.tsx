@@ -1,0 +1,132 @@
+// The one input. It is never disabled: while Kairos works, what is typed waits for the next
+// safe point; when one question is pending, what is typed answers it.
+
+import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent, type ReactNode } from "react";
+import { AttachButton, StagedChips, blockedReason, pasteImages, useAttachments, useDropZone } from "./Attachments";
+import { Icon } from "./icons";
+import { headline } from "./conversation";
+import type { Info } from "./types";
+import { isSendKey, useAutoGrow } from "./useAutoGrow";
+import { VoiceButton, VoiceStatus, useVoice } from "./Voice";
+
+export type SendMode = "message" | "answer";
+
+interface Props {
+  info: Info | null;
+  /** The question the next send answers, if any. */
+  reply: { question: string } | null;
+  onPlainMessage: () => void;
+  /** Kairos waits for an approval: a message is delivered after it. */
+  waitingApproval: boolean;
+  placeholder: string;
+  /** Changes when something asks the composer to take the focus. */
+  focusSignal: number;
+  error: string | null;
+  /** Shown above the input, e.g. that this is an older conversation. */
+  context?: ReactNode;
+  onSend: (text: string, uploads: string[], mode: SendMode) => Promise<boolean>;
+}
+
+export function Composer({ info, reply, onPlainMessage, waitingApproval, placeholder, focusSignal, error, context, onSend }: Props) {
+  const [text, setText] = useState("");
+  const [busy, setBusy] = useState(false);
+  const input = useRef<HTMLTextAreaElement>(null);
+  const attachments = useAttachments();
+  const drop = useDropZone(attachments.add, true);
+  useAutoGrow(input, text, 200);
+  const voice = useVoice({ info, input, setText });
+
+  useEffect(() => {
+    if (focusSignal > 0) input.current?.focus();
+  }, [focusSignal]);
+
+  const answering = reply !== null && attachments.items.length === 0;
+
+  async function submit(event?: FormEvent) {
+    event?.preventDefault();
+    if (!text.trim() || busy || attachments.uploading || attachments.failed) return;
+    voice.stop();
+    setBusy(true);
+    try {
+      if (await onSend(text, attachments.ids, answering ? "answer" : "message")) {
+        setText("");
+        attachments.clear();
+      }
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function onKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
+    if (voice.onKey(event)) return;
+    if (isSendKey(event)) {
+      event.preventDefault();
+      void submit();
+    }
+  }
+
+  const blocked = blockedReason(attachments);
+  let note: ReactNode = null;
+  if (reply && answering) {
+    note = (
+      <p className="k-composer-note is-reply">
+        <Icon name="ask" size={15} />
+        <span>
+          질문에 답하는 중: <b>{headline(reply.question, 48)}</b>
+        </span>
+        <button type="button" className="k-link" onClick={onPlainMessage}>
+          답 말고 그냥 말하기
+        </button>
+      </p>
+    );
+  } else if (reply) {
+    note = <p className="k-composer-note">파일이 있어서 답이 아니라 말로 보낼게요. 질문은 그대로 남아 있어요.</p>;
+  } else if (waitingApproval) {
+    note = <p className="k-composer-note">허락을 기다리는 중이에요. 지금 쓰시는 말은 그 뒤에 전할게요.</p>;
+  }
+
+  return (
+    <form className={`k-composer ${drop.dragging ? "is-dragging" : ""} ${answering ? "is-answering" : ""}`} onSubmit={submit} {...drop.handlers}>
+      {drop.dragging && (
+        <div className="k-drop" aria-hidden="true">
+          <Icon name="paperclip" size={20} /> 여기에 놓으면 붙여요
+        </div>
+      )}
+      {context}
+      {note}
+      {error && (
+        <p className="k-composer-note is-error" role="alert">
+          {error}
+        </p>
+      )}
+      <StagedChips attachments={attachments} />
+      <VoiceStatus voice={voice} />
+      <div className="k-composer-row">
+        <AttachButton onFiles={attachments.add} />
+        <label className="sr-only" htmlFor="k-say">
+          {answering ? "질문에 답하기" : "Kairos에게 말하기"}
+        </label>
+        <textarea
+          id="k-say"
+          ref={input}
+          value={text}
+          rows={1}
+          placeholder={answering ? "답을 적어 주세요" : placeholder}
+          onChange={(event) => setText(event.target.value)}
+          onKeyDown={onKeyDown}
+          onPaste={(event) => pasteImages(event, attachments.add)}
+        />
+        <VoiceButton voice={voice} />
+        <button
+          type="submit"
+          className="k-send"
+          disabled={!text.trim() || busy || blocked !== null}
+          aria-label={answering ? "답 보내기" : "보내기"}
+          title={blocked ?? (answering ? "답 보내기 (Enter)" : "보내기 (Enter)")}
+        >
+          <Icon name="send" size={18} />
+        </button>
+      </div>
+    </form>
+  );
+}

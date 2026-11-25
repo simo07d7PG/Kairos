@@ -323,7 +323,8 @@ pub enum ReportState {
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MismatchView {
-    /// `missing_file`, `untouched_file`, `unlisted_change` or `pending_with_done`.
+    /// `missing_file`, `untouched_file`, `unlisted_change`, `pending_with_done`,
+    /// `unverified_with_done` or `no_evidence`.
     pub kind: String,
     pub detail: String,
 }
@@ -363,6 +364,8 @@ impl From<&agent::WorkReport> for ReportView {
                         agent::MismatchKind::UntouchedFile => "untouched_file",
                         agent::MismatchKind::UnlistedChange => "unlisted_change",
                         agent::MismatchKind::PendingWithDone => "pending_with_done",
+                        agent::MismatchKind::UnverifiedWithDone => "unverified_with_done",
+                        agent::MismatchKind::NoEvidence => "no_evidence",
                     }
                     .to_owned(),
                     detail: m.detail.clone(),
@@ -845,7 +848,7 @@ impl Host for WebHost {
             AgentEvent::ToolFinished { ok, output } => {
                 TaskEvent::ToolFinished { ok, output: output.to_owned() }
             }
-            AgentEvent::TurnFinished { cost_usd } => TaskEvent::TurnFinished { cost_usd },
+            AgentEvent::TurnFinished { cost_usd, .. } => TaskEvent::TurnFinished { cost_usd },
             AgentEvent::ServerTool { name } => TaskEvent::ServerTool { name: name.to_owned() },
             AgentEvent::Waiting { reason } => TaskEvent::Waiting { reason: reason.to_owned() },
             AgentEvent::Screenshot { file, dropped, .. } => {

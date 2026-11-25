@@ -22,6 +22,8 @@ export const MISMATCH_LABEL: Record<string, string> = {
   untouched_file: "이번 작업에서 바뀌지 않은 파일이에요",
   unlisted_change: "바뀌었는데 적지 않은 파일이에요",
   pending_with_done: "완료라고 했지만 남은 일로 적혀 있어요",
+  unverified_with_done: "완료라고 했지만 확인 못 한 것으로 적혀 있어요",
+  no_evidence: "완료라고 했지만 확인한 근거가 없어요",
 };
 
 export type Tone = "active" | "attention" | "good" | "bad" | "muted";

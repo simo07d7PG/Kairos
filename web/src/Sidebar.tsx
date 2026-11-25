@@ -3,6 +3,7 @@ import { api, isRemote } from "./api";
 import { DATE_GROUPS, dateGroup, displayTitle, sidebarMark, type DateGroup } from "./format";
 import { Icon } from "./icons";
 import { originTag } from "./proactiveFormat";
+import { switchShell } from "./shell";
 import { splitMatches } from "./textmatch";
 import type { Info, Project, SearchHit, TaskSummary } from "./types";
 
@@ -295,6 +296,10 @@ export function Sidebar({
         <button type="button" className="settings-button" onClick={() => onSettings()} disabled={!info}>
           <Icon name={remote ? "phone" : "gear"} />
           <span>{remote ? "이 기기" : "설정"}</span>
+        </button>
+        <button type="button" className="settings-button" onClick={() => switchShell("new")}>
+          <Icon name="arrowRight" />
+          <span>새 화면으로</span>
         </button>
         <p className="side-status" aria-live="polite">
           {offline ? (

@@ -50,6 +50,11 @@ pub fn docx(paragraphs: &[&str]) -> Vec<u8> {
             format!("<w:p><w:r><w:t xml:space=\"preserve\">{}</w:t></w:r></w:p>", xml(text))
         })
         .collect();
+    docx_body(&body)
+}
+
+/// A DOCX file whose `w:body` holds `body` as it is, well formed or not.
+pub fn docx_body(body: &str) -> Vec<u8> {
     zip_of(&[
         (
             "[Content_Types].xml",
@@ -76,33 +81,45 @@ pub enum Cell<'a> {
 /// An XLSX file with one sheet per entry: its name and its rows.
 pub fn xlsx(sheets: &[(&str, Vec<Vec<Cell<'_>>>)]) -> Vec<u8> {
     let column = |index: usize| (b'A' + index as u8) as char;
+    let sheets: Vec<(&str, String)> = sheets
+        .iter()
+        .map(|(name, rows)| {
+            let rows: String = rows
+                .iter()
+                .enumerate()
+                .map(|(r, cells)| {
+                    let cells: String = cells
+                        .iter()
+                        .enumerate()
+                        .map(|(c, cell)| {
+                            let at = format!("{}{}", column(c), r + 1);
+                            match cell {
+                                Cell::Text(text) => format!(
+                                    "<c r=\"{at}\" t=\"inlineStr\"><is><t>{}</t></is></c>",
+                                    xml(text)
+                                ),
+                                Cell::Number(value) => format!("<c r=\"{at}\"><v>{value}</v></c>"),
+                            }
+                        })
+                        .collect();
+                    format!("<row r=\"{}\">{cells}</row>", r + 1)
+                })
+                .collect();
+            (*name, rows)
+        })
+        .collect();
+    xlsx_sheet_data(&sheets)
+}
+
+/// An XLSX file with one sheet per entry: its name and the inside of its `sheetData` element as
+/// written, for sheets the cell list above cannot describe (formulas, far-apart cells).
+pub fn xlsx_sheet_data(sheets: &[(&str, String)]) -> Vec<u8> {
     let mut files: Vec<(String, String)> = Vec::new();
     let mut overrides = String::new();
     let mut workbook_sheets = String::new();
     let mut relations = String::new();
     for (number, (name, rows)) in sheets.iter().enumerate() {
         let number = number + 1;
-        let rows: String = rows
-            .iter()
-            .enumerate()
-            .map(|(r, cells)| {
-                let cells: String = cells
-                    .iter()
-                    .enumerate()
-                    .map(|(c, cell)| {
-                        let at = format!("{}{}", column(c), r + 1);
-                        match cell {
-                            Cell::Text(text) => format!(
-                                "<c r=\"{at}\" t=\"inlineStr\"><is><t>{}</t></is></c>",
-                                xml(text)
-                            ),
-                            Cell::Number(value) => format!("<c r=\"{at}\"><v>{value}</v></c>"),
-                        }
-                    })
-                    .collect();
-                format!("<row r=\"{}\">{cells}</row>", r + 1)
-            })
-            .collect();
         files.push((
             format!("xl/worksheets/sheet{number}.xml"),
             format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?><worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><sheetData>{rows}</sheetData></worksheet>"),
@@ -261,6 +278,119 @@ pub fn pdf_padded(pages: &[Vec<String>], font: PdfFont, padding: usize) -> Vec<u
         )
         .as_bytes(),
     );
+    out
+}
+
+/// An Open Document spreadsheet with one table whose rows are given as `table:table-row`
+/// elements, written as they are.
+pub fn ods(rows: &str) -> Vec<u8> {
+    zip_of(&[
+        ("mimetype", "application/vnd.oasis.opendocument.spreadsheet".to_owned()),
+        (
+            "META-INF/manifest.xml",
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?><manifest:manifest xmlns:manifest=\"urn:oasis:names:tc:opendocument:xmlns:manifest:1.0\" manifest:version=\"1.2\"><manifest:file-entry manifest:full-path=\"/\" manifest:media-type=\"application/vnd.oasis.opendocument.spreadsheet\"/><manifest:file-entry manifest:full-path=\"content.xml\" manifest:media-type=\"text/xml\"/></manifest:manifest>".to_owned(),
+        ),
+        (
+            "content.xml",
+            format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?><office:document-content xmlns:office=\"urn:oasis:names:tc:opendocument:xmlns:office:1.0\" xmlns:table=\"urn:oasis:names:tc:opendocument:xmlns:table:1.0\" xmlns:text=\"urn:oasis:names:tc:opendocument:xmlns:text:1.0\" office:version=\"1.2\"><office:body><office:spreadsheet><table:table table:name=\"Sheet1\">{rows}</table:table></office:spreadsheet></office:body></office:document-content>"),
+        ),
+    ])
+}
+
+/// An ODS cell holding a number.
+pub fn ods_number(value: f64) -> String {
+    format!(
+        "<table:table-cell office:value-type=\"float\" office:value=\"{value}\"><text:p>{value}</text:p></table:table-cell>"
+    )
+}
+
+fn biff(kind: u16, data: &[u8]) -> Vec<u8> {
+    let mut record = kind.to_le_bytes().to_vec();
+    record.extend((data.len() as u16).to_le_bytes());
+    record.extend(data);
+    record
+}
+
+/// A BIFF8 NUMBER record: a number at a row and column.
+pub fn xls_number(row: u16, column: u16, value: f64) -> Vec<u8> {
+    let mut data = row.to_le_bytes().to_vec();
+    data.extend(column.to_le_bytes());
+    data.extend(0u16.to_le_bytes());
+    data.extend(value.to_le_bytes());
+    biff(0x0203, &data)
+}
+
+/// A BIFF8 DIMENSIONS record, as a file declares its used area.
+pub fn xls_dimensions(
+    first_row: u32,
+    last_row: u32,
+    first_column: u16,
+    last_column: u16,
+) -> Vec<u8> {
+    let mut data = first_row.to_le_bytes().to_vec();
+    data.extend(last_row.to_le_bytes());
+    data.extend(first_column.to_le_bytes());
+    data.extend(last_column.to_le_bytes());
+    data.extend(0u16.to_le_bytes());
+    biff(0x0200, &data)
+}
+
+/// An old binary Excel file (BIFF8 in a compound file) with one sheet named `Sheet1` whose
+/// records are `sheet`, as written.
+pub fn xls(sheet: &[Vec<u8>]) -> Vec<u8> {
+    let bof = |kind: u16| {
+        let mut data = 0x0600u16.to_le_bytes().to_vec();
+        data.extend(kind.to_le_bytes());
+        data.extend([0u8; 12]);
+        biff(0x0809, &data)
+    };
+    let name = b"Sheet1";
+    let boundsheet = |position: u32| {
+        let mut data = position.to_le_bytes().to_vec();
+        data.extend([0u8, 0u8, name.len() as u8, 0u8]);
+        data.extend(name);
+        biff(0x0085, &data)
+    };
+    let globals_len = bof(0x0005).len() + boundsheet(0).len() + biff(0x000A, &[]).len();
+    let mut stream = bof(0x0005);
+    stream.extend(boundsheet(globals_len as u32));
+    stream.extend(biff(0x000A, &[]));
+    stream.extend(bof(0x0010));
+    for record in sheet {
+        stream.extend(record);
+    }
+    stream.extend(biff(0x000A, &[]));
+    let mut file = cfb::CompoundFile::create(Cursor::new(Vec::new())).expect("compound file");
+    {
+        let mut workbook = file.create_stream("/Workbook").expect("workbook stream");
+        workbook.write_all(&stream).expect("write workbook");
+    }
+    file.flush().expect("flush");
+    file.into_inner().into_inner()
+}
+
+/// The PDF made by [`pdf`], encrypted. With an empty `user_password` it opens without one (only
+/// the owner password restricts it), as many bank and government PDFs do.
+pub fn encrypted_pdf(pages: &[Vec<String>], user_password: &str) -> Vec<u8> {
+    let mut doc = lopdf::Document::load_mem(&pdf(pages, PdfFont::Latin)).expect("fixture pdf");
+    doc.trailer.set(
+        "ID",
+        lopdf::Object::Array(vec![
+            lopdf::Object::string_literal(b"0123456789abcdef".to_vec()),
+            lopdf::Object::string_literal(b"fedcba9876543210".to_vec()),
+        ]),
+    );
+    let state = lopdf::EncryptionState::try_from(lopdf::EncryptionVersion::V2 {
+        document: &doc,
+        owner_password: "owner",
+        user_password,
+        key_length: 128,
+        permissions: lopdf::Permissions::all(),
+    })
+    .expect("encryption");
+    doc.encrypt(&state).expect("encrypt");
+    let mut out = Vec::new();
+    doc.save_to(&mut out).expect("save");
     out
 }
 

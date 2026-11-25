@@ -383,6 +383,8 @@ pub(crate) fn run_contained(command: &ContainedCommand) -> Result<ContainedOutpu
             ..Default::default()
         }),
         network: Some(NetworkPolicy { egress: Some(egress), ..Default::default() }),
+        environment: Some(command.environment.clone()),
+        inherit_default_environment: Some(false),
         ..ContainerRequest::new(line)
     };
     let output = v1::run(request, Default::default()).map_err(|error| error.to_string())?;

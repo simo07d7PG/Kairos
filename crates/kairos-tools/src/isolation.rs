@@ -97,6 +97,7 @@ impl Isolation for SystemIsolation {
             denied: request.denied,
             network: request.network,
             timeout: request.timeout,
+            environment: crate::shell::environment(),
         };
         let timeout = request.timeout;
         let run = tokio::task::spawn_blocking(move || kairos_sandbox::run_contained(&command));

@@ -903,6 +903,8 @@ async fn connect_stdio(
 ) -> Result<RunningService<RoleClient, ()>, ConnectError> {
     let program = resolve_program(command_name);
     let mut command = tokio::process::Command::new(&program);
+    // A server gets Kairos's own credentials only when its configuration names them itself.
+    crate::shell::scrub(&mut command);
     command.args(args).envs(&spec.env).kill_on_drop(true);
     #[cfg(windows)]
     command.creation_flags(CREATE_NO_WINDOW);

@@ -3,6 +3,7 @@
 
 use std::{fs, path::PathBuf, time::Duration};
 
+use base64::Engine;
 use kairos_core::{
     DataDirs,
     agent::{self, AgentEvent, ApprovalRequest, Host, Settings, Task},
@@ -232,13 +233,53 @@ async fn the_editor_points_to_read_file_for_documents() {
     assert!(content.contains("read_file"), "{content}");
 }
 
+fn mock_client(server: &MockServer) -> Client {
+    Client::new(
+        "k",
+        ClientOptions {
+            base_url: server.base_url.clone(),
+            max_retries: 0,
+            initial_backoff: Duration::ZERO,
+        },
+    )
+    .expect("client")
+}
+
+/// A PDF of about `bytes` bytes, as a `document` block the way an attachment or an earlier
+/// `read_file` left it in the history.
+fn document_block(title: &str, bytes: usize) -> Value {
+    let pdf = fixtures::pdf_padded(&[vec!["Clause one".to_owned()]], PdfFont::Latin, bytes);
+    json!({"type": "document", "title": title, "source": {"type": "base64",
+        "media_type": "application/pdf",
+        "data": base64::engine::general_purpose::STANDARD.encode(pdf)}})
+}
+
+/// Base64 characters of every image and document a request carries.
+fn media_in(body: &Value) -> usize {
+    let mut total = 0;
+    let mut stack = vec![body["messages"].clone()];
+    while let Some(value) = stack.pop() {
+        match value {
+            Value::Array(items) => stack.extend(items),
+            Value::Object(map) => {
+                if matches!(map.get("type").and_then(Value::as_str), Some("image" | "document")) {
+                    total += map["source"]["data"].as_str().map_or(0, str::len);
+                }
+                stack.extend(map.into_iter().map(|(_, v)| v));
+            }
+            _ => {}
+        }
+    }
+    total
+}
+
 #[tokio::test]
-async fn documents_past_the_budget_of_a_run_come_as_text() {
+async fn documents_past_the_request_budget_come_as_text() {
     let fixture = fixture("claude-opus-5-5");
     let page = || vec![vec!["Clause one".to_owned()]];
-    // Each file is under the limit for one document; together they are over what one run holds.
+    // Each file is under the limit for one document; together they are over what a request holds.
     for name in ["a.pdf", "b.pdf"] {
-        let pdf = fixtures::pdf_padded(&page(), PdfFont::Latin, 9_000_000);
+        let pdf = fixtures::pdf_padded(&page(), PdfFont::Latin, 9_500_000);
         fs::write(fixture.workdir.join(name), pdf).expect("write");
     }
     let server = MockServer::start(vec![
@@ -247,17 +288,8 @@ async fn documents_past_the_budget_of_a_run_come_as_text() {
         reply(vec![json!({"type": "text", "text": "읽었어요."})], "end_turn"),
     ])
     .await;
-    let client = Client::new(
-        "k",
-        ClientOptions {
-            base_url: server.base_url.clone(),
-            max_retries: 0,
-            initial_backoff: Duration::ZERO,
-        },
-    )
-    .expect("client");
     agent::run(
-        &client,
+        &mock_client(&server),
         &fixture.settings,
         &Toolbox::default(),
         &QuietHost,
@@ -274,7 +306,111 @@ async fn documents_past_the_budget_of_a_run_come_as_text() {
     let second = result(2);
     let content = second["content"].as_str().expect("the second comes as text");
     assert!(
-        content.contains("already holds 8 MB of documents") && content.contains("Clause one"),
+        content.contains("already holds 9 MB of documents") && content.contains("Clause one"),
         "{content}"
     );
+}
+
+#[tokio::test]
+async fn documents_of_earlier_runs_and_attachments_count_against_the_budget() {
+    let fixture = fixture("claude-opus-5-5");
+    let pdf = fixtures::pdf_padded(&[vec!["Clause two".to_owned()]], PdfFont::Latin, 9_500_000);
+    fs::write(fixture.workdir.join("new.pdf"), pdf).expect("write");
+    // An earlier run of the conversation read one PDF; the owner attached another to the follow-up.
+    let earlier = vec![
+        kairos_llm::Message::user_text("첫 번째 파일을 읽어줘"),
+        kairos_llm::Message::assistant(vec![kairos_llm::Block(json!({"type": "tool_use",
+            "id": "toolu_old", "name": "read_file", "input": {"path": "old.pdf"}}))]),
+        kairos_llm::Message::user(vec![kairos_llm::Block::tool_result_content(
+            "toolu_old",
+            json!([document_block("old.pdf", 6_000_000)]),
+            false,
+        )]),
+        kairos_llm::Message::assistant(vec![kairos_llm::Block::text("읽었어요.")]),
+    ];
+    let resume = agent::Resume {
+        messages: earlier,
+        system: None,
+        turns: 2,
+        cost_usd: 0.0,
+        started_at: None,
+        follow_up: None,
+        follow_up_content: Vec::new(),
+    }
+    .with_follow_up("새 파일도 읽어줘")
+    .with_follow_up_content(vec![kairos_llm::Block(document_block("첨부.pdf", 6_000_000))]);
+    let server = MockServer::start(vec![
+        read_call(json!({"path": "new.pdf"})),
+        reply(vec![json!({"type": "text", "text": "읽었어요."})], "end_turn"),
+    ])
+    .await;
+    agent::run(
+        &mock_client(&server),
+        &fixture.settings,
+        &Toolbox::default(),
+        &QuietHost,
+        &fixture.dirs,
+        Task {
+            resume: Some(resume), ..Task::new("첫 번째 파일을 읽어줘", &fixture.workdir)
+        },
+    )
+    .await
+    .expect("run");
+    let requests = server.requests();
+    // 16 MB of base64 already: a 9.5 MB PDF would take the request past the budget.
+    let result = requests[1].conversation().pop().expect("message")["content"][0].clone();
+    let content = result["content"].as_str().expect("the new PDF comes as text");
+    assert!(content.contains("Clause two") && content.contains("already holds"), "{content}");
+    for request in &requests {
+        assert!(media_in(&request.body) <= 24_000_000, "{}", media_in(&request.body));
+    }
+}
+
+#[tokio::test]
+async fn a_history_over_the_request_limit_loses_its_oldest_documents_first() {
+    let fixture = fixture("claude-opus-5-5");
+    // Three follow-ups, each with a large attachment: together past what one request may carry.
+    let mut messages = Vec::new();
+    for n in 1..=3 {
+        messages.push(kairos_llm::Message::user(vec![
+            kairos_llm::Block::text(format!("{n}번 파일을 봐줘")),
+            kairos_llm::Block(document_block(&format!("{n}.pdf"), 7_500_000)),
+        ]));
+        messages.push(kairos_llm::Message::assistant(vec![kairos_llm::Block::text("봤어요.")]));
+    }
+    let resume = agent::Resume {
+        messages,
+        system: None,
+        turns: 3,
+        cost_usd: 0.0,
+        started_at: None,
+        follow_up: None,
+        follow_up_content: Vec::new(),
+    }
+    .with_follow_up("세 파일을 비교해줘");
+    let server = MockServer::start(vec![reply(
+        vec![json!({"type": "text", "text": "비교했어요."})],
+        "end_turn",
+    )])
+    .await;
+    let report = agent::run(
+        &mock_client(&server),
+        &fixture.settings,
+        &Toolbox::default(),
+        &QuietHost,
+        &fixture.dirs,
+        Task { resume: Some(resume), ..Task::new("1번 파일을 봐줘", &fixture.workdir) },
+    )
+    .await
+    .expect("run");
+    let body = &server.requests()[0].body;
+    assert!(media_in(body) <= 24_000_000, "{}", media_in(body));
+    let sent = body["messages"].as_array().expect("messages");
+    let first = sent[0]["content"][1]["text"].as_str().expect("the oldest became a note");
+    assert!(first.contains("1.pdf") && first.contains("read_file"), "{first}");
+    assert_eq!(sent[2]["content"][1]["type"], "document");
+    assert_eq!(sent[4]["content"][1]["type"], "document");
+    // The trimmed history is what is kept, so the next request sends the same prefix.
+    let stored = agent::Transcript::load(&report.task_dir).expect("transcript");
+    assert_eq!(stored.messages[0].content[1].kind(), "text");
 }

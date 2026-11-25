@@ -15,8 +15,10 @@ fn write_config(dir: &Path) -> std::path::PathBuf {
 fn kairos(config: &Path, args: &[&str]) -> Output {
     let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_kairos"));
     command.arg("--config").arg(config).arg("eval").args(args);
-    // The exam must not find a key, whatever this machine has.
+    // The exam must not find a key in the environment, whatever this machine has.
     command.env_remove("ANTHROPIC_API_KEY").env_remove("KAIROS_LOG").env("NO_COLOR", "1");
+    // Nor the owner's stored key, on a PC that has one.
+    command.env(kairos_core::secrets::NO_STORE_ENV, "1");
     command.stdin(std::process::Stdio::null()).output().expect("run kairos")
 }
 

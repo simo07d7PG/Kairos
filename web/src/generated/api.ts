@@ -60,7 +60,8 @@ export type ReportState = "done" | "partial" | "blocked";
 
 export type MismatchView = { 
 /**
- * `missing_file`, `untouched_file`, `unlisted_change` or `pending_with_done`.
+ * `missing_file`, `untouched_file`, `unlisted_change`, `pending_with_done`,
+ * `unverified_with_done` or `no_evidence`.
  */
 kind: string, detail: string, };
 
