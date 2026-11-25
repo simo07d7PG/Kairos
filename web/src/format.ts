@@ -5,12 +5,23 @@ export const STATUS_LABEL: Record<Status, string> = {
   waiting_approval: "승인 대기",
   waiting_answer: "답변 대기",
   completed: "완료",
+  partial: "일부 완료",
+  blocked: "막힘",
+  needs_confirmation: "확인 필요",
   refused: "거절됨",
   budget_exceeded: "예산 초과",
   turn_limit: "반복 한도",
   failed: "실패",
   stopped: "중단됨",
   interrupted: "끊김",
+};
+
+/** What a check that disagreed with the report found. */
+export const MISMATCH_LABEL: Record<string, string> = {
+  missing_file: "적어 둔 파일이 없어요",
+  untouched_file: "이번 작업에서 바뀌지 않은 파일이에요",
+  unlisted_change: "바뀌었는데 적지 않은 파일이에요",
+  pending_with_done: "완료라고 했지만 남은 일로 적혀 있어요",
 };
 
 export type Tone = "active" | "attention" | "good" | "bad" | "muted";
@@ -22,6 +33,8 @@ export function statusTone(status: Status): Tone {
       return "active";
     case "waiting_approval":
     case "waiting_answer":
+    case "partial":
+    case "needs_confirmation":
       return "attention";
     case "completed":
       return "good";
@@ -58,6 +71,7 @@ export const TOOL_LABEL: Record<string, string> = {
   memory: "기억",
   skill: "스킬",
   update_plan: "계획",
+  report: "보고",
   backlog_add: "할 일 제안",
   schedule_create: "예약 만들기",
   watcher_create: "감시 만들기",
@@ -176,6 +190,9 @@ export function sidebarMark(status: Status): { tone: Tone; label: string; pulse:
       return { tone: "attention", label: STATUS_LABEL[status], pulse: true };
     case "completed":
       return null;
+    case "partial":
+    case "needs_confirmation":
+      return { tone: "attention", label: STATUS_LABEL[status], pulse: false };
     case "stopped":
     case "interrupted":
       return { tone: "muted", label: STATUS_LABEL[status], pulse: false };

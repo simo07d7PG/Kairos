@@ -327,12 +327,15 @@ fn read_text(path: &Path) -> Result<String, String> {
     let bytes = fs::read(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
     if bytes.iter().take(8192).any(|&byte| byte == 0) {
         return Err(format!(
-            "{} looks like a binary file; use the shell to inspect it",
+            "{} looks like a binary file; for a PDF, Office or Hancom document, an image or a text file in another encoding, use the read_file tool",
             path.display()
         ));
     }
     String::from_utf8(bytes).map_err(|_| {
-        format!("{} is not UTF-8 text; use the shell to inspect or convert it", path.display())
+        format!(
+            "{} is not UTF-8 text; use the read_file tool, which detects the encoding (CP949, UTF-16), or the shell to convert it",
+            path.display()
+        )
     })
 }
 

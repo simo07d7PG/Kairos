@@ -214,7 +214,8 @@ async fn models_without_tool_search_get_every_tool() {
     let setup = setup();
     let toolbox = toolbox_with(60, 40).await;
     let server = MockServer::start(vec![done()]).await;
-    run_once(&setup, &settings("claude-haiku-4-5"), &toolbox, &TestHost::default(), &server).await;
+    // A model the table does not describe gets the plainest request: no tool search.
+    run_once(&setup, &settings("claude-future-9"), &toolbox, &TestHost::default(), &server).await;
     let request = &server.requests()[0];
     let tools = tools_of(request);
     assert!(tools.iter().all(|t| t.get("defer_loading").is_none()));
@@ -229,9 +230,12 @@ async fn the_tool_list_stays_the_same_for_every_turn_of_a_task() {
     let setup = setup();
     let toolbox = toolbox_with(60, 40).await;
     let call = json!({"type": "tool_use", "id": "toolu_1", "name": "mcp__fake__tool_3", "input": {"text": "hi"}});
-    let server =
-        MockServer::start(vec![MockReply::Stream(message_stream(vec![call], "tool_use")), done()])
-            .await;
+    let server = MockServer::start(vec![
+        MockReply::Stream(message_stream(vec![call], "tool_use")),
+        kairos_llm::testing::report_reply(),
+        done(),
+    ])
+    .await;
     let host = TestHost::default();
     // The server list changes while the task runs: nothing of it reaches this task.
     let connections = toolbox.mcp.clone().expect("connections");
@@ -242,10 +246,10 @@ async fn the_tool_list_stays_the_same_for_every_turn_of_a_task() {
     assert!(matches!(report.outcome, Outcome::Completed { .. }), "{:?}", report.outcome);
 
     let requests = server.requests();
-    assert_eq!(requests.len(), 2);
+    assert_eq!(requests.len(), 3);
     assert_eq!(tools_of(&requests[0]), tools_of(&requests[1]));
     // The call still worked: the task kept its tools although the server was removed.
-    let result = &requests[1].body["messages"][2]["content"][0];
+    let result = &requests[1].conversation()[2]["content"][0];
     assert_eq!(result["type"], "tool_result");
     assert_ne!(result["is_error"], true, "{result}");
     assert!(result["content"].to_string().contains("tool_3: hi"), "{result}");
@@ -267,21 +271,24 @@ async fn search_results_stay_in_the_history_for_the_next_turn() {
             "tool_references": [{"type": "tool_reference", "tool_name": "mcp__fake__tool_7"}]}}),
         json!({"type": "tool_use", "id": "toolu_2", "name": "mcp__fake__tool_7", "input": {"text": "x"}}),
     ];
-    let server =
-        MockServer::start(vec![MockReply::Stream(message_stream(blocks, "tool_use")), done()])
-            .await;
+    let server = MockServer::start(vec![
+        MockReply::Stream(message_stream(blocks, "tool_use")),
+        kairos_llm::testing::report_reply(),
+        done(),
+    ])
+    .await;
     let report =
         run_once(&setup, &settings("claude-opus-5-5"), &toolbox, &TestHost::default(), &server)
             .await;
     assert!(matches!(report.outcome, Outcome::Completed { .. }), "{:?}", report.outcome);
     let requests = server.requests();
     let history =
-        requests[1].body["messages"][1]["content"].as_array().expect("assistant turn").clone();
+        requests[1].conversation()[1]["content"].as_array().expect("assistant turn").clone();
     let kinds: Vec<_> = history.iter().filter_map(|b| b["type"].as_str()).collect();
     assert_eq!(kinds, ["server_tool_use", "tool_search_tool_result", "tool_use"]);
     assert_eq!(history[1]["content"]["tool_references"][0]["tool_name"], "mcp__fake__tool_7");
     assert!(
-        requests[1].body["messages"][2]["content"][0]["content"].to_string().contains("tool_7: x")
+        requests[1].conversation()[2]["content"][0]["content"].to_string().contains("tool_7: x")
     );
 }
 
@@ -306,9 +313,12 @@ async fn the_bash_tool_exists_only_with_wsl_and_uses_its_own_approval() {
 
     // With it, the prompt says when to use it.
     let push = json!({"type": "tool_use", "id": "toolu_b", "name": "bash", "input": {"command": "git push origin main"}});
-    let server =
-        MockServer::start(vec![MockReply::Stream(message_stream(vec![push], "tool_use")), done()])
-            .await;
+    let server = MockServer::start(vec![
+        MockReply::Stream(message_stream(vec![push], "tool_use")),
+        kairos_llm::testing::report_reply(),
+        done(),
+    ])
+    .await;
     let host = TestHost::default();
     let toolbox = toolbox_with_wsl();
     run_once(&setup, &settings("claude-opus-5-5"), &toolbox, &host, &server).await;
@@ -327,7 +337,7 @@ async fn the_bash_tool_exists_only_with_wsl_and_uses_its_own_approval() {
     let offer = approvals[0].offer.as_ref().expect("a rule is offered");
     assert!(matches!(offer.spec, kairos_core::rules::RuleSpec::WslShell { .. }), "{offer:?}");
     // Declined, so it did not run.
-    let result = &requests[1].body["messages"][2]["content"][0];
+    let result = &requests[1].conversation()[2]["content"][0];
     assert_eq!(result["is_error"], true);
     assert!(result["content"].to_string().contains("declined"));
 }

@@ -12,12 +12,14 @@ mod delegate;
 mod images;
 mod notice;
 mod plan;
+mod report;
 mod screens;
 pub mod title;
 mod tools;
 
 pub use delegate::{HELPERS_DIR, HelperEvent, HelperRef, HelperStatus};
 pub use plan::{PlanStatus, PlanStep};
+pub use report::{Mismatch, MismatchKind, ReportStatus, WorkReport, edited_paths};
 pub use screens::{DIR as SCREENS_DIR, MAX_KEPT as MAX_SCREENS};
 pub use tools::builtin_tool_names;
 
@@ -30,12 +32,17 @@ use std::{
     time::Duration,
 };
 
-use kairos_llm::{Block, Client, LlmError, Message, MessageRequest, StreamEvent, pricing};
+use kairos_llm::{
+    Block, Client, LlmError, Message, MessageRequest, StreamEvent,
+    models::{self, Model, Shape},
+    pricing,
+};
 use kairos_tools::{editor, shell, skills::Skills};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::{
+    clock::{self, Presence},
     config::{
         ApprovalCategory, ClassifierMode, Config, DataDirs, DesktopApproval, Effort, IsolationMode,
         IsolationNetwork, McpApproval, MemoryApproval, ShellApproval,
@@ -45,43 +52,6 @@ use crate::{
     toolbox::Toolbox,
     usage::Ledger,
 };
-
-/// Models that accept server-side refusal fallbacks (`fallbacks: "default"`).
-const FALLBACK_MODELS: &[&str] = &[
-    "claude-fable-5-2",
-    "claude-fable-5-1",
-    "claude-opus-5-5",
-    "claude-opus-5",
-    "claude-sonnet-5-5",
-];
-const FALLBACK_BETA: &str = "server-side-fallback-2026-07-01";
-
-/// Model families that support server-side compaction at a token threshold.
-const COMPACTION_MODELS: &[&str] = &[
-    "claude-fable-5",
-    "claude-mythos-5",
-    "claude-opus-5",
-    "claude-opus-4-8",
-    "claude-opus-4-7",
-    "claude-opus-4-6",
-    "claude-sonnet-5",
-    "claude-sonnet-4-6",
-    "claude-haiku-5-5",
-    "claude-haiku-4-5",
-];
-const COMPACTION_BETA: &str = "compact-2026-01-12";
-
-/// Models whose thinking blocks are bound to the conversation prefix.
-const PRESERVED_THINKING_MODELS: &[&str] = &[
-    "claude-fable-5-2",
-    "claude-mythos-5-2",
-    "claude-fable-5-1",
-    "claude-mythos-5-1",
-    "claude-opus-5-5",
-    "claude-sonnet-5-5",
-    "claude-haiku-5-5",
-];
-const BINDING_BETA: &str = "thinking-binding-controls-2026-08-01";
 
 /// Everything the loop needs from the configuration.
 #[derive(Debug, Clone, PartialEq)]
@@ -406,8 +376,17 @@ pub enum BudgetScope {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Outcome {
-    /// The model finished; `answer` is its final report.
+    /// The model finished and, where it changed things, reported `done` with nothing in the
+    /// way. `answer` is its final message.
     Completed { answer: String },
+    /// It reported part of the work done, or said `done` with work still listed as pending.
+    Partial { answer: String },
+    /// It reported that it could not go on.
+    Blocked { answer: String },
+    /// The run ended in a way that does not show the work was done: no report after a turn
+    /// that changed things, a question left open, a full context window, an early stop, or a
+    /// report the checks contradict. The owner has to look.
+    NeedsConfirmation { answer: String, reason: ConfirmReason },
     /// Safety classifiers or the model declined the task.
     Refused { category: Option<String>, answer: String },
     /// A spending limit was reached before the task finished.
@@ -418,9 +397,43 @@ pub enum Outcome {
     Stopped { reason: String },
 }
 
+/// Why a run needs the owner's confirmation instead of counting as finished.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ConfirmReason {
+    /// Things were changed, and no `report` came even after a reminder.
+    NoReport,
+    /// The report says done but a check contradicts it (a listed file is missing).
+    Mismatch,
+    /// The last message is a question to the owner.
+    Question,
+    /// The context window filled up.
+    ContextWindow,
+    /// The model stopped for a reason that is not a normal end of turn.
+    EarlyStop { stop_reason: String },
+    /// The model ended without saying anything.
+    Empty,
+}
+
+impl ConfirmReason {
+    /// A short code for events and stored task files.
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::NoReport => "no_report",
+            Self::Mismatch => "mismatch",
+            Self::Question => "question",
+            Self::ContextWindow => "context_window",
+            Self::EarlyStop { .. } => "early_stop",
+            Self::Empty => "empty",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Report {
     pub outcome: Outcome,
+    /// What the run reported about its work, after the harness checked it.
+    pub work: Option<WorkReport>,
     pub turns: u32,
     pub cost_usd: f64,
     /// Holds `transcript.json` and backups of edited files.
@@ -431,6 +444,8 @@ pub struct Report {
 pub enum AgentError {
     #[error(transparent)]
     Llm(#[from] LlmError),
+    #[error("the model {0} cannot be used: Kairos does not build the thinking request it needs")]
+    UnsupportedModel(String),
     #[error("cannot create task directory {path}: {source}")]
     TaskDir {
         path: PathBuf,
@@ -612,7 +627,10 @@ impl Transcript {
 }
 
 fn is_synthetic_text(text: &str) -> bool {
-    text == RESUMED_NOTE || text.starts_with(CUT_OFF_NOTE)
+    text == RESUMED_NOTE
+        || text.starts_with(CUT_OFF_NOTE)
+        || text.starts_with(HARNESS_PREFIX)
+        || clock::is_note(text)
 }
 
 /// Text the user wrote, as opposed to the notes the loop adds itself.
@@ -645,6 +663,14 @@ struct TranscriptRef<'a> {
 /// Starts the note added when a reply hit the output limit.
 const CUT_OFF_NOTE: &str = "Your previous response was cut off at the output limit.";
 
+/// Starts the notes the loop adds to the conversation on its own.
+const HARNESS_PREFIX: &str = "[Kairos]";
+
+/// Sent once when a run that changed things ends without a report.
+const REPORT_NUDGE: &str = "[Kairos] You ended your turn after using tools that can change things, \
+but you have not called `report`. Call it now: what you did, the evidence, what you did not verify, \
+what is pending and the files you changed. Then close with one short message.";
+
 const RESUMED_NOTE: &str = "This task was interrupted (for example by a restart) and has now been resumed. \
 Things may have changed in the meantime, so check the current state before you continue.";
 
@@ -657,6 +683,11 @@ fn prepare_resume(
     extra: Vec<Block>,
 ) -> Vec<Message> {
     let closing = follow_up.unwrap_or(RESUMED_NOTE);
+    // A clock note with nothing after it (its reply was dropped) cannot stay: a system
+    // message must be followed by an assistant turn. The next request adds a fresh one.
+    while messages.last().is_some_and(|m| m.role == kairos_llm::Role::System) {
+        messages.pop();
+    }
     let pending: Option<Vec<Block>> =
         messages.last().filter(|m| m.role == kairos_llm::Role::Assistant).map(|last| {
             last.content
@@ -720,7 +751,12 @@ pub async fn run<H: Host>(
     dirs: &DataDirs,
     mut task: Task<'_>,
 ) -> Result<Report, AgentError> {
+    let model = models::find(&settings.model);
+    if !model.serves() {
+        return Err(AgentError::UnsupportedModel(settings.model.clone()));
+    }
     let started = chrono::Local::now();
+    let run_start = std::time::SystemTime::now();
     let id = task.id.map_or_else(|| started.format("%Y%m%d-%H%M%S-%3f").to_string(), str::to_owned);
     let task_dir = dirs.workspaces.join(&id);
     let resume = task.resume.take();
@@ -732,15 +768,20 @@ pub async fn run<H: Host>(
 
     let ledger = Ledger::new(dirs.usage.clone());
     let spent_before = ledger.today();
-    let report =
-        |outcome, turns, cost_usd| Report { outcome, turns, cost_usd, task_dir: task_dir.clone() };
+    let report = |outcome, turns, cost_usd, work| Report {
+        outcome,
+        work,
+        turns,
+        cost_usd,
+        task_dir: task_dir.clone(),
+    };
     if spent_before >= settings.daily_usd {
         let outcome = Outcome::BudgetExceeded {
             scope: BudgetScope::Day,
             spent_usd: spent_before,
             limit_usd: settings.daily_usd,
         };
-        return Ok(report(outcome, 0, 0.0));
+        return Ok(report(outcome, 0, 0.0, None));
     }
 
     let offered = tools::offered(settings, toolbox, task.mode);
@@ -748,7 +789,6 @@ pub async fn run<H: Host>(
     let mcp_snapshot = toolbox.mcp.as_ref().map(|connections| connections.snapshot());
     let mcp_servers: Vec<String> =
         mcp_snapshot.as_ref().map(|snapshot| snapshot.server_names()).unwrap_or_default();
-    let date = started.format("%Y-%m-%d (%A)").to_string();
     let (stored_system, mut messages, prior_turns, mut cost_usd) = match resume {
         Some(resume) => {
             let messages = prepare_resume(
@@ -765,21 +805,21 @@ pub async fn run<H: Host>(
         }
     };
     // Read when the prompt is built, so it stays the same for the whole task.
-    let base_prompt = |desktop: bool, delegate: bool| {
+    let base_prompt = |desktop: bool, delegate: bool, helper: bool| {
         // A skill that changed without Kairos or the user writing it is left out until confirmed.
-        let saved_skills = toolbox.skills.as_ref().filter(|_| offered.skills).map(|root| {
-            let changed = kairos_tools::trust::changed_files(root);
-            let mut skills = Skills::new(root.clone()).list();
-            skills.retain(|skill| {
-                !changed.iter().any(|file| file.split('/').next() == Some(skill.name.as_str()))
+        let saved_skills =
+            toolbox.skills.as_ref().filter(|_| offered.skills && !helper).map(|root| {
+                let changed = kairos_tools::trust::changed_files(root);
+                let mut skills = Skills::new(root.clone()).list();
+                skills.retain(|skill| {
+                    !changed.iter().any(|file| file.split('/').next() == Some(skill.name.as_str()))
+                });
+                skills
             });
-            skills
-        });
         prompt::system_prompt(&Environment {
             os: os_name(),
             shell: shell::shell_name(),
             workdir: task.workdir,
-            date: &date,
             desktop,
             web: offered.web,
             mcp_servers: &mcp_servers,
@@ -787,14 +827,16 @@ pub async fn run<H: Host>(
                 tools::use_tool_search(settings, snapshot, snapshot.tools().len())
             }),
             wsl: toolbox.wsl.as_ref().filter(|_| offered.wsl).map(|wsl| wsl.distro.as_str()),
-            memory: offered.memory,
+            // A helper's memory and skills are read-only, so the prompt does not ask it to write.
+            memory: offered.memory && !helper,
             skills: saved_skills.as_deref(),
             project_instructions: task.project_instructions,
             delegate,
+            helper,
         })
     };
     let system = stored_system.unwrap_or_else(|| {
-        let mut text = base_prompt(offered.desktop, offered.delegate);
+        let mut text = base_prompt(offered.desktop, offered.delegate, false);
         text.push_str(&prompt::proactive_section(
             task.mode,
             offered.proactive,
@@ -886,9 +928,13 @@ pub async fn run<H: Host>(
         }
     };
 
+    let finish_with =
+        |messages: &[Message], turns, cost_usd, outcome: Outcome, work: Option<WorkReport>| {
+            save(messages, turns, cost_usd, Some(&outcome));
+            Ok(report(outcome, turns, cost_usd, work))
+        };
     let finish = |messages: &[Message], turns, cost_usd, outcome: Outcome| {
-        save(messages, turns, cost_usd, Some(&outcome));
-        Ok(report(outcome, turns, cost_usd))
+        finish_with(messages, turns, cost_usd, outcome, None)
     };
 
     // A resumed task gets a fresh per-task budget; the daily one still holds.
@@ -900,7 +946,7 @@ pub async fn run<H: Host>(
         ledger: &ledger,
         limits: &limits,
         task_dir: &task_dir,
-        system: base_prompt(false, false),
+        system: base_prompt(false, false, true),
         definitions: tools::definitions(
             &delegate::helper_settings(settings),
             &delegate::helper_toolbox(toolbox),
@@ -908,6 +954,7 @@ pub async fn run<H: Host>(
                 desktop: false,
                 delegate: false,
                 helper: true,
+                report: false,
                 proactive: false,
                 schedule_tools: false,
                 ..offered
@@ -917,13 +964,31 @@ pub async fn run<H: Host>(
         ),
     });
     let last_turn = prior_turns + settings.max_turns;
+    let mut nudged = false;
+    // Where this run's own messages start, for checking the files it changed.
+    let run_from = messages.len().saturating_sub(1);
     for turn in prior_turns + 1..=last_turn {
         if let Some(reason) = ctx.stop_requested() {
             return finish(&messages, turn - 1, cost_usd, Outcome::Stopped { reason });
         }
         host.event(AgentEvent::TurnStarted { turn });
-        let request =
-            build_request(settings, &system, &tool_definitions, messages.clone(), relax_binding);
+        // The current time joins the conversation here, after the cached prefix, and stays.
+        let noted = clock::with_note(
+            &messages,
+            &clock::note_text(
+                &toolbox.clock.now(),
+                Presence { at_computer: toolbox.desktop.as_ref().map(|d| d.user_active()) },
+            ),
+            model.system_messages,
+        );
+        let request = build_request(
+            settings,
+            &model,
+            &system,
+            &tool_definitions,
+            noted.as_ref().unwrap_or(&messages).clone(),
+            relax_binding,
+        );
         let response = client
             .stream(&request, &mut |event| match event {
                 StreamEvent::BlockStart { kind: "server_tool_use", name } => {
@@ -956,6 +1021,10 @@ pub async fn run<H: Host>(
             state.saw_outside_content();
         }
         if !history.is_empty() {
+            // Kept only now that the model answered it: a failed request leaves no trace.
+            if let Some(noted) = noted {
+                messages = noted;
+            }
             messages.push(Message::assistant(history));
         }
         host.event(AgentEvent::TurnFinished { cost_usd });
@@ -995,6 +1064,7 @@ pub async fn run<H: Host>(
                 // the rest are skipped.
                 let mut computer_failed = false;
                 for tool in &tool_uses {
+                    tools::track(&ctx, &mut state, tool);
                     let is_computer = tool.toolset == Some(tools::COMPUTER_TOOLSET);
                     let step = if let Some(raw) = response.invalid_tool_inputs.get(tool.id) {
                         tools::Step::Done {
@@ -1063,12 +1133,26 @@ pub async fn run<H: Host>(
                 // A message that arrived while the model was answering gets its
                 // answer in this run; on the last turn it becomes a follow-up.
                 if turn == last_turn || !deliver_queued(host, &mut messages) {
-                    return finish(
-                        &messages,
-                        turn,
-                        cost_usd,
-                        Outcome::Completed { answer: response.answer_text() },
+                    let verdict = judge(
+                        &response,
+                        &mut state,
+                        offered.report,
+                        &Check {
+                            workdir: task.workdir,
+                            run_start,
+                            messages: &messages[run_from.min(messages.len())..],
+                        },
+                        nudged || turn == last_turn,
                     );
+                    match verdict {
+                        None => {
+                            nudged = true;
+                            messages.push(Message::user_text(REPORT_NUDGE));
+                        }
+                        Some((outcome, work)) => {
+                            return finish_with(&messages, turn, cost_usd, outcome, work);
+                        }
+                    }
                 }
             }
         }
@@ -1078,6 +1162,67 @@ pub async fn run<H: Host>(
 
     let turns = last_turn;
     finish(&messages, turns, cost_usd, Outcome::TurnLimit { turns })
+}
+
+/// What the loop knows when it judges how a run ended.
+struct Check<'a> {
+    workdir: &'a Path,
+    run_start: std::time::SystemTime,
+    /// This run's messages.
+    messages: &'a [Message],
+}
+
+/// Decides how a run that stopped without asking for a tool ended, or `None` to ask once more
+/// for the report. Only a normal end of turn, with a report where things were changed, counts
+/// as finished.
+fn judge(
+    response: &kairos_llm::Response,
+    state: &mut tools::TaskState,
+    report_offered: bool,
+    check: &Check<'_>,
+    final_chance: bool,
+) -> Option<(Outcome, Option<WorkReport>)> {
+    let answer = response.answer_text();
+    let confirm =
+        |answer: String, reason| Some((Outcome::NeedsConfirmation { answer, reason }, None));
+    match response.stop_reason.as_deref().unwrap_or("") {
+        "end_turn" => {}
+        "model_context_window_exceeded" => return confirm(answer, ConfirmReason::ContextWindow),
+        other => {
+            return confirm(answer, ConfirmReason::EarlyStop { stop_reason: other.to_owned() });
+        }
+    }
+    if let Some(mut work) = state.take_report() {
+        work.check(check.workdir, check.run_start, &report::edited_paths(check.messages));
+        let answer = if answer.trim().is_empty() { work.did.clone() } else { answer };
+        let outcome = match (work.status, work.effective_status()) {
+            (ReportStatus::Done, _) if work.contradicted() => {
+                Outcome::NeedsConfirmation { answer, reason: ConfirmReason::Mismatch }
+            }
+            (_, ReportStatus::Done) => Outcome::Completed { answer },
+            (_, ReportStatus::Partial) => Outcome::Partial { answer },
+            (_, ReportStatus::Blocked) => Outcome::Blocked { answer },
+        };
+        return Some((outcome, Some(work)));
+    }
+    if report_offered && state.changed_things() {
+        return if final_chance { confirm(answer, ConfirmReason::NoReport) } else { None };
+    }
+    if answer.trim().is_empty() {
+        return confirm(answer, ConfirmReason::Empty);
+    }
+    if asks_the_owner(&answer) {
+        return confirm(answer, ConfirmReason::Question);
+    }
+    Some((Outcome::Completed { answer }, None))
+}
+
+/// Whether a message ends by asking the owner something.
+fn asks_the_owner(answer: &str) -> bool {
+    let last = answer.trim_end().trim_end_matches(|c: char| {
+        matches!(c, '"' | '\'' | ')' | '”' | '’' | '*' | '`') || c.is_whitespace()
+    });
+    last.ends_with(['?', '？']) || last.trim_end_matches(['.', '!', '~', ' ']).ends_with("까요")
 }
 
 /// Adds the messages the user queued to the conversation: to the user
@@ -1102,7 +1247,7 @@ fn limit_images(messages: &mut [Message], settings: &Settings) -> bool {
     if changed.is_empty() {
         return false;
     }
-    if PRESERVED_THINKING_MODELS.contains(&settings.model.as_str()) {
+    if models::find(&settings.model).preserved_thinking {
         images::drop_stale_thinking(messages, &changed);
     }
     true
@@ -1119,6 +1264,7 @@ fn os_name() -> &'static str {
 
 fn build_request(
     settings: &Settings,
+    model: &Model,
     system: &str,
     tools: &[Value],
     messages: Vec<Message>,
@@ -1131,32 +1277,15 @@ fn build_request(
         "cache_control": {"type": "ephemeral"},
     }))];
     request.tools = tools.to_vec();
-    request.thinking = Some(json!({"type": "adaptive", "display": "summarized"}));
-    // Earlier turns may have changed (a resumed task's tools, replaced
-    // images); let the API drop thinking blocks that no longer match instead
-    // of rejecting the request.
-    if relax_binding && PRESERVED_THINKING_MODELS.contains(&settings.model.as_str()) {
-        request.thinking = Some(json!({
-            "type": "adaptive",
-            "display": "summarized",
-            "block_binding": {"prefix_mismatch_behavior": "drop_block"},
-        }));
-        request.betas.push(BINDING_BETA.to_owned());
-    }
-    request.output_config = Some(json!({"effort": settings.effort.as_str()}));
     request.cache_control = Some(json!({"type": "ephemeral"}));
-    if settings.refusal_fallback && FALLBACK_MODELS.contains(&settings.model.as_str()) {
-        request.fallbacks = Some(json!("default"));
-        request.betas.push(FALLBACK_BETA.to_owned());
-    }
-    if settings.compact_at_tokens > 0
-        && COMPACTION_MODELS.iter().any(|prefix| settings.model.starts_with(prefix))
-    {
-        request.context_management = Some(json!({"edits": [{
-            "type": "compact_20260112",
-            "trigger": {"type": "input_tokens", "value": settings.compact_at_tokens},
-        }]}));
-        request.betas.push(COMPACTION_BETA.to_owned());
-    }
+    model.shape(
+        &mut request,
+        &Shape {
+            effort: settings.effort.as_str(),
+            compact_at_tokens: settings.compact_at_tokens,
+            refusal_fallback: settings.refusal_fallback,
+            relax_binding,
+        },
+    );
     request
 }

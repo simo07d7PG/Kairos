@@ -3,7 +3,8 @@
 // tool output, thinking and image data; steps are listed by summary only.
 
 import { stepCategory, type Item, type Step } from "./timeline";
-import type { AttachmentInfo } from "./types";
+import { MISMATCH_LABEL, STATUS_LABEL } from "./format";
+import type { AttachmentInfo, ReportView } from "./types";
 
 export interface ExportInput {
   title: string;
@@ -26,6 +27,22 @@ export function formatStamp(iso: string): string {
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return "";
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
+/** The run's own report as plain lines: what it did, what it saw, what it did not check. */
+function reportLines(report: ReportView): string {
+  const lists: [string, string[]][] = [
+    ["확인한 것", report.evidence],
+    ["확인 못 한 것", report.not_verified],
+    ["남은 일", report.pending],
+    ["바꾼 파일", report.files],
+    ["보고와 맞지 않는 점", report.mismatches.map((m) => `${MISMATCH_LABEL[m.kind] ?? m.kind}: ${m.detail}`)],
+  ];
+  const parts = [`> 한 일: ${oneLine(report.did, 600)}`];
+  for (const [title, items] of lists) {
+    if (items.length > 0) parts.push(`> ${title}: ${items.map((item) => oneLine(item, 300)).join("; ")}`);
+  }
+  return parts.join("\n");
 }
 
 function oneLine(text: string, max: number): string {
@@ -58,7 +75,7 @@ function stepsBlock(steps: Step[]): string | null {
   return [`**작업 단계 ${rows.length}개**`, "", ...shown].join("\n");
 }
 
-const CARD_TOOLS: ReadonlySet<string> = new Set(["ask_user", "update_plan"]);
+const CARD_TOOLS: ReadonlySet<string> = new Set(["ask_user", "update_plan", "report"]);
 
 export function conversationMarkdown(input: ExportInput): string {
   const parts: string[] = [`# ${oneLine(input.title, 200) || "대화"}`];
@@ -118,7 +135,8 @@ export function conversationMarkdown(input: ExportInput): string {
       }
       case "result":
         flushSteps();
-        if (item.status !== "completed") assistant(`> ${item.message}`);
+        if (item.status !== "completed") assistant(`> ${STATUS_LABEL[item.status]}: ${item.message}`);
+        if (item.report) assistant(reportLines(item.report));
         break;
       default:
         break;

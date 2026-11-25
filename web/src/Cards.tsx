@@ -1,10 +1,18 @@
 import { useEffect, useRef, useState } from "react";
 import { isRemote } from "./api";
 import { ChangeActions } from "./ChangeActions";
-import { STATUS_LABEL, TAMPER_KIND_LABEL, actionLabel, describeRule, reasonLabel, statusTone } from "./format";
+import {
+  MISMATCH_LABEL,
+  STATUS_LABEL,
+  TAMPER_KIND_LABEL,
+  actionLabel,
+  describeRule,
+  reasonLabel,
+  statusTone,
+} from "./format";
 import { Icon } from "./icons";
 import type { Item } from "./timeline";
-import type { Remember } from "./types";
+import type { Remember, ReportView } from "./types";
 
 /** Brings a card that needs the user's answer into view when it appears. */
 function useReveal(waiting: boolean) {
@@ -239,7 +247,47 @@ export function QuestionCard({
   );
 }
 
-/** The end of a run: a quiet line, or a visible banner when something went wrong. */
+/** The run's own account of its work, as it wrote it: what it did, what it saw, what it did not check. */
+function WorkReport({ report }: { report: ReportView }) {
+  const lists: [string, string[]][] = [
+    ["확인한 것", report.evidence],
+    ["확인 못 한 것", report.not_verified],
+    ["남은 일", report.pending],
+    ["바꾼 파일", report.files],
+  ];
+  return (
+    <div className="work-report">
+      <p className="work-did">{report.did}</p>
+      {lists.map(
+        ([title, items]) =>
+          items.length > 0 && (
+            <section key={title}>
+              <h4>{title}</h4>
+              <ul>
+                {items.map((entry, index) => (
+                  <li key={index}>{entry}</li>
+                ))}
+              </ul>
+            </section>
+          ),
+      )}
+      {report.mismatches.length > 0 && (
+        <section className="work-mismatch">
+          <h4>보고와 맞지 않는 점</h4>
+          <ul>
+            {report.mismatches.map((mismatch, index) => (
+              <li key={index}>
+                {MISMATCH_LABEL[mismatch.kind] ?? mismatch.kind}: {mismatch.detail}
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+    </div>
+  );
+}
+
+/** The end of a run: a quiet line, or a visible banner when it did not simply finish. */
 export function ResultLine({ item }: { item: Extract<Item, { kind: "result" }> }) {
   const [copied, setCopied] = useState(false);
   const tone = statusTone(item.status);
@@ -253,19 +301,23 @@ export function ResultLine({ item }: { item: Extract<Item, { kind: "result" }> }
       setCopied(false);
     }
   }
-  const prominent = tone === "bad";
+  // A run that is not plainly done says so in words, not only in a colour.
+  const prominent = tone === "bad" || tone === "attention";
   return (
-    <div className={`result-line ${tone} ${prominent ? "prominent" : ""}`} role={prominent ? "alert" : undefined}>
-      <span className="result-text">
-        {prominent && <strong>{STATUS_LABEL[item.status]}</strong>}
-        {prominent ? " · " : ""}
-        {item.message}
-      </span>
-      {item.transcript && !isRemote() && (
-        <button type="button" className="link" onClick={() => void copy()} title={item.transcript}>
-          {copied ? "복사됨" : "기록 경로 복사"}
-        </button>
-      )}
+    <div className={`result-block ${tone}`}>
+      <div className={`result-line ${tone} ${prominent ? "prominent" : ""}`} role={tone === "bad" ? "alert" : undefined}>
+        <span className="result-text">
+          {prominent && <strong>{STATUS_LABEL[item.status]}</strong>}
+          {prominent ? " · " : ""}
+          {item.message}
+        </span>
+        {item.transcript && !isRemote() && (
+          <button type="button" className="link" onClick={() => void copy()} title={item.transcript}>
+            {copied ? "복사됨" : "기록 경로 복사"}
+          </button>
+        )}
+      </div>
+      {item.report && <WorkReport report={item.report} />}
     </div>
   );
 }

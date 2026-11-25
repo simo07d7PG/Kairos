@@ -3,6 +3,8 @@
 mod auth;
 mod delete;
 mod doctor;
+mod doctor_live;
+mod eval;
 mod history;
 mod lab;
 mod run;
@@ -59,13 +61,16 @@ enum Command {
         #[command(subcommand)]
         command: auth::AuthCommand,
     },
-    /// Check that this machine is ready to run Kairos.
-    Doctor,
+    /// Check that this machine is ready to run Kairos, and, with an API key, that the API does
+    /// what Kairos relies on.
+    Doctor(doctor_live::DoctorArgs),
     /// Experiments that check what this PC supports.
     Lab {
         #[command(subcommand)]
         command: lab::LabCommand,
     },
+    /// The evaluation: scenarios graded by their assertions, on the scripted API (--mock) or the real one (--live).
+    Eval(eval::EvalArgs),
     /// Run the web UI and API server.
     Serve {
         /// Open the web UI in the default browser.
@@ -107,9 +112,10 @@ fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             print!("{}", render_config(&loaded)?);
             Ok(ExitCode::SUCCESS)
         }
-        Command::Doctor => {
+        Command::Doctor(args) => {
             let _guard = logging::init(log_options)?;
-            let mcp = match config::load(config_path.as_deref()) {
+            let loaded = config::load(config_path.as_deref());
+            let mcp = match &loaded {
                 Ok(loaded) => mcp_status(&loaded.config)?,
                 Err(_) => Vec::new(),
             };
@@ -118,15 +124,27 @@ fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                 kairos_tools::isolation::SystemIsolation::probe().status()
             };
             let desktop = kairos_desktop::current();
+            let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
+            let models = match &loaded {
+                Ok(loaded) => runtime.block_on(kairos_core::catalog::refresh(&loaded.config)),
+                Err(_) => Err("the config does not load".to_owned()),
+            };
             let report = doctor::run(&doctor::Inputs {
                 config_path: config_path.as_deref(),
                 api_key: secrets::api_key().map(|(_, source)| source),
                 desktop: desktop.as_ref(),
                 mcp: &mcp,
                 isolation: &isolation,
+                models,
             });
             print!("{report}");
-            Ok(if report.has_failures() { ExitCode::FAILURE } else { ExitCode::SUCCESS })
+            let mut failed = report.has_failures();
+            if let Ok(loaded) = &loaded {
+                let live = runtime.block_on(doctor_live::run(&loaded.config, &args));
+                print!("{}", doctor_live::render(&live));
+                failed |= live.has_failures();
+            }
+            Ok(if failed { ExitCode::FAILURE } else { ExitCode::SUCCESS })
         }
         Command::Run(args) => {
             let loaded = config::load(config_path.as_deref())?;
@@ -167,6 +185,11 @@ fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             let _guard = logging::init(log_options)?;
             let loaded = config::load(config_path.as_deref())?;
             lab::run(command, &loaded.config)
+        }
+        Command::Eval(args) => {
+            let _guard = logging::init(log_options)?;
+            let loaded = config::load(config_path.as_deref())?;
+            eval::run(args, loaded.config)
         }
         Command::Auth { command } => {
             auth::run(command)?;

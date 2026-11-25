@@ -567,9 +567,9 @@ async fn the_notify_tool_shows_in_the_timeline_and_reaches_the_event_stream() {
     assert_eq!(notices[0]["title"], "Halfway there");
     assert_eq!(notices[0]["body"], "Built 3 of 6 files");
 
-    let results = &server.requests()[1].body["messages"][2]["content"][0];
+    let results = &server.requests()[1].conversation()[2]["content"][0];
     assert_eq!(results["content"], "The user was notified.");
-    let refused = &server.requests()[2].body["messages"][4]["content"][0];
+    let refused = &server.requests()[2].conversation()[4]["content"][0];
     assert_eq!(refused["is_error"], true);
 
     let seen = drain(&mut events);
@@ -586,6 +586,7 @@ async fn approvals_questions_and_the_end_of_a_task_reach_the_event_stream() {
     let server = MockServer::start(vec![
         tool_reply("q1", "ask_user", json!({"question": "Which year?"})),
         tool_reply("s1", "shell", json!({"command": "rm -rf build"})),
+        kairos_llm::testing::report_reply(),
         text_reply("Cleaned."),
     ])
     .await;

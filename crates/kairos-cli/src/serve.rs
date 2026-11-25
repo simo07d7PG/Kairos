@@ -17,6 +17,7 @@ pub fn run(
         .build()
         .context("cannot start async runtime")?;
     runtime.block_on(async {
+        kairos_core::catalog::spawn_refresh(&config);
         let server = kairos_server::start_with(
             &config,
             config_file,

@@ -421,6 +421,7 @@ async fn approval_from_the_browser_controls_the_command() {
             vec![text("Deleting."), shell("rm keep.txt")],
             "tool_use",
         )),
+        kairos_llm::testing::report_reply(),
         MockReply::Stream(message_stream(vec![text("The file was kept.")], "end_turn")),
     ])
     .await;
@@ -456,7 +457,7 @@ async fn approval_from_the_browser_controls_the_command() {
     let (_, list) = api(&fixture.app, "GET", "/api/tasks", None).await;
     assert_eq!(list[0]["id"], id.as_str());
     assert_eq!(list[0]["status"], "completed");
-    assert_eq!(list[0]["turns"], 2);
+    assert_eq!(list[0]["turns"], 3, "the call, the report, the closing message");
 }
 
 #[tokio::test]
@@ -466,8 +467,7 @@ async fn questions_are_answered_from_the_browser() {
             vec![json!({"type": "tool_use", "id": "toolu_q", "name": "ask_user", "input": {"question": "Which year?"}})],
             "tool_use",
         )),
-        MockReply::Stream(message_stream(vec![text("Using 2026.")], "end_turn")),
-    ])
+        MockReply::Stream(message_stream(vec![text("Using 2026.")], "end_turn"))])
     .await;
     let fixture = fixture(&server);
     let id = start(&fixture, "make a report").await;
@@ -482,7 +482,7 @@ async fn questions_are_answered_from_the_browser() {
     );
     wait_for(&fixture.app, &id, status_is("completed")).await;
 
-    let results = &server.requests()[1].body["messages"][2]["content"];
+    let results = &server.requests()[1].conversation()[2]["content"];
     assert_eq!(results[0]["content"], "2026");
 }
 
@@ -569,8 +569,7 @@ async fn tasks_survive_a_restart_and_can_be_resumed() {
             vec![json!({"type": "tool_use", "id": "toolu_q", "name": "ask_user", "input": {"question": "Which year?"}})],
             "tool_use",
         )),
-        MockReply::Stream(message_stream(vec![text("Finished anyway.")], "end_turn")),
-    ])
+        MockReply::Stream(message_stream(vec![text("Finished anyway.")], "end_turn"))])
     .await;
     let fixture = fixture(&server);
     let id = start(&fixture, "make a report").await;
@@ -601,7 +600,7 @@ async fn tasks_survive_a_restart_and_can_be_resumed() {
     );
 
     // The unanswered question is closed off before continuing.
-    let messages = server.requests()[1].body["messages"].clone();
+    let messages = server.requests()[1].conversation();
     assert_eq!(messages[2]["content"][0]["tool_use_id"], "toolu_q");
     assert_eq!(messages[2]["content"][0]["is_error"], true);
 
@@ -845,8 +844,8 @@ async fn a_completed_task_continues_with_a_follow_up_message() {
     assert_eq!(done["task"]["turns"], 2);
     assert_eq!(events_of(&done, "finished").last().expect("finished")["answer"], "Second answer.");
 
-    let request = server.requests()[1].body["messages"].clone();
-    assert_eq!(request.as_array().expect("messages").len(), 3);
+    let request = server.requests()[1].conversation();
+    assert_eq!(request.len(), 3);
     assert_eq!(request[2]["role"], "user");
     assert_eq!(request[2]["content"][0]["text"], "make it longer");
     assert_eq!(request[2]["content"].as_array().expect("content").len(), 1);
@@ -861,7 +860,7 @@ async fn a_completed_task_continues_with_a_follow_up_message() {
         wait_for(&app, &id, |s| events_of(s, "finished").len() == 3 && status_is("completed")(s))
             .await;
     assert_eq!(events_of(&again, "user_message").len(), 2);
-    assert_eq!(server.requests()[2].body["messages"].as_array().expect("messages").len(), 5);
+    assert_eq!(server.requests()[2].conversation().len(), 5);
 }
 
 #[tokio::test]
@@ -929,7 +928,7 @@ async fn follow_ups_need_a_key_a_free_slot_and_a_free_task() {
     let (status, _) = api(&app, "POST", &path, Some(json!({"text": "try again"}))).await;
     assert_eq!(status, StatusCode::OK);
     wait_for(&app, id, status_is("completed")).await;
-    let sent = server.requests()[0].body["messages"].clone();
+    let sent = server.requests()[0].conversation();
     assert_eq!(sent[0]["content"][0]["text"], "tidy up");
     assert_eq!(sent[0]["content"][1]["text"], "try again");
 }

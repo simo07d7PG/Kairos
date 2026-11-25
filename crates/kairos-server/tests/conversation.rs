@@ -253,7 +253,7 @@ async fn answer_question(app: &Router, id: &str) {
 }
 
 fn user_messages(server: &MockServer, request: usize) -> Vec<Value> {
-    server.requests()[request].body["messages"].as_array().expect("messages").clone()
+    server.requests()[request].conversation()
 }
 
 // ---- steering ----
@@ -1129,4 +1129,112 @@ async fn a_project_folder_is_the_default_and_conversations_can_move_between_proj
     let (_, list) = api(&app, "GET", "/api/tasks", None).await;
     assert_eq!(list[0]["project_id"], Value::Null);
     assert_eq!(list[0]["prompt"], "use the folder");
+}
+
+// ---- honest completion ----
+
+fn shell_call(id: &str) -> MockReply {
+    MockReply::Stream(message_stream(
+        vec![
+            json!({"type": "tool_use", "id": id, "name": "shell", "input": {"command": "echo hi"}}),
+        ],
+        "tool_use",
+    ))
+}
+
+fn report_call(status: &str, extra: Value) -> MockReply {
+    let mut input = json!({
+        "status": status, "did": "두 건을 처리했어요.", "evidence": ["출력을 확인했어요"],
+        "not_verified": ["납기"], "pending": [], "files": [],
+    });
+    input.as_object_mut().expect("object").extend(extra.as_object().expect("object").clone());
+    MockReply::Stream(message_stream(
+        vec![json!({"type": "tool_use", "id": "toolu_report", "name": "report", "input": input})],
+        "tool_use",
+    ))
+}
+
+#[tokio::test]
+async fn a_partial_report_shows_as_partial_with_the_report_and_survives_a_restart() {
+    let server = MockServer::start(vec![
+        shell_call("t1"),
+        report_call("partial", json!({"pending": ["세 번째 건"]})),
+        text_reply("두 건만 했어요."),
+    ])
+    .await;
+    let fixture = fixture(&server);
+    let id = start_prompt(&fixture, "세 건을 처리해줘").await;
+    let done = wait_for(&fixture.app, &id, status_is("partial")).await;
+    let finished = &events_of(&done, "finished")[0];
+    assert_eq!(finished["status"], "partial");
+    assert_eq!(finished["answer"], "두 건만 했어요.");
+    assert_eq!(finished["reason"], Value::Null);
+    let report = &finished["report"];
+    assert_eq!(report["status"], "partial");
+    assert_eq!(report["did"], "두 건을 처리했어요.");
+    assert_eq!(report["not_verified"], json!(["납기"]));
+    assert_eq!(report["pending"], json!(["세 번째 건"]));
+
+    // A partial conversation can be continued.
+    let app = fixture.restart();
+    let (_, loaded) = api(&app, "GET", &format!("/api/tasks/{id}"), None).await;
+    assert_eq!(loaded["task"]["status"], "partial");
+    assert_eq!(events_of(&loaded, "finished")[0]["report"]["pending"], json!(["세 번째 건"]));
+}
+
+#[tokio::test]
+async fn work_without_a_report_and_a_question_are_needs_confirmation_never_completed() {
+    let server = MockServer::start(vec![
+        shell_call("t1"),
+        text_reply("끝났어요."),
+        text_reply("정말 끝났어요."),
+    ])
+    .await;
+    let fixture = fixture(&server);
+    let id = start_prompt(&fixture, "정리해줘").await;
+    let done = wait_for(&fixture.app, &id, status_is("needs_confirmation")).await;
+    let finished = &events_of(&done, "finished")[0];
+    assert_eq!(finished["reason"], "no_report");
+    assert!(finished["report"].is_null());
+    assert!(finished["message"].as_str().expect("message").contains("확인이 필요합니다"));
+
+    let server = MockServer::start(vec![text_reply("지워도 될까요?")]).await;
+    let fixture = self::fixture(&server);
+    let id = start_prompt(&fixture, "파일 지워줘").await;
+    let done = wait_for(&fixture.app, &id, status_is("needs_confirmation")).await;
+    assert_eq!(events_of(&done, "finished")[0]["reason"], "question");
+}
+
+#[tokio::test]
+async fn a_blocked_report_is_blocked() {
+    let server = MockServer::start(vec![
+        shell_call("t1"),
+        report_call("blocked", json!({"pending": ["파일이 없어요"]})),
+        text_reply("진행하지 못했어요."),
+    ])
+    .await;
+    let fixture = fixture(&server);
+    let id = start_prompt(&fixture, "정리해줘").await;
+    let done = wait_for(&fixture.app, &id, status_is("blocked")).await;
+    assert_eq!(events_of(&done, "finished")[0]["report"]["status"], "blocked");
+}
+
+#[tokio::test]
+async fn finished_events_stored_before_reports_existed_still_load() {
+    let fixture = fixture_with_factory(Arc::new(|| Err("no key".to_owned())), false);
+    fixture.write_task(
+        "20261118-090000-0001",
+        "2026-11-18T09:00:00+09:00",
+        json!({"prompt": "옛 업무"}),
+        json!([{"type": "finished", "status": "completed", "message": "업무를 마쳤습니다.",
+                "answer": "다 했어요", "transcript": null}]),
+        json!({}),
+    );
+    let app = fixture.restart();
+    let (_, list) = api(&app, "GET", "/api/tasks", None).await;
+    assert_eq!(list[0]["status"], "completed");
+    let (_, snapshot) = api(&app, "GET", "/api/tasks/20261118-090000-0001", None).await;
+    let finished = &events_of(&snapshot, "finished")[0];
+    assert_eq!(finished["answer"], "다 했어요");
+    assert!(finished["report"].is_null() && finished["reason"].is_null());
 }

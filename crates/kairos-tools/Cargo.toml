@@ -12,6 +12,11 @@ workspace = true
 
 [dependencies]
 base64.workspace = true
+calamine.workspace = true
+encoding_rs.workspace = true
+lopdf.workspace = true
+quick-xml.workspace = true
+zip.workspace = true
 # `auth` brings OAuth 2.1 with PKCE, dynamic client registration and token refresh;
 # the streamable HTTP transport is the remote-server transport.
 rmcp = { version = "3.10", default-features = false, features = ["client", "transport-child-process", "transport-streamable-http-client-reqwest", "auth"] }
@@ -24,6 +29,7 @@ thiserror.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 async-trait = "0.1"
+chrono.workspace = true
 
 # TLS for remote servers, chosen like in kairos-llm.
 [target.'cfg(windows)'.dependencies]

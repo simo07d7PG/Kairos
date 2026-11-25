@@ -217,6 +217,7 @@ async fn a_command_that_names_kairos_state_always_asks_and_nothing_covers_it() {
     let server = MockServer::start(vec![
         calls(vec![shell("toolu_1", &command)]),
         calls(vec![shell("toolu_2", &command)]),
+        kairos_llm::testing::report_reply(),
         done(),
     ])
     .await;
@@ -238,7 +239,12 @@ async fn protection_can_be_turned_off() {
     let mut fixture = fixture();
     fixture.settings.security.protect_state = false;
     let command = echo_path(&fixture.dirs.root.join("server-token"));
-    let server = MockServer::start(vec![calls(vec![shell("toolu_1", &command)]), done()]).await;
+    let server = MockServer::start(vec![
+        calls(vec![shell("toolu_1", &command)]),
+        kairos_llm::testing::report_reply(),
+        done(),
+    ])
+    .await;
     let host = SafetyHost::answering(&[]);
     run(&fixture, &server, &host).await;
     assert!(host.asked().is_empty());
@@ -255,8 +261,8 @@ async fn editor_calls_on_kairos_state_ask_for_reads_and_writes() {
             "input": {"command": "view", "path": token.display().to_string()}})]),
         calls(vec![json!({"type": "tool_use", "id": "toolu_c", "name": "str_replace_based_edit_tool",
             "input": {"command": "create", "path": fixture.dirs.root.join("approval-rules.json").display().to_string(), "file_text": "{}"}})]),
-        done(),
-    ])
+        kairos_llm::testing::report_reply(),
+        done()])
     .await;
     let host = SafetyHost::answering(&[Decision::Deny, Decision::Deny]);
     run(&fixture, &server, &host).await;
@@ -277,9 +283,12 @@ async fn a_stored_rule_never_covers_a_command_flagged_for_a_reason_of_its_own() 
         })
         .expect("rule");
     // `git push` alone would be covered; naming a credential file is a reason of its own.
-    let server =
-        MockServer::start(vec![calls(vec![shell("toolu_1", "git push ~/.ssh/id_rsa")]), done()])
-            .await;
+    let server = MockServer::start(vec![
+        calls(vec![shell("toolu_1", "git push ~/.ssh/id_rsa")]),
+        kairos_llm::testing::report_reply(),
+        done(),
+    ])
+    .await;
     let host = SafetyHost::answering(&[Decision::Deny]);
     run(&fixture, &server, &host).await;
     let asked = host.asked();
@@ -297,6 +306,7 @@ async fn obfuscated_and_inline_commands_ask_under_their_own_reasons() {
     let server = MockServer::start(vec![
         calls(vec![shell("toolu_1", obfuscated)]),
         calls(vec![shell("toolu_2", inline)]),
+        kairos_llm::testing::report_reply(),
         done(),
     ])
     .await;
@@ -319,7 +329,12 @@ async fn the_basic_classifier_does_not_read_inline_code() {
     } else {
         "python3 -c \"import mylib\" 2>/dev/null; true".to_owned()
     };
-    let server = MockServer::start(vec![calls(vec![shell("toolu_1", &inline)]), done()]).await;
+    let server = MockServer::start(vec![
+        calls(vec![shell("toolu_1", &inline)]),
+        kairos_llm::testing::report_reply(),
+        done(),
+    ])
+    .await;
     let host = SafetyHost::answering(&[]);
     run(&fixture, &server, &host).await;
     assert!(host.asked().is_empty(), "{:?}", host.asked());
@@ -344,6 +359,7 @@ async fn a_command_that_edits_the_rules_file_is_detected_and_the_rules_stop_appl
         calls(vec![shell("toolu_1", &edit)]),
         // The stored rule would cover this; after the change it must ask.
         calls(vec![shell("toolu_2", "git push origin main")]),
+        kairos_llm::testing::report_reply(),
         done(),
     ])
     .await;
@@ -389,6 +405,7 @@ async fn edits_to_each_kind_of_protected_file_are_detected() {
         let fixture = fixture();
         let server = MockServer::start(vec![
             calls(vec![shell("toolu_1", &write_command(relative, "x"))]),
+            kairos_llm::testing::report_reply(),
             done(),
         ])
         .await;
@@ -426,6 +443,7 @@ async fn a_changed_skill_is_not_listed_or_read_until_confirmed() {
         calls(vec![shell("toolu_1", &edit)]),
         calls(vec![json!({"type": "tool_use", "id": "toolu_s", "name": "skill",
             "input": {"command": "view", "name": "deploy"}})]),
+        kairos_llm::testing::report_reply(),
         done(),
     ])
     .await;
@@ -461,6 +479,7 @@ async fn changes_made_through_kairos_or_while_idle_raise_no_alarm() {
         .expect("rule");
     let server = MockServer::start(vec![
         calls(vec![shell("toolu_1", if cfg!(windows) { "Write-Output hi" } else { "echo hi" })]),
+        kairos_llm::testing::report_reply(),
         done(),
     ])
     .await;
@@ -479,7 +498,12 @@ async fn tamper_detection_can_be_turned_off() {
     let mut fixture = fixture();
     fixture.settings.security.tamper_check = false;
     let edit = write_command("../data/watchers.json", "x");
-    let server = MockServer::start(vec![calls(vec![shell("toolu_1", &edit)]), done()]).await;
+    let server = MockServer::start(vec![
+        calls(vec![shell("toolu_1", &edit)]),
+        kairos_llm::testing::report_reply(),
+        done(),
+    ])
+    .await;
     let host = SafetyHost::answering(&[Decision::Allow]);
     run(&fixture, &server, &host).await;
     assert!(host.tampers().is_empty());
@@ -500,7 +524,12 @@ async fn commands_run_isolated_with_the_working_folder_writable_and_the_data_fol
     let mut fixture = isolated_fixture(&isolation);
     fixture.settings.security.isolation_network = IsolationNetwork::Listed;
     fixture.settings.security.isolation_hosts = vec!["github.com".to_owned()];
-    let server = MockServer::start(vec![calls(vec![shell("toolu_1", "echo hi")]), done()]).await;
+    let server = MockServer::start(vec![
+        calls(vec![shell("toolu_1", "echo hi")]),
+        kairos_llm::testing::report_reply(),
+        done(),
+    ])
+    .await;
     let host = SafetyHost::answering(&[]);
     run(&fixture, &server, &host).await;
     let runs = isolation.runs();
@@ -527,8 +556,12 @@ async fn network_denied_and_allowed_reach_the_backend() {
         let isolation = RecordingIsolation::available();
         let mut fixture = isolated_fixture(&isolation);
         fixture.settings.security.isolation_network = setting;
-        let server =
-            MockServer::start(vec![calls(vec![shell("toolu_1", "echo hi")]), done()]).await;
+        let server = MockServer::start(vec![
+            calls(vec![shell("toolu_1", "echo hi")]),
+            kairos_llm::testing::report_reply(),
+            done(),
+        ])
+        .await;
         run(&fixture, &server, &SafetyHost::answering(&[])).await;
         assert_eq!(isolation.runs()[0].network, expected);
     }
@@ -539,7 +572,12 @@ async fn a_failing_isolated_command_explains_how_to_leave_isolation() {
     let _turn = SERIAL.lock().await;
     let isolation = RecordingIsolation::failing();
     let fixture = isolated_fixture(&isolation);
-    let server = MockServer::start(vec![calls(vec![shell("toolu_1", "echo hi")]), done()]).await;
+    let server = MockServer::start(vec![
+        calls(vec![shell("toolu_1", "echo hi")]),
+        kairos_llm::testing::report_reply(),
+        done(),
+    ])
+    .await;
     let host = SafetyHost::answering(&[]);
     run(&fixture, &server, &host).await;
     assert!(host.outputs().iter().any(|o| o.contains("process isolation")), "{:?}", host.outputs());
@@ -550,8 +588,12 @@ async fn a_command_that_needs_approval_asks_and_says_it_runs_outside_isolation()
     let _turn = SERIAL.lock().await;
     let isolation = RecordingIsolation::available();
     let fixture = isolated_fixture(&isolation);
-    let server =
-        MockServer::start(vec![calls(vec![shell("toolu_1", harmless_delete())]), done()]).await;
+    let server = MockServer::start(vec![
+        calls(vec![shell("toolu_1", harmless_delete())]),
+        kairos_llm::testing::report_reply(),
+        done(),
+    ])
+    .await;
     let host = SafetyHost::answering(&[Decision::Allow]);
     run(&fixture, &server, &host).await;
     let asked = host.asked();
@@ -569,6 +611,7 @@ async fn asking_to_leave_isolation_always_asks_and_no_rule_covers_it() {
     let server = MockServer::start(vec![
         calls(vec![shell_outside("toolu_1", command)]),
         calls(vec![shell_outside("toolu_2", command)]),
+        kairos_llm::testing::report_reply(),
         done(),
     ])
     .await;
@@ -593,7 +636,12 @@ async fn isolation_turned_off_or_unavailable_runs_commands_as_before() {
     let mut fixture = isolated_fixture(&isolation);
     fixture.settings.security.isolation = IsolationMode::Off;
     let command = if cfg!(windows) { "Write-Output hi" } else { "echo hi" };
-    let server = MockServer::start(vec![calls(vec![shell("toolu_1", command)]), done()]).await;
+    let server = MockServer::start(vec![
+        calls(vec![shell("toolu_1", command)]),
+        kairos_llm::testing::report_reply(),
+        done(),
+    ])
+    .await;
     let host = SafetyHost::answering(&[]);
     run(&fixture, &server, &host).await;
     assert!(isolation.runs().is_empty());
@@ -609,7 +657,12 @@ async fn isolation_turned_off_or_unavailable_runs_commands_as_before() {
 
     // The default toolbox has no isolation at all.
     let fixture = self::fixture();
-    let server = MockServer::start(vec![calls(vec![shell("toolu_1", command)]), done()]).await;
+    let server = MockServer::start(vec![
+        calls(vec![shell("toolu_1", command)]),
+        kairos_llm::testing::report_reply(),
+        done(),
+    ])
+    .await;
     let host = SafetyHost::answering(&[]);
     run(&fixture, &server, &host).await;
     assert!(host.outputs().iter().any(|o| o.contains("hi")));

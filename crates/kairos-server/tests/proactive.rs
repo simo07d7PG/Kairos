@@ -153,6 +153,12 @@ fn at(text: &str) -> DateTime<Utc> {
     DateTime::parse_from_rfc3339(text).expect("time").with_timezone(&Utc)
 }
 
+/// 03:00 UTC (noon in Seoul) on the machine's current day: the status screen counts "today" by
+/// the real clock, so a tick that is checked there has to happen on it.
+fn noon_today() -> DateTime<Utc> {
+    at(&format!("{}T03:00:00Z", chrono::Local::now().format("%Y-%m-%d")))
+}
+
 fn text_reply(text: &str) -> MockReply {
     MockReply::Stream(message_stream(vec![json!({"type": "text", "text": text})], "end_turn"))
 }
@@ -522,7 +528,7 @@ async fn suggestions_count_in_info_and_questions_can_be_answered() {
         .expect("s");
     let (_, info) = api(&f.app, "GET", "/api/info", None).await;
     assert_eq!(info["backlog_suggested"], 2);
-    assert_eq!(info["proactive_mode"], "suggest");
+    assert_eq!(info["proactive_mode"], "off", "the heartbeat is off until the owner turns it on");
     let (status, answered) = api(
         &f.app,
         "POST",
@@ -565,7 +571,7 @@ async fn a_tick_adds_suggestions_notifies_and_spends_from_its_own_line() {
     let f = fixture(&server);
     f.tasks().set_proactive(config(ProactiveMode::Suggest), "");
     let mut notices = f.tasks().activity().subscribe();
-    let now = at("2026-11-24T03:00:00Z");
+    let now = noon_today();
     let record = f.tasks().heartbeat_tick(now, &seoul(), false).await;
     assert_eq!(record.outcome, "asked", "{record:?}");
     assert_eq!(record.suggestions, 1);
@@ -658,7 +664,7 @@ async fn a_dismissed_suggestion_never_comes_back() {
     assert_eq!(again.outcome, "nothing");
     assert_eq!(f.tasks().backlog().list().len(), 1);
     // And what it decided is fed back to the model.
-    let sent = server.requests()[1].body["messages"][0]["content"][0]["text"]
+    let sent = server.requests()[1].conversation()[0]["content"][0]["text"]
         .as_str()
         .expect("text")
         .to_owned();
@@ -731,7 +737,7 @@ async fn act_mode_starts_a_tagged_small_budget_task_and_announces_it() {
         "",
     );
     let mut notices = f.tasks().activity().subscribe();
-    let record = f.tasks().heartbeat_tick(at("2026-11-24T03:00:00Z"), &seoul(), true).await;
+    let record = f.tasks().heartbeat_tick(noon_today(), &seoul(), true).await;
     assert_eq!(record.outcome, "started", "{record:?}");
     let id = record.started_task.expect("task");
     let snapshot = finished(&f.app, &id).await;
@@ -912,7 +918,7 @@ async fn the_context_holds_what_changed_and_stays_small() {
         .requests()
         .iter()
         .skip(1)
-        .map(|r| r.body["messages"][0]["content"][0]["text"].as_str().expect("text").to_owned())
+        .map(|r| r.conversation()[0]["content"][0]["text"].as_str().expect("text").to_owned())
         .collect();
     let second = &texts[0];
     assert!(second.contains("Renew the passport"));
@@ -1091,7 +1097,7 @@ async fn the_morning_briefing_is_offered_once_and_off_until_accepted() {
     f.tasks().scheduler_tick(created + chrono::Duration::days(2), &seoul());
     let task = f.tasks().list().remove(0);
     finished(&f.app, &task.id).await;
-    let prompt = server.requests()[0].body["messages"][0]["content"][0]["text"]
+    let prompt = server.requests()[0].conversation()[0]["content"][0]["text"]
         .as_str()
         .expect("prompt")
         .to_owned();

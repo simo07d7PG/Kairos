@@ -11,6 +11,7 @@ use kairos_tools::{
 };
 
 use crate::{
+    clock::Clock,
     config::{Config, IsolationMode, WslMode},
     connections::Connections,
     secrets,
@@ -37,6 +38,8 @@ pub struct Toolbox {
     pub wsl: Option<Wsl>,
     /// Process isolation for shell commands: probed once at start.
     pub isolation: Arc<dyn Isolation>,
+    /// Where the current time comes from; fixed in tests.
+    pub clock: Clock,
 }
 
 impl std::fmt::Debug for Toolbox {
@@ -50,6 +53,7 @@ impl std::fmt::Debug for Toolbox {
             .field("proactive", &self.proactive)
             .field("wsl", &self.wsl)
             .field("isolation", &self.isolation.status())
+            .field("clock", &self.clock)
             .finish()
     }
 }
@@ -67,6 +71,7 @@ impl Default for Toolbox {
             proactive: false,
             wsl: None,
             isolation: Arc::new(Unavailable::because("not checked")),
+            clock: Clock::default(),
         }
     }
 }
@@ -125,6 +130,7 @@ impl Toolbox {
             proactive: true,
             wsl,
             isolation,
+            clock: Clock::default(),
         }
     }
 }

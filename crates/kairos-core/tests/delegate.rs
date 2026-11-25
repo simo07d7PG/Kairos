@@ -31,7 +31,7 @@ use kairos_core::{
 use kairos_desktop::{Action, Desktop, DesktopError, Screenshot, Support};
 use kairos_llm::{
     Client, ClientOptions,
-    testing::{MockReply, MockServer, message_stream, message_stream_with},
+    testing::{MockReply, MockServer, conversation, message_stream, message_stream_with},
 };
 use serde_json::{Value, json};
 
@@ -146,6 +146,13 @@ fn end(message: &str) -> MockReply {
     MockReply::Stream(message_stream(vec![text(message)], "end_turn"))
 }
 
+/// The parent's closing message once it has reported; the first time round it reports.
+fn closing(body: &Value, message: &str) -> MockReply {
+    let reported =
+        conversation(body).iter().any(|m| m["content"].to_string().contains("toolu_report"));
+    if reported { end(message) } else { kairos_llm::testing::report_reply() }
+}
+
 fn calls(blocks: Vec<Value>) -> MockReply {
     MockReply::Stream(message_stream(blocks, "tool_use"))
 }
@@ -180,7 +187,7 @@ fn brief(body: &Value) -> String {
 }
 
 fn message_count(body: &Value) -> usize {
-    body["messages"].as_array().map_or(0, Vec::len)
+    conversation(body).len()
 }
 
 fn tool_names(body: &Value) -> Vec<String> {
@@ -192,7 +199,7 @@ fn tool_names(body: &Value) -> Vec<String> {
 
 /// The result of the delegate call, in the parent's second request.
 fn delegate_result(body: &Value) -> String {
-    let last = body["messages"].as_array().and_then(|m| m.last()).cloned().unwrap_or_default();
+    let last = conversation(body).last().cloned().unwrap_or_default();
     last["content"][0]["content"].as_str().unwrap_or_default().to_owned()
 }
 
@@ -223,7 +230,7 @@ async fn helpers_get_their_brief_and_tools_and_report_back_in_order() {
             return if message_count(body) == 1 {
                 calls(vec![delegate(three_helpers())])
             } else {
-                end("All done.")
+                closing(body, "All done.")
             };
         }
         match (brief(body).as_str(), message_count(body)) {
@@ -246,7 +253,7 @@ async fn helpers_get_their_brief_and_tools_and_report_back_in_order() {
     let requests = server.requests();
     let parent: Vec<_> = requests.iter().filter(|r| !is_helper(&r.body)).collect();
     let helpers: Vec<_> = requests.iter().filter(|r| is_helper(&r.body)).collect();
-    assert_eq!(parent.len(), 2);
+    assert_eq!(parent.len(), 3, "the delegate call, the report, the closing message");
     assert_eq!(helpers.len(), 4, "alpha 1, beta 2, gamma 1");
 
     // The parent is told about helpers; a helper is a separate conversation with its own brief.
@@ -318,7 +325,7 @@ async fn helpers_run_at_the_same_time_up_to_the_limit() {
                 ]);
                 calls(vec![delegate(helpers)])
             } else {
-                end("done")
+                closing(body, "done")
             };
         }
         seen.lock().unwrap_or_else(PoisonError::into_inner).push(Instant::now());
@@ -399,7 +406,7 @@ async fn helpers_have_their_own_turn_limit_and_a_failing_helper_does_not_fail_th
                 ]);
                 calls(vec![delegate(helpers)])
             } else {
-                end("Carried on.")
+                closing(body, "Carried on.")
             };
         }
         match brief(body).as_str() {
@@ -414,7 +421,9 @@ async fn helpers_have_their_own_turn_limit_and_a_failing_helper_does_not_fail_th
     assert_eq!(report.outcome, Outcome::Completed { answer: "Carried on.".to_owned() });
 
     let requests = server.requests();
-    let result = delegate_result(&requests.last().expect("last").body);
+    // The parent's second request carries the delegate call's result.
+    let with_result = requests.iter().filter(|r| !is_helper(&r.body)).nth(1).expect("parent");
+    let result = delegate_result(&with_result.body);
     assert!(result.contains("Status: turn_limit"), "{result}");
     assert!(result.contains("Stopped after 2 turns"), "{result}");
     assert!(result.contains("Status: failed"), "{result}");
@@ -422,11 +431,7 @@ async fn helpers_have_their_own_turn_limit_and_a_failing_helper_does_not_fail_th
     assert!(result.contains("Status: completed") && result.contains("fine report"));
     let loops = requests.iter().filter(|r| is_helper(&r.body) && brief(&r.body) == "loop").count();
     assert_eq!(loops, 2, "the loop helper stopped at its limit");
-    let results = requests.last().expect("last").body["messages"]
-        .as_array()
-        .and_then(|m| m.last())
-        .cloned()
-        .unwrap_or_default();
+    let results = with_result.conversation().last().cloned().unwrap_or_default();
     assert!(results["content"][0].get("is_error").is_none(), "the call itself did not fail");
 }
 
@@ -506,7 +511,7 @@ async fn helper_approvals_name_the_helper_and_rules_apply_across_helpers() {
                 let helpers = json!([{"title": "Writer A", "brief": "write-a"}, {"title": "Writer B", "brief": "write-b"}]);
                 calls(vec![delegate(helpers)])
             } else {
-                end("written")
+                closing(body, "written")
             };
         }
         match (brief(body).as_str(), message_count(body)) {
@@ -545,7 +550,7 @@ async fn a_declined_helper_action_is_reported_to_that_helper() {
             return if message_count(body) == 1 {
                 calls(vec![delegate(json!([{"title": "Cleaner", "brief": "clean"}]))])
             } else {
-                end("ok")
+                closing(body, "ok")
             };
         }
         if message_count(body) == 1 {
@@ -563,7 +568,7 @@ async fn a_declined_helper_action_is_reported_to_that_helper() {
         .into_iter()
         .find(|r| is_helper(&r.body) && message_count(&r.body) == 3)
         .expect("helper continued");
-    let result = helper_second.body["messages"][2]["content"][0]["content"]
+    let result = helper_second.conversation()[2]["content"][0]["content"]
         .as_str()
         .unwrap_or_default()
         .to_owned();
@@ -577,6 +582,7 @@ async fn delegate_is_offered_only_to_runs_the_user_started() {
         let fixture = fixture();
         let server = MockServer::start(vec![
             calls(vec![delegate(json!([{"title": "X", "brief": "y"}]))]),
+            kairos_llm::testing::report_reply(),
             end("done"),
         ])
         .await;
@@ -590,7 +596,7 @@ async fn delegate_is_offered_only_to_runs_the_user_started() {
         // Calling it anyway starts nothing.
         let result = delegate_result(&requests[1].body);
         assert!(result.contains("Unknown tool") == unknown_tool, "{result}");
-        assert_eq!(requests.len(), 2);
+        assert_eq!(requests.len(), 3);
     }
 }
 
@@ -633,7 +639,7 @@ async fn a_helper_that_calls_delegate_anyway_is_refused() {
             return if message_count(body) == 1 {
                 calls(vec![delegate(json!([{"title": "Deep", "brief": "go deeper"}]))])
             } else {
-                end("done")
+                closing(body, "done")
             };
         }
         if message_count(body) == 1 {
@@ -653,7 +659,7 @@ async fn a_helper_that_calls_delegate_anyway_is_refused() {
         .into_iter()
         .find(|r| is_helper(&r.body) && message_count(&r.body) == 3)
         .expect("helper continued");
-    let results = second.body["messages"][2]["content"].as_array().cloned().expect("results");
+    let results = second.conversation()[2]["content"].as_array().cloned().expect("results");
     for result in results {
         assert_eq!(result["is_error"], true);
         assert!(
@@ -680,18 +686,19 @@ async fn helpers_may_not_share_a_path_and_need_a_title_and_brief() {
         (json!([]), "non-empty array"),
     ];
     for (helpers, expected) in bad {
-        let server = MockServer::start(vec![calls(vec![delegate(helpers)]), end("done")]).await;
+        let server = MockServer::start(vec![
+            calls(vec![delegate(helpers)]),
+            kairos_llm::testing::report_reply(),
+            end("done"),
+        ])
+        .await;
         let host = TestHost::default();
         run(&fixture, &server, &host, Task::new("Bad", &fixture.workdir)).await;
         let requests = server.requests();
-        assert_eq!(requests.len(), 2, "no helper started");
+        assert_eq!(requests.len(), 3, "no helper started");
         let result = delegate_result(&requests[1].body);
         assert!(result.contains(expected), "{expected}: {result}");
-        let last = requests[1].body["messages"]
-            .as_array()
-            .and_then(|m| m.last())
-            .cloned()
-            .unwrap_or_default();
+        let last = requests[1].conversation().last().cloned().unwrap_or_default();
         assert_eq!(last["content"][0]["is_error"], true);
     }
 }
@@ -720,7 +727,7 @@ async fn helpers_edit_shared_files_without_losing_updates_and_memory_is_read_onl
                 ]);
                 calls(vec![delegate(helpers)])
             } else {
-                end("merged")
+                closing(body, "merged")
             };
         }
         if message_count(body) > 1 {
@@ -754,7 +761,7 @@ async fn helpers_edit_shared_files_without_losing_updates_and_memory_is_read_onl
         .into_iter()
         .find(|r| is_helper(&r.body) && brief(&r.body) == "middle" && message_count(&r.body) == 3)
         .expect("middle continued");
-    let results = middle.body["messages"][2]["content"].as_array().cloned().expect("results");
+    let results = middle.conversation()[2]["content"].as_array().cloned().expect("results");
     assert!(results[1]["content"].as_str().unwrap_or_default().contains("read-only for helpers"));
 }
 
@@ -768,7 +775,7 @@ async fn helpers_can_use_a_cheaper_model_and_effort() {
             return if message_count(body) == 1 {
                 calls(vec![delegate(json!([{"title": "Cheap", "brief": "cheap"}]))])
             } else {
-                end("done")
+                closing(body, "done")
             };
         }
         end("cheap report")

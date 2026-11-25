@@ -31,6 +31,9 @@ pub fn list(workspaces: &Path, limit: usize) -> Vec<Entry> {
             let transcript = Transcript::load(dir).ok()?;
             let (status, resumable) = match &transcript.outcome {
                 Some(Outcome::Completed { .. }) => ("done", false),
+                Some(Outcome::Partial { .. }) => ("partly done", true),
+                Some(Outcome::Blocked { .. }) => ("blocked", true),
+                Some(Outcome::NeedsConfirmation { .. }) => ("needs confirmation", true),
                 Some(Outcome::Refused { .. }) => ("declined", false),
                 Some(Outcome::BudgetExceeded { .. }) => ("budget", true),
                 Some(Outcome::TurnLimit { .. }) => ("turn limit", true),

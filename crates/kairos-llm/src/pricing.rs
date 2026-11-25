@@ -23,24 +23,6 @@ const fn price(input: f64, output: f64, cache_write: f64, cache_read: f64) -> Pr
 /// Used for models missing from the table, so budgets err on the safe side.
 const FALLBACK: Price = price(10.0, 50.0, 12.5, 1.0);
 
-/// Model IDs with a known price, newest first. The UI offers these.
-pub const KNOWN_MODELS: &[&str] = &[
-    "claude-fable-5-2",
-    "claude-mythos-5-2",
-    "claude-opus-5-5",
-    "claude-sonnet-5-5",
-    "claude-haiku-5-5",
-    "claude-fable-5-1",
-    "claude-mythos-5-1",
-    "claude-opus-5",
-    "claude-sonnet-5",
-    "claude-opus-4-8",
-    "claude-opus-4-7",
-    "claude-opus-4-6",
-    "claude-sonnet-4-6",
-    "claude-haiku-4-5",
-];
-
 /// Price for a model ID, if known.
 pub fn price_for(model: &str) -> Option<Price> {
     Some(match model {
@@ -131,8 +113,9 @@ mod tests {
 
     #[test]
     fn every_listed_model_has_a_price() {
-        for model in KNOWN_MODELS {
-            assert!(price_for(model).is_some(), "{model}");
+        let catalog = crate::models::Catalog::builtin();
+        for model in catalog.offered() {
+            assert!(price_for(&model).is_some(), "{model}");
         }
     }
 

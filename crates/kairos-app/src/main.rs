@@ -153,6 +153,7 @@ fn run_app(runtime: Option<tokio::runtime::Runtime>, boot: Result<Boot, String>)
             if let (Some(config), Some(handle)) = (config, handle) {
                 let bridge: Arc<dyn kairos_server::AppBridge> = Arc::new(Bridge(shell.clone()));
                 handle.spawn(async move {
+                    kairos_core::catalog::spawn_refresh(&config);
                     let listen = Listen::PreferredLocalPort(APP_PORT);
                     match kairos_server::start_with(
                         &config,

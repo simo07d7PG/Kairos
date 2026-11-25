@@ -253,7 +253,7 @@ pub fn view(state: &ConfigState) -> ConfigView {
         path: state.path.display().to_string(),
         exists: state.path.is_file(),
         fields,
-        models: kairos_llm::pricing::KNOWN_MODELS.iter().map(|m| (*m).to_owned()).collect(),
+        models: kairos_llm::models::current().offered(),
         pending_restart,
     }
 }
@@ -288,6 +288,13 @@ fn check(def: &Field, value: &Value) -> Result<Option<Value>, String> {
                     .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '.' | '_' | ':' | '/'))
             {
                 return bad("모델 이름에는 영문, 숫자, - . _ : 만 쓸 수 있습니다.");
+            }
+            // The small model only writes short text; the models that run tasks need a request
+            // Kairos can build (manual thinking budgets are not).
+            if matches!(def.key, "llm.model" | "agents.model")
+                && !kairos_llm::models::find(text).serves()
+            {
+                return bad("이 모델은 Kairos가 지원하지 않습니다. 목록에 있는 모델을 고르세요.");
             }
             Ok(Some(json!(text)))
         }

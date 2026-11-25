@@ -1,6 +1,6 @@
 //! Short conversation titles from one small request to a cheap model.
 
-use kairos_llm::{Block, Client, Message, MessageRequest, pricing};
+use kairos_llm::{Block, Client, Message, MessageRequest, models, pricing};
 use serde_json::json;
 
 use crate::usage::Ledger;
@@ -40,6 +40,8 @@ pub async fn generate(
         vec![Message::user(vec![Block::text(excerpt)])],
     );
     request.system = vec![Block(json!({"type": "text", "text": INSTRUCTION}))];
+    // Thinking tokens count toward the limit; without this the reply can be empty.
+    models::find(small_model).shape_small(&mut request, MAX_TOKENS);
     let response = client.stream(&request, &mut |_| {}).await.ok()?;
     let cost = pricing::estimate_cost(small_model, &response.usage);
     if let Err(error) = ledger.add_for(small_model, cost) {

@@ -471,8 +471,8 @@ async fn a_tamper_shows_in_the_timeline_notifies_even_in_quiet_hours_and_can_be_
             vec![json!({"type": "tool_use", "id": "toolu_1", "name": "shell", "input": {"command": command}})],
             "tool_use",
         )),
-        MockReply::Stream(message_stream(vec![json!({"type": "text", "text": "done"})], "end_turn")),
-    ])
+        kairos_llm::testing::report_reply(),
+        MockReply::Stream(message_stream(vec![json!({"type": "text", "text": "done"})], "end_turn"))])
     .await;
     let fixture = build(Some(&server), settings(), Toolbox::default(), |state| state);
     // Every notification is switched off, and it is the middle of the quiet hours.

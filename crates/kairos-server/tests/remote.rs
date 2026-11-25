@@ -901,7 +901,15 @@ async fn a_phone_decides_approvals_once_and_cannot_make_rules() {
     let said = |text: &str| {
         MockReply::Stream(message_stream(vec![json!({"type": "text", "text": text})], "end_turn"))
     };
-    let env = Env::new(vec![shell("t1"), said("Removed."), shell("t2"), said("Kept it.")]);
+    let report = kairos_llm::testing::report_reply;
+    let env = Env::new(vec![
+        shell("t1"),
+        report(),
+        said("Removed."),
+        shell("t2"),
+        report(),
+        said("Kept it."),
+    ]);
     fs::write(env.workdir().join("keep.txt"), "x").expect("file");
     env.enable("off").await;
     let phone = env.pair("내 폰").await;

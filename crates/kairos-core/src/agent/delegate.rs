@@ -18,7 +18,7 @@ use std::{
 };
 
 use futures_util::future::join_all;
-use kairos_llm::{Block, Client, Message, pricing};
+use kairos_llm::{Block, Client, Message, models, pricing};
 use serde_json::{Value, json};
 use tokio::sync::Semaphore;
 
@@ -26,7 +26,7 @@ use super::{
     AgentEvent, ApprovalRequest, BudgetScope, Decision, Host, Outcome, Settings, TranscriptRef,
     build_request, tools,
 };
-use crate::{rules::RuleSpec, toolbox::Toolbox, usage::Ledger};
+use crate::{clock, rules::RuleSpec, toolbox::Toolbox, usage::Ledger};
 
 const MAX_TITLE_CHARS: usize = 60;
 const MAX_BRIEF_CHARS: usize = 12_000;
@@ -604,6 +604,7 @@ async fn work<H: Host>(shared: &Shared<'_, H>, index: usize, helper: &HelperRef)
         Finished { status, report, cost_usd, turns, saw_outside_content: state.saw_outside() }
     };
 
+    let model = models::find(&settings.model);
     for turn in 1..=settings.max_turns {
         // The parent's check: helpers have no screen, but the emergency shortcut stops them too.
         if let Some(reason) = ctx.stop_requested() {
@@ -632,8 +633,19 @@ async fn work<H: Host>(shared: &Shared<'_, H>, index: usize, helper: &HelperRef)
                 outcome,
             );
         }
-        let request =
-            build_request(settings, &system, &delegation.definitions, messages.clone(), false);
+        let noted = clock::with_note(
+            &messages,
+            &clock::note_text(&ctx.toolbox.clock.now(), clock::Presence::default()),
+            model.system_messages,
+        );
+        let request = build_request(
+            settings,
+            &model,
+            &system,
+            &delegation.definitions,
+            noted.as_ref().unwrap_or(&messages).clone(),
+            false,
+        );
         let response = delegation.client.stream(&request, &mut |_| {}).await;
         let response = match response {
             Ok(response) => response,
@@ -663,6 +675,9 @@ async fn work<H: Host>(shared: &Shared<'_, H>, index: usize, helper: &HelperRef)
             state.saw_outside_content();
         }
         if !history.is_empty() {
+            if let Some(noted) = noted {
+                messages = noted;
+            }
             messages.push(Message::assistant(history));
         }
         let answer = response.answer_text();
@@ -764,6 +779,24 @@ async fn work<H: Host>(shared: &Shared<'_, H>, index: usize, helper: &HelperRef)
             }
             "pause_turn"
                 if messages.last().is_some_and(|m| m.role == kairos_llm::Role::Assistant) => {}
+            // Only a normal end of turn is a finished report; anything else is an early stop.
+            other if other != "end_turn" => {
+                let reason = format!("The helper stopped early (stop reason `{other}`).");
+                let report = partial(&last_text, reason);
+                let outcome = Outcome::NeedsConfirmation {
+                    answer,
+                    reason: super::ConfirmReason::EarlyStop { stop_reason: other.to_owned() },
+                };
+                return end(
+                    &messages,
+                    &state,
+                    HelperStatus::Failed,
+                    report,
+                    turns,
+                    cost_usd,
+                    outcome,
+                );
+            }
             _ => {
                 let report = if answer.trim().is_empty() {
                     "The helper finished without writing a report.".to_owned()

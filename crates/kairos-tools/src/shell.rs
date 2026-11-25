@@ -17,6 +17,10 @@ use crate::{
     wsl,
 };
 
+/// Process creation flag: no console window for the child.
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ShellOutput {
     pub exit_code: Option<i32>,
@@ -108,6 +112,10 @@ fn build(command: &str) -> Command {
     } else {
         cmd.args(["-c", command]);
     }
+    // The app has no console of its own; without this a console window flashes per command and
+    // can take focus away from the screen the agent is working on.
+    #[cfg(windows)]
+    cmd.creation_flags(CREATE_NO_WINDOW);
     cmd
 }
 
@@ -134,7 +142,7 @@ pub async fn run_wsl(
     let mut cmd = Command::new(program);
     cmd.args(args);
     #[cfg(windows)]
-    cmd.creation_flags(0x0800_0000);
+    cmd.creation_flags(CREATE_NO_WINDOW);
     // The time limit is also enforced inside the distro; this one leaves it a little time to act.
     let mut output = run_process(cmd, cwd, timeout + Duration::from_secs(4)).await?;
     if output.exit_code == Some(wsl::TIMEOUT_EXIT) {

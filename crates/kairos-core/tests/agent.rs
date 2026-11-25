@@ -21,7 +21,7 @@ use kairos_core::{
 };
 use kairos_llm::{
     Block, Client, ClientOptions,
-    testing::{MockReply, MockServer, message_stream, message_stream_with},
+    testing::{MockReply, MockServer, conversation, message_stream, message_stream_with},
 };
 use serde_json::{Value, json};
 
@@ -174,7 +174,7 @@ async fn run(
 
 /// Tool results in the user message that follows the first assistant turn.
 fn tool_results(request: &Value) -> Vec<Value> {
-    request["messages"][2]["content"].as_array().cloned().unwrap_or_default()
+    conversation(request)[2]["content"].as_array().cloned().unwrap_or_default()
 }
 
 #[tokio::test]
@@ -190,6 +190,7 @@ async fn completes_a_task_with_the_editor_and_shell() {
             ],
             "tool_use",
         )),
+        kairos_llm::testing::report_reply(),
         MockReply::Stream(message_stream(vec![text("Done: hello.txt created.")], "end_turn")),
     ])
     .await;
@@ -201,7 +202,7 @@ async fn completes_a_task_with_the_editor_and_shell() {
         report.outcome,
         Outcome::Completed { answer: "Done: hello.txt created.".to_owned() }
     );
-    assert_eq!(report.turns, 2);
+    assert_eq!(report.turns, 3, "two tool turns and the report, then the closing message");
     assert!(report.cost_usd > 0.0);
     assert_eq!(
         fs::read_to_string(fixture.workdir.join("hello.txt")).expect("file"),
@@ -210,7 +211,7 @@ async fn completes_a_task_with_the_editor_and_shell() {
     assert!(host.approvals().is_empty(), "nothing here needs approval");
 
     let requests = server.requests();
-    assert_eq!(requests.len(), 2);
+    assert_eq!(requests.len(), 3);
     let first = &requests[0].body;
     assert_eq!(first["model"], "claude-opus-5-5");
     assert_eq!(first["system"][0]["cache_control"]["type"], "ephemeral");
@@ -231,9 +232,11 @@ async fn completes_a_task_with_the_editor_and_shell() {
         [
             json!("shell"),
             json!("str_replace_based_edit_tool"),
+            json!("read_file"),
             json!("ask_user"),
             json!("update_plan"),
             json!("notify"),
+            json!("report"),
             json!("delegate")
         ]
     );
@@ -243,7 +246,7 @@ async fn completes_a_task_with_the_editor_and_shell() {
     let second = &requests[1].body;
     assert_eq!(second["system"], first["system"]);
     assert_eq!(second["tools"], first["tools"]);
-    let assistant = &second["messages"][1];
+    let assistant = &conversation(second)[1];
     assert_eq!(assistant["role"], "assistant");
     assert_eq!(assistant["content"][0]["signature"], "sig-1");
     assert_eq!(assistant["content"][0]["thinking"], "Plan the file.");
@@ -263,7 +266,7 @@ async fn completes_a_task_with_the_editor_and_shell() {
         &fs::read_to_string(report.task_dir.join("transcript.json")).expect("transcript"),
     )
     .expect("json");
-    assert_eq!(transcript["messages"].as_array().expect("messages").len(), 4);
+    assert_eq!(transcript["messages"].as_array().expect("messages").len(), 7);
     assert_eq!(transcript["outcome"]["kind"], "completed");
 
     let events = host.events();
@@ -282,6 +285,7 @@ async fn declined_deletion_does_not_run() {
     fs::write(fixture.workdir.join("keep.txt"), "important").expect("write");
     let server = MockServer::start(vec![
         MockReply::Stream(message_stream(vec![shell("toolu_rm", "rm keep.txt")], "tool_use")),
+        kairos_llm::testing::report_reply(),
         MockReply::Stream(message_stream(vec![text("I could not delete it.")], "end_turn")),
     ])
     .await;
@@ -306,6 +310,7 @@ async fn ask_mode_reviews_every_command() {
     fixture.settings.shell_approval = ShellApproval::Ask;
     let server = MockServer::start(vec![
         MockReply::Stream(message_stream(vec![shell("toolu_1", "echo hi")], "tool_use")),
+        kairos_llm::testing::report_reply(),
         MockReply::Stream(message_stream(vec![text("ok")], "end_turn")),
     ])
     .await;
@@ -326,6 +331,7 @@ async fn writing_outside_the_workdir_needs_approval() {
             vec![editor(json!({"command": "create", "path": "../outside.txt", "file_text": "x"}))],
             "tool_use",
         )),
+        kairos_llm::testing::report_reply(),
         MockReply::Stream(message_stream(vec![text("written")], "end_turn")),
     ])
     .await;
@@ -346,6 +352,7 @@ async fn ask_user_passes_the_answer_back() {
             vec![tool_use("toolu_q", "ask_user", json!({"question": "Which color?"}))],
             "tool_use",
         )),
+        kairos_llm::testing::report_reply(),
         MockReply::Stream(message_stream(vec![text("Using blue.")], "end_turn")),
     ])
     .await;
@@ -366,6 +373,7 @@ async fn unknown_tools_and_cut_off_replies_are_handled() {
             "tool_use",
         )),
         MockReply::Stream(message_stream(vec![text("A long answer that gets cut")], "max_tokens")),
+        kairos_llm::testing::report_reply(),
         MockReply::Stream(message_stream(vec![text(" off. Finished.")], "end_turn")),
     ])
     .await;
@@ -378,7 +386,7 @@ async fn unknown_tools_and_cut_off_replies_are_handled() {
     assert_eq!(results[0]["is_error"], true);
     assert!(results[0]["content"].as_str().expect("content").contains("Unknown tool"));
 
-    let messages = requests[2].body["messages"].as_array().expect("messages").clone();
+    let messages = requests[2].conversation();
     let last = messages.last().expect("last message");
     assert_eq!(last["role"], "user");
     assert!(last["content"][0]["text"].as_str().expect("text").contains("cut off"));
@@ -527,8 +535,8 @@ async fn memory_notes_persist_and_compaction_blocks_are_replayed() {
             ],
             "tool_use",
         )),
-        MockReply::Stream(message_stream(vec![text("Saved.")], "end_turn")),
-    ])
+        kairos_llm::testing::report_reply(),
+        MockReply::Stream(message_stream(vec![text("Saved.")], "end_turn"))])
     .await;
     let host = TestHost::allowing();
     run(&fixture, &server, &host, "Remember that I want reports in Korean").await;
@@ -543,7 +551,8 @@ async fn memory_notes_persist_and_compaction_blocks_are_replayed() {
     assert!(requests[0].body["system"][0]["text"].as_str().expect("system").contains("# Memory"));
     let second = &requests[1].body;
     assert_eq!(
-        second["messages"][1]["content"][0]["type"], "compaction",
+        conversation(second)[1]["content"][0]["type"],
+        "compaction",
         "the summary goes back unchanged"
     );
     let results = tool_results(second);
@@ -610,7 +619,7 @@ async fn an_interrupted_task_resumes_from_its_transcript() {
 
     let request = &second.requests()[0];
     assert_eq!(request.body["system"][0]["text"], system.as_str());
-    let messages = request.body["messages"].as_array().expect("messages");
+    let messages = request.conversation();
     assert_eq!(messages[0]["content"][0]["text"], "Do two steps");
     assert_eq!(messages[1]["content"][0]["signature"], "sig-1");
     let last = messages.last().expect("last message")["content"].as_array().expect("content");
@@ -668,7 +677,7 @@ async fn pending_tool_calls_are_answered_when_resuming() {
     .expect("run");
     assert_eq!(report.turns, 2);
     let request = &server.requests()[0];
-    let results = request.body["messages"][2]["content"].as_array().expect("results").clone();
+    let results = request.conversation()[2]["content"].as_array().expect("results").clone();
     assert_eq!(results.len(), 3);
     for (block, id) in results.iter().zip(["toolu_a", "toolu_b"]) {
         assert_eq!(block["type"], "tool_result");
@@ -723,7 +732,7 @@ async fn a_completed_task_continues_with_a_follow_up_message() {
     assert_eq!(report.outcome, Outcome::Completed { answer: "Shortened.".to_owned() });
     assert_eq!(report.turns, 2);
 
-    let messages = second.requests()[0].body["messages"].as_array().expect("messages").clone();
+    let messages = second.requests()[0].conversation();
     assert_eq!(messages.len(), 3);
     assert_eq!(messages[0]["content"][0]["text"], "Write a report");
     assert_eq!(messages[1]["content"][0]["text"], "The report is ready.");
@@ -734,7 +743,8 @@ async fn a_completed_task_continues_with_a_follow_up_message() {
 
     let transcript = Transcript::load(&report.task_dir).expect("transcript");
     assert_eq!(transcript.task, "Write a report");
-    assert_eq!(transcript.messages.len(), 4);
+    // The prompt, the clock note, the answer, the follow-up and the answer to it.
+    assert_eq!(transcript.messages.len(), 5);
     assert_eq!(transcript.turns, 2);
 }
 
@@ -761,7 +771,7 @@ async fn extra_content_joins_the_first_user_message() {
     )
     .await
     .expect("run");
-    let content = server.requests()[0].body["messages"][0]["content"].clone();
+    let content = server.requests()[0].conversation()[0]["content"].clone();
     assert_eq!(content[0]["text"], "Look at this");
     assert_eq!(content[1]["text"], "Attached: a.png");
     assert_eq!(content[2]["type"], "image");
@@ -788,7 +798,7 @@ async fn attached_images_count_toward_the_image_limit() {
     .await
     .expect("run");
     let content =
-        server.requests()[0].body["messages"][0]["content"].as_array().cloned().expect("content");
+        server.requests()[0].conversation()[0]["content"].as_array().cloned().expect("content");
     let images = content.iter().filter(|block| block["type"] == "image").count();
     assert_eq!(images, 1, "cut down to half the limit: {content:?}");
     assert!(content[1]["text"].as_str().is_some_and(|t| t.contains("An image was here")));
@@ -829,7 +839,7 @@ async fn a_follow_up_can_carry_attachment_content() {
     )
     .await
     .expect("second run");
-    let messages = second.requests()[0].body["messages"].as_array().cloned().expect("messages");
+    let messages = second.requests()[0].conversation();
     let last = messages[2]["content"].as_array().cloned().expect("content");
     assert_eq!(last[0]["text"], "See this");
     assert_eq!(last[1]["text"], "Attached: b.txt");
@@ -870,7 +880,7 @@ async fn a_follow_up_answers_pending_tool_calls_in_the_same_message() {
     .await
     .expect("run");
     let last =
-        server.requests()[0].body["messages"][2]["content"].as_array().expect("content").clone();
+        server.requests()[0].conversation()[2]["content"].as_array().expect("content").clone();
     assert_eq!(last.len(), 2);
     assert_eq!(last[0]["type"], "tool_result");
     assert_eq!(last[0]["is_error"], true);
@@ -916,7 +926,7 @@ async fn a_refused_turn_is_not_sent_back_with_the_follow_up() {
     )
     .await
     .expect("follow-up run");
-    let messages = second.requests()[0].body["messages"].as_array().expect("messages").clone();
+    let messages = second.requests()[0].conversation();
     assert_eq!(messages.len(), 1, "the refusal is dropped");
     let content = messages[0]["content"].as_array().expect("content");
     assert_eq!(content[0]["text"], "Do the thing");
@@ -956,6 +966,7 @@ async fn a_saved_skill_is_listed_and_viewable_in_later_tasks() {
             vec![save_skill("s2", "1. Collect notes\n2. Write the summary\n3. Check totals")],
             "tool_use",
         )),
+        kairos_llm::testing::report_reply(),
         MockReply::Stream(message_stream(vec![text("Saved.")], "end_turn")),
     ])
     .await;
@@ -998,6 +1009,7 @@ async fn a_saved_skill_is_listed_and_viewable_in_later_tasks() {
             vec![skill_call("v2", json!({"command": "view", "name": "missing"}))],
             "tool_use",
         )),
+        kairos_llm::testing::report_reply(),
         MockReply::Stream(message_stream(vec![text("Done.")], "end_turn")),
     ])
     .await;
@@ -1012,7 +1024,7 @@ async fn a_saved_skill_is_listed_and_viewable_in_later_tasks() {
     assert_eq!(system_text(&requests[2].body), system, "the prompt is stable within a task");
     let viewed = tool_results(&requests[1].body)[0]["content"].as_str().expect("text").to_owned();
     assert_eq!(viewed, saved);
-    let missing = &requests[2].body["messages"][4]["content"][0];
+    let missing = &requests[2].conversation()[4]["content"][0];
     assert_eq!(missing["is_error"], true);
     assert!(missing["content"].as_str().expect("text").contains("no skill named `missing`"));
     assert!(host.approvals().is_empty(), "viewing never asks");
@@ -1023,6 +1035,7 @@ async fn skills_are_absent_when_turned_off() {
     let fixture = fixture();
     let server = MockServer::start(vec![
         MockReply::Stream(message_stream(vec![save_skill("s1", "steps")], "tool_use")),
+        kairos_llm::testing::report_reply(),
         MockReply::Stream(message_stream(vec![text("Done.")], "end_turn")),
     ])
     .await;
@@ -1064,6 +1077,7 @@ async fn the_plan_tool_round_trips_and_reaches_the_host() {
             ],
             "tool_use",
         )),
+        kairos_llm::testing::report_reply(),
         MockReply::Stream(message_stream(vec![text("All done.")], "end_turn")),
     ])
     .await;
@@ -1080,9 +1094,9 @@ async fn the_plan_tool_round_trips_and_reaches_the_host() {
     assert!(offered);
     assert!(system_text(first).contains("update_plan"));
 
-    let results = requests[1].body["messages"][2]["content"].as_array().expect("results").clone();
+    let results = requests[1].conversation()[2]["content"].as_array().expect("results").clone();
     assert_eq!(results[0]["content"], "Plan updated: 0 of 2 steps finished.");
-    let results = requests[2].body["messages"][4]["content"].as_array().expect("results").clone();
+    let results = requests[2].conversation()[4]["content"].as_array().expect("results").clone();
     assert_eq!(results[0]["content"], "Plan updated: 1 of 2 steps finished.");
     assert_eq!(results[1]["is_error"], true);
 
@@ -1097,6 +1111,7 @@ async fn a_queued_message_is_delivered_with_the_tool_results() {
     let fixture = fixture();
     let server = MockServer::start(vec![
         MockReply::Stream(message_stream(vec![shell("t1", "echo one")], "tool_use")),
+        kairos_llm::testing::report_reply(),
         MockReply::Stream(message_stream(vec![text("Both done.")], "end_turn")),
     ])
     .await;
@@ -1108,14 +1123,14 @@ async fn a_queued_message_is_delivered_with_the_tool_results() {
     assert_eq!(host.still_queued(), 0);
 
     let requests = server.requests();
-    assert_eq!(requests.len(), 2);
-    let messages = requests[1].body["messages"].as_array().expect("messages");
+    assert_eq!(requests.len(), 3, "the shell call, the report, the closing message");
+    let messages = requests[1].conversation();
     assert_eq!(messages.len(), 3, "the message joins the results, no extra turn");
     let content = messages[2]["content"].as_array().expect("content");
     assert_eq!(content[0]["type"], "tool_result");
     assert_eq!(content[1]["text"], "Also mention the date");
     // The first request was sent before the message existed in the conversation.
-    assert_eq!(requests[0].body["messages"].as_array().expect("messages").len(), 1);
+    assert_eq!(requests[0].conversation().len(), 1);
 }
 
 #[tokio::test]
@@ -1133,13 +1148,13 @@ async fn a_queued_message_after_a_plain_answer_is_a_new_turn() {
     assert_eq!(report.outcome, Outcome::Completed { answer: "Second answer.".to_owned() });
     assert_eq!(report.turns, 2);
 
-    let messages = server.requests()[1].body["messages"].as_array().expect("messages").clone();
+    let messages = server.requests()[1].conversation();
     assert_eq!(messages.len(), 3);
     assert_eq!(messages[1]["role"], "assistant");
     assert_eq!(messages[2]["role"], "user");
     assert_eq!(messages[2]["content"][0]["text"], "One more thing");
     let transcript = Transcript::load(&report.task_dir).expect("transcript");
-    assert_eq!(transcript.messages.len(), 4, "saved with the delivered message");
+    assert_eq!(transcript.messages.len(), 5, "saved with the delivered message and the clock note");
 }
 
 #[tokio::test]
@@ -1165,6 +1180,7 @@ async fn two_turn_transcript(fixture: &Fixture) -> Transcript {
     let host = TestHost::allowing();
     let first = MockServer::start(vec![
         MockReply::Stream(message_stream(vec![shell("t1", "echo made")], "tool_use")),
+        kairos_llm::testing::report_reply(),
         MockReply::Stream(message_stream(vec![text("Made it.")], "end_turn")),
     ])
     .await;
@@ -1181,6 +1197,7 @@ async fn two_turn_transcript(fixture: &Fixture) -> Transcript {
     let transcript = Transcript::load(&report.task_dir).expect("transcript");
     let second = MockServer::start(vec![
         MockReply::Stream(message_stream(vec![shell("t2", "echo more")], "tool_use")),
+        kairos_llm::testing::report_reply(),
         MockReply::Stream(message_stream(vec![text("More.")], "end_turn")),
     ])
     .await;
@@ -1224,7 +1241,7 @@ async fn run_resume(fixture: &Fixture, resume: agent::Resume) -> (MockServer, ag
 async fn regenerating_drops_the_last_turn_and_keeps_earlier_ones() {
     let fixture = fixture();
     let transcript = two_turn_transcript(&fixture).await;
-    assert_eq!(transcript.messages.len(), 8);
+    assert_eq!(transcript.messages.len(), 13);
     let turns_before = transcript.turns;
     let cost_before = transcript.cost_usd;
 
@@ -1233,17 +1250,17 @@ async fn regenerating_drops_the_last_turn_and_keeps_earlier_ones() {
     assert!(!rewound.first);
     let (server, report) = run_resume(&fixture, rewound.resume).await;
 
-    let messages = server.requests()[0].body["messages"].as_array().expect("messages").clone();
+    let messages = server.requests()[0].conversation();
     // Earlier turns intact; the superseded turn (its tool call included) is gone.
-    assert_eq!(messages.len(), 5, "{messages:#?}");
+    assert_eq!(messages.len(), 7, "{messages:#?}");
     assert_eq!(messages[0]["content"][0]["text"], "Make it");
     assert_eq!(
         messages[1]["content"].as_array().expect("blocks").last().expect("block")["id"],
         "t1"
     );
     assert_eq!(messages[2]["content"][0]["type"], "tool_result");
-    assert_eq!(messages[3]["content"][0]["text"], "Made it.");
-    assert_eq!(messages[4]["content"][0]["text"], "Add more");
+    assert_eq!(messages[5]["content"][0]["text"], "Made it.");
+    assert_eq!(messages[6]["content"][0]["text"], "Add more");
     assert!(!serde_json::to_string(&messages).expect("json").contains("t2"));
     // Turns and cost so far still count.
     assert_eq!(report.turns, turns_before + 1);
@@ -1256,6 +1273,7 @@ async fn editing_the_first_prompt_restarts_from_an_empty_conversation() {
     let host = TestHost::allowing();
     let first = MockServer::start(vec![
         MockReply::Stream(message_stream(vec![shell("t1", "echo made")], "tool_use")),
+        kairos_llm::testing::report_reply(),
         MockReply::Stream(message_stream(vec![text("Made it.")], "end_turn")),
     ])
     .await;
@@ -1275,7 +1293,7 @@ async fn editing_the_first_prompt_restarts_from_an_empty_conversation() {
     assert!(rewound.first);
     assert_eq!(rewound.text, "Make it");
     let (server, _) = run_resume(&fixture, rewound.resume).await;
-    let messages = server.requests()[0].body["messages"].as_array().expect("messages").clone();
+    let messages = server.requests()[0].conversation();
     assert_eq!(messages.len(), 1);
     assert_eq!(messages[0]["content"][0]["text"], "Make something else");
 }
@@ -1285,6 +1303,7 @@ async fn a_steering_message_inside_the_tool_results_can_be_edited() {
     let fixture = fixture();
     let server = MockServer::start(vec![
         MockReply::Stream(message_stream(vec![shell("t1", "echo one")], "tool_use")),
+        kairos_llm::testing::report_reply(),
         MockReply::Stream(message_stream(vec![text("Done.")], "end_turn")),
     ])
     .await;
@@ -1297,7 +1316,7 @@ async fn a_steering_message_inside_the_tool_results_can_be_edited() {
     assert_eq!(rewound.text, "Use bullet points");
     assert!(!rewound.first);
     let (server, _) = run_resume(&fixture, rewound.resume).await;
-    let messages = server.requests()[0].body["messages"].as_array().expect("messages").clone();
+    let messages = server.requests()[0].conversation();
     assert_eq!(messages.len(), 3, "the call keeps its result");
     let content = messages[2]["content"].as_array().expect("content");
     assert_eq!(content.len(), 2);
@@ -1349,8 +1368,47 @@ async fn a_title_is_one_small_request_and_counts_in_the_ledger() {
     assert_eq!(body["model"], "claude-haiku-5-5");
     assert!(body["max_tokens"].as_u64().expect("max_tokens") <= 100);
     assert!(body.get("tools").is_none_or(|tools| tools.as_array().is_some_and(Vec::is_empty)));
-    assert_eq!(body["messages"][0]["content"][0]["text"], "영수증을 읽고 월별 지출을 정리해줘");
+    assert_eq!(conversation(body)[0]["content"][0]["text"], "영수증을 읽고 월별 지출을 정리해줘");
     assert!(ledger.today() > 0.0, "the request is counted");
+}
+
+#[tokio::test]
+async fn a_small_request_never_spends_its_limit_on_thinking() {
+    // Thinking tokens count toward `max_tokens`; a reply that thinks past it is empty.
+    for (model, thinking, effort_low) in [
+        ("claude-haiku-5-5", json!({"type": "disabled"}), true),
+        ("claude-sonnet-5-5", json!({"type": "between_tools"}), true),
+        ("claude-opus-5-5", Value::Null, true),
+        ("claude-haiku-4-5", json!({"type": "disabled"}), false),
+    ] {
+        let fixture = fixture();
+        let server = MockServer::start(vec![MockReply::Stream(message_stream(
+            vec![text("제목")],
+            "end_turn",
+        ))])
+        .await;
+        let title = agent::title::generate(
+            &client(&server),
+            model,
+            "영수증 정리",
+            &title_ledger(&fixture),
+            20.0,
+        )
+        .await;
+        assert_eq!(title.as_deref(), Some("제목"), "{model}");
+        let body = &server.requests()[0].body;
+        assert_eq!(body["thinking"], thinking, "{model}");
+        assert_eq!(body["output_config"]["effort"] == "low", effort_low, "{model}");
+        let room = body["max_tokens"].as_u64().expect("max_tokens");
+        if thinking.is_null() && effort_low {
+            assert!(
+                room > 64,
+                "{model}: thinking cannot be switched off, so it needs room: {room}"
+            );
+        } else {
+            assert_eq!(room, 64, "{model}");
+        }
+    }
 }
 
 #[tokio::test]
@@ -1415,6 +1473,7 @@ async fn the_notify_tool_reaches_the_host_cleaned_and_limited() {
             vec![note("n4", json!({"title": long.clone(), "body": long}))],
             "tool_use",
         )),
+        kairos_llm::testing::report_reply(),
         MockReply::Stream(message_stream(vec![text("All done.")], "end_turn")),
     ])
     .await;
@@ -1428,7 +1487,7 @@ async fn the_notify_tool_reaches_the_host_cleaned_and_limited() {
     assert!(
         requests[0].body["tools"].as_array().expect("tools").iter().any(|t| t["name"] == "notify")
     );
-    let results = requests[1].body["messages"][2]["content"].as_array().expect("results").clone();
+    let results = requests[1].conversation()[2]["content"].as_array().expect("results").clone();
     assert_eq!(results[0]["content"], "The user was notified.");
     assert!(results[0].get("is_error").is_none_or(|v| v == false));
     assert_eq!(results[1]["is_error"], true);
@@ -1441,6 +1500,6 @@ async fn the_notify_tool_reaches_the_host_cleaned_and_limited() {
     assert_eq!(notices.len(), 1, "{notices:?}");
     assert!(notices[0].contains("Half way there") && notices[0].contains("Built 3 of 6 files"));
     // The next note came in the following turn, but still inside the minimum gap.
-    let later = requests[2].body["messages"][4]["content"].as_array().expect("results").clone();
+    let later = requests[2].conversation()[4]["content"].as_array().expect("results").clone();
     assert_eq!(later[0]["is_error"], true);
 }

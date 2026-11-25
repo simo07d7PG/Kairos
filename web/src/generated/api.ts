@@ -17,7 +17,7 @@ path: string,
  */
 relative: string, size: number, };
 
-export type Status = "running" | "waiting_approval" | "waiting_answer" | "completed" | "refused" | "budget_exceeded" | "turn_limit" | "failed" | "stopped" | "interrupted";
+export type Status = "running" | "waiting_approval" | "waiting_answer" | "completed" | "partial" | "blocked" | "needs_confirmation" | "refused" | "budget_exceeded" | "turn_limit" | "failed" | "stopped" | "interrupted";
 
 export type TaskSummary = { id: string, 
 /**
@@ -55,6 +55,16 @@ export type PlanStatus = "pending" | "in_progress" | "done" | "skipped";
 export type PlanStep = { text: string, status: PlanStatus, };
 
 export type QueuedMessage = { id: number, text: string, attachments: Array<AttachmentInfo>, };
+
+export type ReportState = "done" | "partial" | "blocked";
+
+export type MismatchView = { 
+/**
+ * `missing_file`, `untouched_file`, `unlisted_change` or `pending_with_done`.
+ */
+kind: string, detail: string, };
+
+export type ReportView = { status: ReportState, did: string, evidence: Array<string>, not_verified: Array<string>, pending: Array<string>, files: Array<string>, mismatches: Array<MismatchView>, };
 
 export type HelperLabel = { id: number, title: string, };
 
@@ -96,7 +106,16 @@ can_restore: boolean, } | { "type": "tamper_resolved", id: number, outcome: stri
 /**
  * What the whole conversation has cost, helpers included.
  */
-total_usd: number, } | { "type": "helper_finished", helper: number, status: HelperEnd, report: string, cost_usd: number, turns: number, } | { "type": "finished", status: Status, message: string, answer: string | null, transcript: string | null, };
+total_usd: number, } | { "type": "helper_finished", helper: number, status: HelperEnd, report: string, cost_usd: number, turns: number, } | { "type": "finished", status: Status, message: string, answer: string | null, transcript: string | null, 
+/**
+ * What the run reported about its work, with what the checks found.
+ */
+report: ReportView | null, 
+/**
+ * Why the run needs confirmation (`no_report`, `mismatch`, `question`,
+ * `context_window`, `early_stop`, `empty`).
+ */
+reason: string | null, };
 
 export type TaskSnapshot = { task: TaskSummary, events: Array<TaskEvent>, 
 /**

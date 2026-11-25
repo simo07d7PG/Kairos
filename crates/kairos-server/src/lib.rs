@@ -686,7 +686,7 @@ fn full_info(state: &AppState) -> Info {
         memory: toolbox.memory.is_some(),
         skills: toolbox.skills.is_some(),
         desktop_supported: tasks.desktop_supported(),
-        models: kairos_llm::pricing::KNOWN_MODELS.iter().map(|m| (*m).to_owned()).collect(),
+        models: kairos_llm::models::current().offered(),
         memory_max_bytes: kairos_tools::memory::MAX_FILE_BYTES,
         skill_max_bytes: kairos_tools::skills::MAX_BODY_BYTES,
         skill_max_description: kairos_tools::skills::MAX_DESCRIPTION_CHARS,

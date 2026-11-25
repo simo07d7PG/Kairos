@@ -357,7 +357,7 @@ async fn a_task_starts_with_attachments_in_its_folder_and_in_the_request() {
     assert_eq!(fs::read_to_string(folder.join("notes.txt")).expect("txt"), "hello");
     assert_eq!(fs::read_dir(fixture.data().join("uploads")).expect("uploads").count(), 0);
 
-    let content = server.requests()[0].body["messages"][0]["content"].clone();
+    let content = server.requests()[0].conversation()[0]["content"].clone();
     let content = content.as_array().expect("content");
     assert_eq!(content[0]["text"], "Describe these");
     let listing = content[1]["text"].as_str().expect("note");
@@ -398,7 +398,7 @@ async fn follow_ups_carry_attachments_and_names_stay_unique() {
     assert_eq!(fs::read_to_string(folder.join("data.csv")).expect("old"), "a,b\n1,2\n");
     assert_eq!(fs::read_to_string(folder.join("data (2).csv")).expect("new"), "c,d\n");
 
-    let last = server.requests()[1].body["messages"][2]["content"].clone();
+    let last = server.requests()[1].conversation()[2]["content"].clone();
     assert_eq!(last[0]["text"], "Now this");
     assert!(last[1]["text"].as_str().expect("note").contains("data (2).csv"));
     assert_eq!(last[2]["type"], "image");
@@ -618,6 +618,7 @@ async fn the_files_a_run_changed_are_listed_before_it_finishes() {
     });
     let server = MockServer::start(vec![
         MockReply::Stream(message_stream(vec![create], "tool_use")),
+        kairos_llm::testing::report_reply(),
         done_reply("Wrote report.md."),
     ])
     .await;

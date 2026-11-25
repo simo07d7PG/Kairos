@@ -99,6 +99,8 @@ export type {
   EditBody,
   TaskPatch,
   Status,
+  MismatchView,
+  ReportView,
   TaskEvent,
   TaskSnapshot,
   TaskSummary,

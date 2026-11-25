@@ -41,8 +41,9 @@ use crate::{
         ImportSkill, Skipped,
     },
     tasks::{
-        HelperEnd, HelperLabel, PlanStatus, PlanStep, QueuedMessage, Status, TaskEvent,
-        TaskOptions, TaskOrigin, TaskPatch, TaskSnapshot, TaskSummary,
+        HelperEnd, HelperLabel, MismatchView, PlanStatus, PlanStep, QueuedMessage, ReportState,
+        ReportView, Status, TaskEvent, TaskOptions, TaskOrigin, TaskPatch, TaskSnapshot,
+        TaskSummary,
     },
 };
 
@@ -65,6 +66,9 @@ fn render() -> String {
         PlanStatus::decl(&cfg),
         PlanStep::decl(&cfg),
         QueuedMessage::decl(&cfg),
+        ReportState::decl(&cfg),
+        MismatchView::decl(&cfg),
+        ReportView::decl(&cfg),
         HelperLabel::decl(&cfg),
         HelperEnd::decl(&cfg),
         TaskEvent::decl(&cfg),

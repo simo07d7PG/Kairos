@@ -11,6 +11,7 @@
 
 mod client;
 mod error;
+pub mod models;
 pub mod pricing;
 mod sse;
 mod stream;

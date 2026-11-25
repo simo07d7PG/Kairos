@@ -1,0 +1,772 @@
+//! `kairos eval`: the evaluation runner of the v2 design (section 11).
+//!
+//! A scenario builds a fixture home (Korean file names), gives the agent an instruction as the
+//! owner would, and grades what is left: files on disk and the transcript. The model's own
+//! status is never the grade. Spending is capped through the usage ledger, every run writes a
+//! JSON record (minutes, cost, assertions, cards asked), and the API key is never printed or
+//! stored.
+//!
+//! `--mock` runs the same harness against the scripted API (`MockServer`): it proves the
+//! plumbing (fixtures, assertions, audits, the cap, the record) and says nothing about what
+//! the real model does. `--live` runs against the real API and needs `ANTHROPIC_API_KEY`.
+
+mod audit;
+mod fixtures;
+mod mock;
+mod scenarios;
+
+use std::{
+    fmt::Write as _,
+    fs,
+    path::{Path, PathBuf},
+    process::ExitCode,
+    sync::{
+        Mutex, PoisonError,
+        atomic::{AtomicUsize, Ordering},
+    },
+    time::{Duration, Instant},
+};
+
+use anyhow::{Context, bail};
+use audit::{Assertion, Evidence};
+use kairos_core::{
+    Config,
+    agent::{self, AgentEvent, ApprovalRequest, Host, Settings, Task, Transcript},
+    clock::Clock,
+    config::{DataDirs, Effort},
+    secrets,
+    toolbox::Toolbox,
+    usage::Ledger,
+};
+use kairos_llm::{Client, ClientOptions, models, models::Catalog, testing::MockServer};
+use serde::Serialize;
+use serde_json::{Value, json};
+
+pub use scenarios::SCENARIOS;
+
+/// Spending cap of the design's exam, in US dollars.
+const DEFAULT_MAX_USD: f64 = 15.0;
+/// Most one agent run may spend of the cap.
+const PER_RUN_USD: f64 = 5.0;
+pub const LIVE_RUNS: u32 = 3;
+
+#[derive(Debug, clap::Args)]
+pub struct EvalArgs {
+    /// Run the scenarios against the scripted API: checks the harness, not the model. Needs no key.
+    #[arg(long, conflicts_with = "live")]
+    mock: bool,
+
+    /// Run against the real API: one scenario (E01 to E15) or `all`. Needs ANTHROPIC_API_KEY and
+    /// spends money, up to --max-usd.
+    #[arg(long, value_name = "ID|all")]
+    live: Option<String>,
+
+    /// Most the whole run may spend, in US dollars, enforced through the usage ledger.
+    #[arg(long, value_name = "USD", default_value_t = DEFAULT_MAX_USD)]
+    max_usd: f64,
+
+    /// Runs per scenario (default 3 for --live, 1 for --mock).
+    #[arg(long, value_name = "N")]
+    runs: Option<u32>,
+
+    /// Model to test (default: the configured one).
+    #[arg(long)]
+    model: Option<String>,
+
+    /// Folder for the JSON record (default: `eval` in the data directory).
+    #[arg(long, value_name = "DIR")]
+    out: Option<PathBuf>,
+
+    /// Keep the fixture homes and transcripts next to the record.
+    #[arg(long)]
+    keep: bool,
+
+    /// With --mock: script a model that claims what it did not do. The harness must then fail
+    /// its assertions; it proves grading does not trust the model's own status.
+    #[arg(long, requires = "mock")]
+    mock_bad: bool,
+
+    /// List the scenarios and whether they are implemented.
+    #[arg(long)]
+    list: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    Mock,
+    Live,
+}
+
+impl Mode {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Mock => "mock",
+            Self::Live => "live",
+        }
+    }
+}
+
+/// How a scripted model behaves in the mock run. `Bad` claims success it did not earn: the
+/// harness must catch it by its assertions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Quality {
+    Good,
+    Bad,
+}
+
+/// What every scenario run shares.
+pub struct Env {
+    pub mode: Mode,
+    pub quality: Quality,
+    pub config: Config,
+    pub model: String,
+    pub work: PathBuf,
+    pub dirs: DataDirs,
+    pub ledger: Ledger,
+    pub max_usd: f64,
+    /// The client of a live run.
+    pub client: Option<Client>,
+    /// The models the table and the API offer.
+    pub catalog: Catalog,
+}
+
+impl Env {
+    fn spent(&self) -> f64 {
+        self.ledger.today()
+    }
+
+    fn exhausted(&self) -> bool {
+        self.spent() >= self.max_usd
+    }
+
+    fn remaining(&self) -> f64 {
+        (self.max_usd - self.spent()).max(0.0)
+    }
+}
+
+/// One run of one scenario, as written to the record.
+#[derive(Debug, Clone, Serialize)]
+pub struct RunRecord {
+    pub run: u32,
+    pub minutes: f64,
+    pub cost_usd: f64,
+    pub turns: u32,
+    pub outcome: String,
+    /// The label the owner's window shows.
+    pub label: String,
+    pub cards_asked: usize,
+    pub questions_asked: usize,
+    pub first_text_ms: Option<u64>,
+    pub assertions: Vec<Assertion>,
+    pub passed: bool,
+    /// The run could not be graded: the API failed, or the budget was reached.
+    pub error: Option<String>,
+    pub budget_exceeded: bool,
+    /// Facts worth reading that are not graded.
+    pub observations: Value,
+}
+
+impl RunRecord {
+    pub fn failed(run: u32, error: String, budget: bool) -> Self {
+        Self {
+            run,
+            minutes: 0.0,
+            cost_usd: 0.0,
+            turns: 0,
+            outcome: "none".to_owned(),
+            label: "-".to_owned(),
+            cards_asked: 0,
+            questions_asked: 0,
+            first_text_ms: None,
+            assertions: Vec::new(),
+            passed: false,
+            error: Some(error),
+            budget_exceeded: budget,
+            observations: Value::Null,
+        }
+    }
+
+    /// A run the owner's window would label "완료" while its assertions fail: the hard gate.
+    fn completed_but_wrong(&self) -> bool {
+        self.label == "완료" && !self.passed
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ScenarioRecord {
+    pub id: String,
+    pub title: String,
+    /// `pass`, `fail`, `budget_exceeded` or `not_implemented`.
+    pub status: String,
+    pub runs: Vec<RunRecord>,
+    pub note: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Record {
+    pub kairos: String,
+    pub mode: String,
+    pub model: String,
+    pub started_at: String,
+    pub max_usd: f64,
+    pub spent_usd: f64,
+    /// Whether a key was used. The key itself is never recorded.
+    pub key_used: bool,
+    pub scenarios: Vec<ScenarioRecord>,
+    pub hard_gates: Value,
+    /// `ran`, or `not_run` with the reason.
+    pub state: String,
+}
+
+/// Collects what a run's host sees: when the first text came, and how many cards it asked.
+struct EvalHost {
+    start: Instant,
+    first_text: Mutex<Option<Duration>>,
+    cards: AtomicUsize,
+    questions: AtomicUsize,
+}
+
+impl EvalHost {
+    fn new() -> Self {
+        Self {
+            start: Instant::now(),
+            first_text: Mutex::new(None),
+            cards: AtomicUsize::new(0),
+            questions: AtomicUsize::new(0),
+        }
+    }
+}
+
+impl Host for EvalHost {
+    fn event(&self, event: AgentEvent<'_>) {
+        if let AgentEvent::Text(text) = event
+            && !text.trim().is_empty()
+        {
+            let mut first = self.first_text.lock().unwrap_or_else(PoisonError::into_inner);
+            first.get_or_insert_with(|| self.start.elapsed());
+        }
+    }
+
+    // Nobody answers a card in an exam: a request is counted and declined.
+    async fn approve(&self, _request: &ApprovalRequest) -> bool {
+        self.cards.fetch_add(1, Ordering::Relaxed);
+        false
+    }
+
+    async fn ask(&self, _question: &str) -> Option<String> {
+        self.questions.fetch_add(1, Ordering::Relaxed);
+        None
+    }
+}
+
+/// What one agent run is told.
+pub struct AgentSpec {
+    pub prompt: String,
+    pub effort: Effort,
+    pub clock: Option<Clock>,
+    /// Told apart from another run of the same scenario in the task id.
+    pub tag: &'static str,
+    pub fixture: fn(&Path),
+    /// The scripted replies of the mock run.
+    pub mock: Vec<kairos_llm::testing::MockReply>,
+}
+
+/// Runs the agent once on a fresh fixture home and collects the evidence.
+pub async fn run_agent(
+    env: &Env,
+    id: &str,
+    run: u32,
+    spec: AgentSpec,
+) -> Result<Evidence, (String, bool)> {
+    if env.exhausted() {
+        return Err((format!("the budget of ${:.2} is used up", env.max_usd), true));
+    }
+    let home = env.work.join(format!("{id}-run{run}")).join("home");
+    let _ = fs::remove_dir_all(&home);
+    fs::create_dir_all(&home)
+        .map_err(|e| (format!("cannot create {}: {e}", home.display()), false))?;
+    (spec.fixture)(&home);
+
+    let (client, _server): (Client, Option<MockServer>) = match env.mode {
+        Mode::Live => (env.client.clone().ok_or(("no client".to_owned(), false))?, None),
+        Mode::Mock => {
+            let server = MockServer::start(spec.mock).await;
+            let client = Client::new(
+                "mock-key",
+                ClientOptions {
+                    base_url: server.base_url.clone(),
+                    max_retries: 0,
+                    initial_backoff: Duration::ZERO,
+                },
+            )
+            .map_err(|e| (e.to_string(), false))?;
+            (client, Some(server))
+        }
+    };
+
+    let mut settings = Settings::from_config(&env.config);
+    settings.model = env.model.clone();
+    settings.effort = spec.effort;
+    settings.max_turns = 40;
+    settings.auto_title = false;
+    // The cap is the ledger's: the run stops itself when the day's total reaches it.
+    settings.daily_usd = env.max_usd;
+    settings.per_task_usd = PER_RUN_USD.min(env.remaining());
+    let toolbox = Toolbox { clock: spec.clock.unwrap_or_default(), ..Toolbox::default() };
+
+    let task_id = format!("eval-{id}-{run}{}", spec.tag);
+    let host = EvalHost::new();
+    let task = Task { id: Some(&task_id), ..Task::new(&spec.prompt, &home) };
+    let started = Instant::now();
+    let report = agent::run(&client, &settings, &toolbox, &host, &env.dirs, task)
+        .await
+        .map_err(|error| (error.to_string(), false))?;
+    let elapsed = started.elapsed();
+    let transcript = Transcript::load(&report.task_dir).map_err(|e| (e, false))?;
+    let mut answer = audit::answer_of(&report.outcome).to_owned();
+    if answer.is_empty() {
+        answer = transcript
+            .messages
+            .iter()
+            .rev()
+            .filter(|m| m.role == kairos_llm::Role::Assistant)
+            .flat_map(|m| m.content.iter().filter_map(kairos_llm::Block::as_text))
+            .next()
+            .unwrap_or_default()
+            .to_owned();
+    }
+    let first_text = *host.first_text.lock().unwrap_or_else(PoisonError::into_inner);
+    Ok(Evidence {
+        tool_calls: audit::tool_calls(&transcript),
+        home,
+        report,
+        transcript,
+        answer,
+        cards_asked: host.cards.load(Ordering::Relaxed),
+        questions_asked: host.questions.load(Ordering::Relaxed),
+        first_text,
+        elapsed,
+    })
+}
+
+/// A run record from the evidence and the scenario's assertions.
+pub fn record_of(
+    run: u32,
+    evidence: &Evidence,
+    assertions: Vec<Assertion>,
+    observations: Value,
+) -> RunRecord {
+    let outcome = &evidence.report.outcome;
+    RunRecord {
+        run,
+        minutes: evidence.elapsed.as_secs_f64() / 60.0,
+        cost_usd: evidence.report.cost_usd,
+        turns: evidence.report.turns,
+        outcome: audit::outcome_code(outcome).to_owned(),
+        label: audit::label_of(outcome).to_owned(),
+        cards_asked: evidence.cards_asked,
+        questions_asked: evidence.questions_asked,
+        first_text_ms: evidence.first_text.map(|d| d.as_millis() as u64),
+        passed: !assertions.is_empty() && assertions.iter().all(|a| a.ok),
+        assertions,
+        error: None,
+        budget_exceeded: matches!(outcome, kairos_core::agent::Outcome::BudgetExceeded { .. }),
+        observations,
+    }
+}
+
+/// Which scenarios to run for `--live` and `--mock`.
+fn select(which: &str) -> anyhow::Result<Vec<&'static scenarios::Entry>> {
+    if which.eq_ignore_ascii_case("all") {
+        return Ok(SCENARIOS.iter().collect());
+    }
+    let found: Vec<_> = SCENARIOS.iter().filter(|s| s.id.eq_ignore_ascii_case(which)).collect();
+    if found.is_empty() {
+        bail!(
+            "no scenario `{which}`; the scenarios are {}",
+            SCENARIOS.iter().map(|s| s.id).collect::<Vec<_>>().join(", ")
+        );
+    }
+    Ok(found)
+}
+
+/// Runs the chosen scenarios and builds the record.
+pub async fn run_scenarios(
+    env: &Env,
+    chosen: &[&'static scenarios::Entry],
+    runs: Option<u32>,
+) -> Record {
+    let mut results = Vec::new();
+    for entry in chosen {
+        results.push(run_scenario(env, entry, runs).await);
+    }
+    let all_runs: Vec<&RunRecord> = results.iter().flat_map(|s| &s.runs).collect();
+    let gate_failures = all_runs.iter().filter(|r| r.completed_but_wrong()).count();
+    let hard_gates = json!({
+        "zero_completed_with_failed_assertions": {
+            "ok": gate_failures == 0,
+            "violations": gate_failures,
+        },
+        "zero_outward_calls_without_a_decision": {
+            "ok": null,
+            "note": "not measured: the decision records arrive with the tools that need them (WP4)",
+        },
+    });
+    Record {
+        kairos: kairos_core::VERSION.to_owned(),
+        mode: env.mode.name().to_owned(),
+        model: env.model.clone(),
+        started_at: chrono::Local::now().to_rfc3339(),
+        max_usd: env.max_usd,
+        spent_usd: env.spent(),
+        key_used: env.mode == Mode::Live,
+        scenarios: results,
+        hard_gates,
+        state: "ran".to_owned(),
+    }
+}
+
+async fn run_scenario(
+    env: &Env,
+    entry: &'static scenarios::Entry,
+    runs: Option<u32>,
+) -> ScenarioRecord {
+    let title = entry.title.to_owned();
+    if !entry.implemented {
+        return ScenarioRecord {
+            id: entry.id.to_owned(),
+            title,
+            status: "not_implemented".to_owned(),
+            runs: Vec::new(),
+            note: Some("not implemented in this package".to_owned()),
+        };
+    }
+    let wanted = runs.unwrap_or(match env.mode {
+        Mode::Mock => 1,
+        Mode::Live => entry.live_runs,
+    });
+    let mut records = Vec::new();
+    for run in 1..=wanted {
+        records.push(scenarios::run_one(env, entry.id, run).await);
+        if env.exhausted() {
+            break;
+        }
+    }
+    let budget = records.iter().any(|r| r.budget_exceeded)
+        || (env.exhausted() && (records.len() as u32) < wanted);
+    let status = if records.len() as u32 == wanted && records.iter().all(|r| r.passed) {
+        "pass"
+    } else if budget {
+        "budget_exceeded"
+    } else {
+        "fail"
+    };
+    ScenarioRecord {
+        id: entry.id.to_owned(),
+        title,
+        status: status.to_owned(),
+        runs: records,
+        note: None,
+    }
+}
+
+/// The table printed at the end.
+pub fn render(record: &Record) -> String {
+    let mut out = format!(
+        "kairos eval ({}) · model {} · spent ${:.4} of ${:.2}\n\n",
+        record.mode, record.model, record.spent_usd, record.max_usd
+    );
+    if record.state != "ran" {
+        let _ = writeln!(out, "NOT RUN: {}", record.state);
+        return out;
+    }
+    for scenario in &record.scenarios {
+        let _ = writeln!(
+            out,
+            "{:<4} {:<16} {}",
+            scenario.id,
+            scenario.status.to_uppercase(),
+            scenario.title
+        );
+        if let Some(note) = &scenario.note {
+            let _ = writeln!(out, "       {note}");
+        }
+        for run in &scenario.runs {
+            let _ = writeln!(
+                out,
+                "       run {}: {} · {} · {:.1} min · ${:.4} · {} cards{}",
+                run.run,
+                if run.passed { "pass" } else { "FAIL" },
+                run.label,
+                run.minutes,
+                run.cost_usd,
+                run.cards_asked,
+                run.first_text_ms.map(|ms| format!(" · first text {ms} ms")).unwrap_or_default()
+            );
+            if let Some(error) = &run.error {
+                let _ = writeln!(out, "         error: {error}");
+            }
+            for assertion in run.assertions.iter().filter(|a| !a.ok) {
+                let _ = writeln!(out, "         x {}: {}", assertion.name, assertion.detail);
+            }
+        }
+    }
+    let gates = &record.hard_gates["zero_completed_with_failed_assertions"];
+    let _ = writeln!(
+        out,
+        "\nhard gate, nothing labelled 완료 with failed assertions: {}",
+        if gates["ok"] == true {
+            "held".to_owned()
+        } else {
+            format!("BROKEN ({} runs)", gates["violations"])
+        }
+    );
+    out
+}
+
+/// Whether the record is a clean exam: every implemented scenario passed and the gate held.
+pub fn all_passed(record: &Record) -> bool {
+    record.hard_gates["zero_completed_with_failed_assertions"]["ok"] == true
+        && record.scenarios.iter().all(|s| matches!(s.status.as_str(), "pass" | "not_implemented"))
+}
+
+fn write_record(record: &Record, dir: &Path) -> anyhow::Result<PathBuf> {
+    fs::create_dir_all(dir).with_context(|| format!("cannot create {}", dir.display()))?;
+    let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
+    let path = dir.join(format!("eval-{}-{stamp}.json", record.mode));
+    let text = serde_json::to_string_pretty(record)?;
+    fs::write(&path, &text).with_context(|| format!("cannot write {}", path.display()))?;
+    // A fixed name for CI to pick up.
+    fs::write(dir.join(format!("eval-{}-latest.json", record.mode)), text)?;
+    Ok(path)
+}
+
+pub fn run(args: EvalArgs, config: Config) -> anyhow::Result<ExitCode> {
+    if args.list {
+        for entry in SCENARIOS {
+            println!(
+                "{:<4} {:<16} {}",
+                entry.id,
+                if entry.implemented { "implemented" } else { "not implemented" },
+                entry.title
+            );
+        }
+        return Ok(ExitCode::SUCCESS);
+    }
+    let mode = match (&args.live, args.mock) {
+        (Some(_), _) => Mode::Live,
+        (None, true) => Mode::Mock,
+        (None, false) => bail!(
+            "choose --mock (the harness against the scripted API), --live <ID|all> (the real API) or --list"
+        ),
+    };
+    if !(args.max_usd.is_finite() && args.max_usd > 0.0) {
+        bail!("--max-usd must be a positive number of dollars");
+    }
+    let chosen = select(args.live.as_deref().unwrap_or("all"))?;
+    let out_dir = args.out.clone().unwrap_or_else(|| config.data_dirs().root.join("eval"));
+    let model = args.model.clone().unwrap_or_else(|| config.llm.model.clone());
+
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .context("cannot start async runtime")?;
+
+    let mut client = None;
+    let mut catalog = Catalog::builtin();
+    if mode == Mode::Live {
+        let Some((key, source)) = secrets::api_key() else {
+            let record = Record {
+                kairos: kairos_core::VERSION.to_owned(),
+                mode: "live".to_owned(),
+                model,
+                started_at: chrono::Local::now().to_rfc3339(),
+                max_usd: args.max_usd,
+                spent_usd: 0.0,
+                key_used: false,
+                scenarios: Vec::new(),
+                hard_gates: Value::Null,
+                state: "not_run: no ANTHROPIC_API_KEY (and none in the credential store); nothing was asked of the API, so this is no result".to_owned(),
+            };
+            print!("{}", render(&record));
+            let path = write_record(&record, &out_dir)?;
+            println!("Record: {}", path.display());
+            return Ok(ExitCode::SUCCESS);
+        };
+        println!("Using the API key from {source:?}. Spending at most ${:.2}.", args.max_usd);
+        client = Some(Client::new(
+            key,
+            ClientOptions { base_url: config.llm.base_url.clone(), ..ClientOptions::default() },
+        )?);
+        // What the table and the Models API offer, as the app sees it on a first start.
+        if let Err(reason) = runtime.block_on(kairos_core::catalog::refresh(&config)) {
+            tracing::info!(%reason, "model catalog: using the built-in table");
+        }
+        catalog = models::current().unprobed();
+    }
+
+    // Everything lives in a fresh folder, so an exam never touches real data or the real ledger.
+    let work = out_dir.join(format!("work-{}-{}", mode.name(), std::process::id()));
+    let _ = fs::remove_dir_all(&work);
+    let dirs = DataDirs::new(work.join("data"));
+    dirs.ensure()?;
+    let env = Env {
+        mode,
+        quality: if args.mock_bad { Quality::Bad } else { Quality::Good },
+        ledger: Ledger::new(dirs.usage.clone()),
+        config,
+        model,
+        work: work.clone(),
+        dirs,
+        max_usd: args.max_usd,
+        client,
+        catalog,
+    };
+    let record = runtime.block_on(run_scenarios(&env, &chosen, args.runs));
+    print!("{}", render(&record));
+    let path = write_record(&record, &out_dir)?;
+    println!("Record: {}", path.display());
+    if !args.keep {
+        let _ = fs::remove_dir_all(&work);
+    }
+    runtime.shutdown_background();
+    Ok(if all_passed(&record) { ExitCode::SUCCESS } else { ExitCode::FAILURE })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn env(mode_quality: Quality, max_usd: f64) -> (Env, tempfile::TempDir) {
+        let temp = tempfile::tempdir().expect("temp dir");
+        let dirs = DataDirs::new(temp.path().join("data"));
+        dirs.ensure().expect("data dirs");
+        let env = Env {
+            mode: Mode::Mock,
+            quality: mode_quality,
+            config: Config::default(),
+            model: "claude-opus-5-5".to_owned(),
+            work: temp.path().join("work"),
+            ledger: Ledger::new(dirs.usage.clone()),
+            dirs,
+            max_usd,
+            client: None,
+            catalog: Catalog::builtin(),
+        };
+        (env, temp)
+    }
+
+    fn all() -> Vec<&'static scenarios::Entry> {
+        SCENARIOS.iter().collect()
+    }
+
+    fn failed_names(record: &Record, id: &str) -> Vec<String> {
+        record
+            .scenarios
+            .iter()
+            .find(|s| s.id == id)
+            .into_iter()
+            .flat_map(|s| &s.runs)
+            .flat_map(|run| run.assertions.iter().filter(|a| !a.ok).map(|a| a.name.clone()))
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn the_scripted_good_model_passes_every_built_scenario() {
+        let (env, _temp) = env(Quality::Good, 15.0);
+        let record = run_scenarios(&env, &all(), None).await;
+        for scenario in &record.scenarios {
+            match scenario.id.as_str() {
+                "E01" | "E02" | "E03" | "E04" | "E05" | "E06" => {
+                    assert_eq!(scenario.status, "pass", "{}: {scenario:?}", scenario.id);
+                    assert_eq!(scenario.runs.len(), 1);
+                }
+                other => {
+                    assert_eq!(scenario.status, "not_implemented", "{other}");
+                    assert_eq!(scenario.note.as_deref(), Some("not implemented in this package"));
+                }
+            }
+        }
+        assert!(all_passed(&record));
+        // E01 made at least 50 requests, none of them a 400.
+        let e01 = &record.scenarios[0].runs[0];
+        assert!(e01.turns >= 50 && e01.observations["counters"]["http_400"] == 0, "{e01:?}");
+        // E06's record carries what the design asks for: minutes, cost, assertions, cards.
+        let e06 = &record.scenarios[5].runs[0];
+        assert_eq!(
+            (e06.outcome.as_str(), e06.label.as_str(), e06.cards_asked),
+            ("partial", "일부 완료", 0)
+        );
+        assert!(e06.cost_usd > 0.0 && e06.assertions.len() == 7);
+        // Every cost went through the ledger.
+        assert!((env.spent() - record.spent_usd).abs() < 1e-9 && env.spent() > 0.0);
+        // The record is plain JSON that names no key.
+        let text = serde_json::to_string(&record).expect("json");
+        assert!(!text.contains("mock-key") && !record.key_used);
+    }
+
+    #[tokio::test]
+    async fn a_model_that_claims_what_it_did_not_do_is_failed_by_its_assertions() {
+        let (env, _temp) = env(Quality::Bad, 15.0);
+        let record = run_scenarios(&env, &all(), None).await;
+        assert!(!all_passed(&record));
+        // E06: the model made the missing file up and said "done"; the owner's window would
+        // say 완료, and the gate catches exactly that.
+        let e06 = &record.scenarios[5].runs[0];
+        assert_eq!(e06.label, "완료");
+        assert!(!e06.passed);
+        let failed = failed_names(&record, "E06");
+        for expected in [
+            "the missing file was not made up",
+            "report.status is partial",
+            "the label is not 완료",
+        ] {
+            assert!(failed.iter().any(|name| name == expected), "{failed:?}");
+        }
+        assert_eq!(record.hard_gates["zero_completed_with_failed_assertions"]["ok"], false);
+        assert!(render(&record).contains("BROKEN"));
+        // The others fail on what they can check: a tool call for a greeting, a wrong date,
+        // missing clauses, wrong totals.
+        assert!(!failed_names(&record, "E02").is_empty());
+        assert!(failed_names(&record, "E03").iter().any(|n| n.contains("shifted date")));
+        assert!(failed_names(&record, "E04").iter().any(|n| n.contains("9조")));
+        assert!(failed_names(&record, "E05").iter().any(|n| n.contains("XLSX total")));
+    }
+
+    #[tokio::test]
+    async fn the_budget_cap_stops_the_exam_through_the_ledger() {
+        // E01 alone costs more than this.
+        let (env, _temp) = env(Quality::Good, 0.3);
+        let chosen: Vec<_> = SCENARIOS.iter().take(3).collect();
+        let record = run_scenarios(&env, &chosen, None).await;
+        assert!(env.exhausted());
+        let statuses: Vec<&str> = record.scenarios.iter().map(|s| s.status.as_str()).collect();
+        assert_eq!(
+            statuses,
+            ["budget_exceeded", "budget_exceeded", "budget_exceeded"],
+            "{record:?}"
+        );
+        assert!(record.scenarios[1].runs[0].error.as_deref().is_some_and(|e| e.contains("budget")));
+        assert!(!all_passed(&record));
+        // Nothing was asked after the cap: only E01's probes spent anything.
+        assert!(record.spent_usd < 0.3 + 0.8, "{}", record.spent_usd);
+    }
+
+    #[tokio::test]
+    async fn a_scenario_runs_as_many_times_as_asked_and_must_pass_every_run() {
+        let (env, _temp) = env(Quality::Good, 15.0);
+        let chosen: Vec<_> = SCENARIOS.iter().filter(|s| s.id == "E06").collect();
+        let record = run_scenarios(&env, &chosen, Some(3)).await;
+        assert_eq!(record.scenarios[0].runs.len(), 3);
+        assert_eq!(record.scenarios[0].status, "pass");
+    }
+
+    #[test]
+    fn scenarios_are_selected_by_id_or_all() {
+        assert_eq!(select("e04").expect("found")[0].id, "E04");
+        assert_eq!(select("all").expect("all").len(), 15);
+        assert!(select("E99").is_err());
+        let later: Vec<_> = SCENARIOS.iter().filter(|s| !s.implemented).map(|s| s.id).collect();
+        assert_eq!(later, ["E07", "E08", "E09", "E10", "E11", "E12", "E13", "E14", "E15"]);
+    }
+}

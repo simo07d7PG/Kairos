@@ -90,6 +90,25 @@ impl Client {
         }
     }
 
+    /// GET `path` (with its query) on the API and returns the JSON body. One
+    /// attempt, no streaming; used for the Models API.
+    pub async fn get_json(&self, path: &str) -> Result<Value, LlmError> {
+        let url = format!("{}{path}", self.options.base_url.trim_end_matches('/'));
+        let response = self
+            .http
+            .get(url)
+            .header("x-api-key", &self.api_key)
+            .header("anthropic-version", API_VERSION)
+            .timeout(Duration::from_secs(15))
+            .send()
+            .await
+            .map_err(LlmError::Transport)?;
+        if !response.status().is_success() {
+            return Err(api_error(response).await);
+        }
+        response.json().await.map_err(LlmError::Transport)
+    }
+
     async fn attempt(
         &self,
         body: &Value,

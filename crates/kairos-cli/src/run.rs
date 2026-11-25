@@ -8,7 +8,10 @@ use anstyle::Style;
 use anyhow::{Context, bail};
 use kairos_core::{
     Config,
-    agent::{self, BudgetScope, Outcome, Resume, Settings, Task, Transcript},
+    agent::{
+        self, BudgetScope, ConfirmReason, MismatchKind, Outcome, Resume, Settings, Task,
+        Transcript, WorkReport,
+    },
     config::{Effort, ShellApproval},
     secrets,
     task_lock::TaskLock,
@@ -222,6 +225,10 @@ fn execute(
         .enable_all()
         .build()
         .context("cannot start async runtime")?;
+    // The model table first: the Models API (cached for a day) says what this account can use.
+    if let Err(reason) = runtime.block_on(kairos_core::catalog::refresh(config)) {
+        tracing::info!(%reason, "model catalog: using the built-in table");
+    }
     let toolbox = runtime.block_on(Toolbox::from_config(config));
     describe_toolbox(&toolbox);
     let task =
@@ -257,6 +264,11 @@ fn execute(
     );
     let (headline, code) = match &report.outcome {
         Outcome::Completed { .. } => ("✓ Done".to_owned(), ExitCode::SUCCESS),
+        Outcome::Partial { .. } => ("◐ Partly done".to_owned(), ExitCode::FAILURE),
+        Outcome::Blocked { .. } => ("■ Blocked: it could not go on".to_owned(), ExitCode::FAILURE),
+        Outcome::NeedsConfirmation { reason, .. } => {
+            (format!("? Needs your confirmation: {}", confirm_reason(reason)), ExitCode::FAILURE)
+        }
         Outcome::Refused { category, .. } => (
             format!(
                 "✗ Claude declined this task{}",
@@ -282,10 +294,60 @@ fn execute(
         Outcome::Stopped { reason } => (format!("■ {reason}"), ExitCode::from(130)),
     };
     println!("{BOLD}{headline}{BOLD:#}  {DIM}{footer}{DIM:#}");
+    if let Some(work) = &report.work {
+        print!("{}", describe_report(work));
+    }
     if !matches!(report.outcome, Outcome::Completed { .. } | Outcome::Refused { .. }) {
         println!("{DIM}Continue with `kairos resume {}`{DIM:#}", job.id);
     }
     Ok(code)
+}
+
+/// Why a run needs the owner's confirmation, in a few words.
+fn confirm_reason(reason: &ConfirmReason) -> String {
+    match reason {
+        ConfirmReason::NoReport => "it changed things but gave no report".to_owned(),
+        ConfirmReason::Mismatch => "its report does not match the files".to_owned(),
+        ConfirmReason::Question => "it ended with a question for you".to_owned(),
+        ConfirmReason::ContextWindow => "the context window filled up".to_owned(),
+        ConfirmReason::EarlyStop { stop_reason } => {
+            format!("the model stopped early (stop reason {stop_reason})")
+        }
+        ConfirmReason::Empty => "it ended without saying anything".to_owned(),
+    }
+}
+
+/// The report as plain lines: what it did, what it checked, what it did not, what is left, and
+/// where the harness found it wrong.
+fn describe_report(work: &WorkReport) -> String {
+    let mut out = format!("\nDid: {}\n", work.did);
+    let mut section = |title: &str, items: &[String]| {
+        if !items.is_empty() {
+            out.push_str(&format!("{title}:\n"));
+            for item in items {
+                out.push_str(&format!("  - {item}\n"));
+            }
+        }
+    };
+    section("Evidence", &work.evidence);
+    section("Not verified", &work.not_verified);
+    section("Pending", &work.pending);
+    section("Files", &work.files);
+    let checks: Vec<String> = work
+        .mismatches
+        .iter()
+        .map(|m| {
+            let what = match m.kind {
+                MismatchKind::MissingFile => "listed file does not exist",
+                MismatchKind::UntouchedFile => "listed file was not changed in this run",
+                MismatchKind::UnlistedChange => "file was changed but is not listed",
+                MismatchKind::PendingWithDone => "reported done, but listed as pending",
+            };
+            format!("{what}: {}", m.detail)
+        })
+        .collect();
+    section("Checks that disagree", &checks);
+    out
 }
 
 pub fn first_line(text: &str) -> String {
@@ -347,6 +409,57 @@ fn strip_verbatim(path: PathBuf) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_report_is_printed_plainly_with_what_was_not_checked() {
+        use kairos_core::agent::{Mismatch, ReportStatus};
+        let work = WorkReport {
+            status: ReportStatus::Partial,
+            did: "Renamed two files.".to_owned(),
+            evidence: vec!["ls shows both".to_owned()],
+            not_verified: vec!["the third file".to_owned()],
+            pending: vec!["rename the third".to_owned()],
+            files: vec!["a.txt".to_owned()],
+            mismatches: vec![Mismatch {
+                kind: MismatchKind::MissingFile,
+                detail: "ghost.txt".to_owned(),
+            }],
+        };
+        let text = describe_report(&work);
+        for expected in [
+            "Did: Renamed two files.",
+            "Evidence:\n  - ls shows both",
+            "Not verified:\n  - the third file",
+            "Pending:\n  - rename the third",
+            "Files:\n  - a.txt",
+            "Checks that disagree:\n  - listed file does not exist: ghost.txt",
+        ] {
+            assert!(text.contains(expected), "missing {expected:?} in:\n{text}");
+        }
+        let bare = WorkReport {
+            evidence: vec![],
+            not_verified: vec![],
+            pending: vec![],
+            files: vec![],
+            mismatches: vec![],
+            ..work
+        };
+        assert_eq!(describe_report(&bare), "\nDid: Renamed two files.\n");
+    }
+
+    #[test]
+    fn every_reason_has_a_sentence() {
+        for reason in [
+            ConfirmReason::NoReport,
+            ConfirmReason::Mismatch,
+            ConfirmReason::Question,
+            ConfirmReason::ContextWindow,
+            ConfirmReason::EarlyStop { stop_reason: "stop_sequence".to_owned() },
+            ConfirmReason::Empty,
+        ] {
+            assert!(!confirm_reason(&reason).is_empty());
+        }
+    }
 
     #[test]
     fn first_line_is_trimmed_and_shortened() {

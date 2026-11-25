@@ -138,7 +138,7 @@ fn brief(body: &Value) -> String {
 }
 
 fn message_count(body: &Value) -> usize {
-    body["messages"].as_array().map_or(0, Vec::len)
+    kairos_llm::testing::conversation(body).len()
 }
 
 fn calls(blocks: Vec<Value>) -> MockReply {
@@ -166,7 +166,16 @@ fn remove(file: &str) -> Value {
 async fn helper_approvals_wait_together_and_name_the_helper() {
     let server = MockServer::start_with(|body, _| {
         if !is_helper(body) {
-            return if message_count(body) == 1 { delegate_two() } else { end("Both tidied.") };
+            return if message_count(body) == 1 {
+                delegate_two()
+            } else if kairos_llm::testing::conversation(body)
+                .iter()
+                .any(|m| m["content"].to_string().contains("toolu_report"))
+            {
+                end("Both tidied.")
+            } else {
+                kairos_llm::testing::report_reply()
+            };
         }
         match (brief(body).as_str(), message_count(body)) {
             ("tidy-a", 1) => calls(vec![remove("a.txt")]),

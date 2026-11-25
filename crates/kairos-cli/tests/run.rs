@@ -40,8 +40,8 @@ async fn run_completes_a_task_and_reports() {
             ],
             "tool_use",
         )),
-        MockReply::Stream(message_stream(vec![json!({"type": "text", "text": "report.md를 만들었습니다."})], "end_turn")),
-    ])
+        kairos_llm::testing::report_reply(),
+        MockReply::Stream(message_stream(vec![json!({"type": "text", "text": "report.md를 만들었습니다."})], "end_turn"))])
     .await;
     let config = write_config(temp.path(), &server.base_url);
 
@@ -61,16 +61,16 @@ async fn run_completes_a_task_and_reports() {
         "✓ Created",
         "report.md를 만들었습니다.",
         "✓ Done",
-        "2 turns",
+        "3 turns",
     ] {
         assert!(stdout.contains(expected), "missing {expected:?} in:\n{stdout}");
     }
     assert!(!stdout.contains('\u{1b}'), "NO_COLOR output must not contain escape codes");
 
     let requests = server.requests();
-    assert_eq!(requests.len(), 2);
+    assert_eq!(requests.len(), 3);
     assert_eq!(requests[0].header("x-api-key"), Some("test-key"));
-    assert_eq!(requests[0].body["messages"][0]["content"][0]["text"], "보고서 파일을 만들어줘");
+    assert_eq!(requests[0].conversation()[0]["content"][0]["text"], "보고서 파일을 만들어줘");
 }
 
 #[tokio::test]
@@ -84,8 +84,8 @@ async fn approvals_are_declined_without_a_terminal() {
             vec![json!({"type": "tool_use", "id": "toolu_1", "name": "shell", "input": {"command": "rm keep.txt"}})],
             "tool_use",
         )),
-        MockReply::Stream(message_stream(vec![json!({"type": "text", "text": "Not deleted."})], "end_turn")),
-    ])
+        kairos_llm::testing::report_reply(),
+        MockReply::Stream(message_stream(vec![json!({"type": "text", "text": "Not deleted."})], "end_turn"))])
     .await;
     let config = write_config(temp.path(), &server.base_url);
 

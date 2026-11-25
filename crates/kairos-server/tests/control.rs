@@ -315,6 +315,41 @@ async fn settings_are_validated_per_field_and_nothing_is_written_on_error() {
 }
 
 #[tokio::test]
+async fn a_model_kairos_cannot_build_a_request_for_is_neither_offered_nor_accepted() {
+    let server = MockServer::start(vec![]).await;
+    let fixture = fixture(&server);
+    let (_, view) = api(&fixture.app, "GET", "/api/config", None).await;
+    let offered: Vec<&str> =
+        view["models"].as_array().expect("models").iter().filter_map(Value::as_str).collect();
+    assert!(offered.contains(&"claude-opus-5-5") && offered.contains(&"claude-sonnet-5-5"));
+    assert!(!offered.contains(&"claude-haiku-4-5"), "Haiku 4.5 takes only manual thinking budgets");
+    let (_, info) = api(&fixture.app, "GET", "/api/info", None).await;
+    assert!(!info["models"].as_array().expect("models").iter().any(|m| m == "claude-haiku-4-5"));
+
+    for key in ["llm.model", "agents.model"] {
+        let (status, body) = api(
+            &fixture.app,
+            "PUT",
+            "/api/config",
+            Some(json!({"values": {key: "claude-haiku-4-5"}})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{key}");
+        assert!(body["fields"][key].as_str().expect("message").contains("지원하지 않습니다"));
+    }
+    assert!(!fixture.config_file().exists());
+    // A model nobody described is allowed (a new release), as is a small model of any kind.
+    let (status, _) = api(
+        &fixture.app,
+        "PUT",
+        "/api/config",
+        Some(json!({"values": {"llm.model": "claude-future-9", "llm.small_model": "claude-haiku-4-5"}})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+}
+
+#[tokio::test]
 async fn settings_create_the_file_keep_comments_and_other_keys_and_reset_to_defaults() {
     let server = MockServer::start(vec![]).await;
     let fixture = fixture(&server);
@@ -1111,12 +1146,16 @@ async fn answer_approval(app: &Router, id: &str, body: Value) -> (StatusCode, Va
 async fn an_always_allow_rule_is_offered_stored_used_logged_and_deleted() {
     let server = MockServer::start(vec![
         shell_reply("toolu_1", "git push origin main"),
+        kairos_llm::testing::report_reply(),
         text_reply("pushed"),
         shell_reply("toolu_2", "git push origin main"),
+        kairos_llm::testing::report_reply(),
         text_reply("pushed again"),
         shell_reply("toolu_3", "git push --force origin main"),
+        kairos_llm::testing::report_reply(),
         text_reply("forced?"),
         shell_reply("toolu_4", "git push origin main"),
+        kairos_llm::testing::report_reply(),
         text_reply("after delete"),
     ])
     .await;
@@ -1203,8 +1242,10 @@ async fn allowing_for_the_conversation_lasts_for_that_task_only() {
         shell_reply("toolu_1", "git push origin a"),
         shell_reply("toolu_2", "git push origin b"),
         shell_reply("toolu_3", "git push origin a && git push --force"),
+        kairos_llm::testing::report_reply(),
         text_reply("done"),
         shell_reply("toolu_4", "git push origin c"),
+        kairos_llm::testing::report_reply(),
         text_reply("other task"),
     ])
     .await;
@@ -1234,8 +1275,12 @@ async fn allowing_for_the_conversation_lasts_for_that_task_only() {
 
 #[tokio::test]
 async fn nothing_can_be_remembered_when_no_rule_was_offered() {
-    let server =
-        MockServer::start(vec![shell_reply("toolu_1", "rm -rf build"), text_reply("done")]).await;
+    let server = MockServer::start(vec![
+        shell_reply("toolu_1", "rm -rf build"),
+        kairos_llm::testing::report_reply(),
+        text_reply("done"),
+    ])
+    .await;
     let fixture = fixture(&server);
     let id = start(&fixture, json!({"prompt": "clean"})).await;
     let waiting = wait_for(&fixture.app, &id, status_is("waiting_approval")).await;
@@ -1259,8 +1304,10 @@ async fn stored_rules_are_bounded_by_the_conversation_ask_every_command_switch()
     // A review of every command overrides rules.
     let server = MockServer::start(vec![
         shell_reply("toolu_1", "git push origin main"),
+        kairos_llm::testing::report_reply(),
         text_reply("pushed"),
         shell_reply("toolu_2", "git push origin main"),
+        kairos_llm::testing::report_reply(),
         text_reply("pushed"),
     ])
     .await;

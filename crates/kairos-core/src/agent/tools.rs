@@ -12,19 +12,20 @@ use std::{
 
 use base64::Engine;
 use kairos_desktop::{Action, Desktop, DesktopError};
-use kairos_llm::{Block, Message, Role, ToolUse};
+use kairos_llm::{Block, Message, Role, ToolUse, models};
 use kairos_tools::{
     editor,
     isolation::{IsolatedRun, Network},
     mcp,
     mcp::McpSnapshot,
-    memory, shell, skills, trust,
+    memory, reader, shell, skills, trust,
 };
 use serde_json::{Value, json};
 use tokio::sync::OwnedMutexGuard;
 
 use super::{
     AgentEvent, ApprovalRequest, Decision, Host, RuleScope, RunMode, Settings, notice, plan,
+    report::{self, WorkReport},
     screens,
 };
 use crate::{
@@ -64,6 +65,8 @@ pub(super) const DELEGATE_TOOL: &str = "delegate";
 const MAX_BACKLOG_PER_RUN: usize = 3;
 pub(super) const COMPUTER_TOOLSET: &str = "computer";
 
+/// PDF bytes one run may put into its history as documents.
+const MAX_DOCUMENT_BYTES_PER_RUN: usize = 15_000_000;
 const MAX_SHELL_TIMEOUT_SECS: u64 = 3600;
 const PREVIEW_CHARS: usize = 400;
 /// Longest piece of text shown when asking to approve a memory write.
@@ -78,41 +81,9 @@ const POLL: Duration = Duration::from_millis(250);
 pub(super) const NOT_EXECUTED: &str =
     "Not executed: an earlier computer action in this turn failed.";
 
-/// Models that accept the `computer_toolset_20260801` toolset.
-const COMPUTER_MODELS: &[&str] = &[
-    "claude-fable-5-2",
-    "claude-mythos-5-2",
-    "claude-opus-5-5",
-    "claude-sonnet-5-5",
-    "claude-haiku-5-5",
-];
-
-/// Model families that take the dynamic-filtering web tool versions.
-const DYNAMIC_WEB_MODELS: &[&str] = &[
-    "claude-fable-5",
-    "claude-mythos-5",
-    "claude-opus-5",
-    "claude-opus-4-8",
-    "claude-opus-4-7",
-    "claude-opus-4-6",
-    "claude-sonnet-5",
-    "claude-sonnet-4-6",
-];
-
-/// Model families that take the tool search tool and `defer_loading`.
-const TOOL_SEARCH_MODELS: &[&str] = &[
-    "claude-fable-5",
-    "claude-mythos-5",
-    "claude-opus-5",
-    "claude-opus-4",
-    "claude-sonnet-5",
-    "claude-sonnet-4",
-    "claude-haiku-5",
-];
-
 /// Whether this model can search tool definitions instead of receiving them all.
 pub(super) fn tool_search_supported(model: &str) -> bool {
-    TOOL_SEARCH_MODELS.iter().any(|prefix| model.starts_with(prefix))
+    models::find(model).tool_search
 }
 
 /// Names of Kairos's own tools. Tools of connected servers may never take them.
@@ -123,6 +94,8 @@ pub fn builtin_tool_names() -> Vec<String> {
         ASK_TOOL,
         PLAN_TOOL,
         NOTIFY_TOOL,
+        report::TOOL,
+        reader::TOOL_NAME,
         UI_TOOL,
         BACKLOG_TOOL,
         SCHEDULE_TOOL,
@@ -157,6 +130,8 @@ pub(super) struct Offered {
     pub schedule_tools: bool,
     /// The `delegate` tool.
     pub delegate: bool,
+    /// The `report` tool: the run says honestly how the work went.
+    pub report: bool,
     /// The tools are for a helper: no questions, plan or notes.
     pub helper: bool,
 }
@@ -167,7 +142,7 @@ pub(super) fn offered(settings: &Settings, toolbox: &Toolbox, mode: RunMode) -> 
     Offered {
         desktop: screen_allowed
             && toolbox.desktop.is_some()
-            && COMPUTER_MODELS.contains(&settings.model.as_str()),
+            && models::find(&settings.model).computer_toolset,
         web: toolbox.web,
         memory: toolbox.memory.is_some(),
         skills: toolbox.skills.is_some(),
@@ -178,6 +153,7 @@ pub(super) fn offered(settings: &Settings, toolbox: &Toolbox, mode: RunMode) -> 
         delegate: mode == RunMode::Normal
             && settings.agents.max_per_task > 0
             && settings.agents.max_parallel > 0,
+        report: true,
         helper: false,
     }
 }
@@ -260,6 +236,7 @@ pub(super) fn definitions(
         }));
     }
     tools.push(json!({"type": editor::TOOL_TYPE, "name": editor::TOOL_NAME}));
+    tools.push(reader::definition());
     // A helper cannot reach the user; its brief and report are its whole channel.
     if !offered.helper {
         tools.extend([
@@ -323,6 +300,9 @@ pub(super) fn definitions(
             },
         }),
     ]);
+        if offered.report {
+            tools.push(report::definition());
+        }
     }
     if offered.delegate {
         tools.push(delegate_definition(settings));
@@ -356,7 +336,7 @@ pub(super) fn definitions(
         tools.push(skill_definition());
     }
     if offered.web {
-        let dynamic = DYNAMIC_WEB_MODELS.iter().any(|prefix| settings.model.starts_with(prefix));
+        let dynamic = models::find(&settings.model).dynamic_web;
         let (search, fetch) = if dynamic {
             ("web_search_20260209", "web_fetch_20260209")
         } else {
@@ -548,6 +528,12 @@ pub(super) struct TaskState {
     backlog_added: usize,
     /// Helpers this run has started.
     helpers: usize,
+    /// A tool that can change things ran in this run.
+    changed_things: bool,
+    /// The newest report; cleared when something is changed after it.
+    report: Option<WorkReport>,
+    /// Bytes of PDF documents `read_file` has put into this run's history.
+    document_bytes: usize,
 }
 
 impl TaskState {
@@ -569,6 +555,14 @@ impl TaskState {
 
     pub(super) fn add_helpers(&mut self, count: usize) {
         self.helpers += count;
+    }
+
+    pub(super) fn changed_things(&self) -> bool {
+        self.changed_things
+    }
+
+    pub(super) fn take_report(&mut self) -> Option<WorkReport> {
+        self.report.take()
     }
 
     pub(super) fn session_rules(&self) -> &[RuleSpec] {
@@ -695,8 +689,10 @@ pub(super) fn describe(tool: &ToolUse<'_>) -> (String, String) {
         editor::TOOL_NAME => {
             editor::Command::parse(tool.input).map(|c| c.summary()).unwrap_or_default()
         }
+        reader::TOOL_NAME => reader::summary(tool.input),
         ASK_TOOL => field("question"),
         NOTIFY_TOOL => field("title"),
+        report::TOOL => format!("{} {}", field("status"), preview(&field("did"), 120)),
         PLAN_TOOL => plan::parse(tool.input).map(|steps| plan::summary(&steps)).unwrap_or_default(),
         UI_TOOL => "list controls of the window in front".to_owned(),
         BACKLOG_TOOL | SCHEDULE_TOOL | WATCHER_TOOL => field("title") + &field("name"),
@@ -738,6 +734,35 @@ pub(super) async fn execute<H: Host>(
     announced(ctx, tool, dispatch(ctx, state, tool)).await
 }
 
+/// Whether a call can change something outside the conversation: the shell, edits, screen
+/// actions, connected tools that are not read-only, helpers, schedules and watchers. Notes in
+/// memory and skills are the assistant's own bookkeeping and do not count; neither do reading,
+/// searching, asking, planning or notifying.
+fn changes_things(mcp: Option<&McpSnapshot>, tool: &ToolUse<'_>) -> bool {
+    if tool.toolset == Some(COMPUTER_TOOLSET) {
+        return Action::parse(tool.name, tool.input).is_ok_and(|action| !action.is_observation());
+    }
+    if tool.name.starts_with(mcp::TOOL_PREFIX) {
+        return mcp.and_then(|snapshot| snapshot.find(tool.name)).is_none_or(|t| !t.read_only);
+    }
+    match tool.name {
+        SHELL_TOOL | WSL_TOOL | DELEGATE_TOOL | SCHEDULE_TOOL | WATCHER_TOOL => true,
+        editor::TOOL_NAME => {
+            editor::Command::parse(tool.input).is_ok_and(|command| command.writes())
+        }
+        _ => false,
+    }
+}
+
+/// Notes a call before it runs: a call that changes things means the run has to report, and
+/// makes an earlier report out of date.
+pub(super) fn track<H>(ctx: &Context<'_, H>, state: &mut TaskState, tool: &ToolUse<'_>) {
+    if changes_things(ctx.mcp, tool) {
+        state.changed_things = true;
+        state.report = None;
+    }
+}
+
 /// Tools a helper may not use, whatever it was offered.
 fn closed_to_helpers(name: &str) -> bool {
     matches!(
@@ -745,6 +770,7 @@ fn closed_to_helpers(name: &str) -> bool {
         ASK_TOOL
             | PLAN_TOOL
             | NOTIFY_TOOL
+            | report::TOOL
             | BACKLOG_TOOL
             | SCHEDULE_TOOL
             | WATCHER_TOOL
@@ -770,6 +796,7 @@ pub(super) async fn announced<H: Host>(
                 .map(|block| match block.get("type").and_then(Value::as_str) {
                     Some("text") => preview(block["text"].as_str().unwrap_or(""), PREVIEW_CHARS),
                     Some("image") => "[image]".to_owned(),
+                    Some("document") => "[document]".to_owned(),
                     _ => String::new(),
                 })
                 .collect::<Vec<_>>()
@@ -814,9 +841,11 @@ async fn dispatch<H: Host>(
             SHELL_TOOL => run_shell(ctx, state, tool.input, false).await.into(),
             WSL_TOOL => run_shell(ctx, state, tool.input, true).await.into(),
             editor::TOOL_NAME => run_editor(ctx, state, tool.input).await.into(),
+            reader::TOOL_NAME => run_read_file(ctx, state, tool.input).await,
             ASK_TOOL => ask_user(ctx, tool.input).await.into(),
             PLAN_TOOL => update_plan(ctx, tool.input).into(),
             NOTIFY_TOOL => notify_user(ctx, state, tool.input).into(),
+            report::TOOL => record_report(state, tool.input).into(),
             memory::TOOL_NAME => run_memory(ctx, state, tool.input).await,
             skills::TOOL_NAME => run_skill(ctx, state, tool.input).await.into(),
             UI_TOOL => run_ui_elements(ctx, state, tool.input).await,
@@ -1149,6 +1178,66 @@ async fn run_editor<H: Host>(
     if command.writes() { with_tamper_notice(ctx, result) } else { result }
 }
 
+/// `read_file`: a document in the form the model can use. Kairos's own state asks first, as for
+/// the editor; everything else may be read from anywhere the owner's account can reach.
+async fn run_read_file<H: Host>(
+    ctx: &Context<'_, H>,
+    state: &mut TaskState,
+    input: &Value,
+) -> Step {
+    let native_pdf = models::find(&ctx.settings.model).document_tool_results;
+    let (path, options) = match reader::parse_input(input, native_pdf) {
+        Ok(parsed) => parsed,
+        Err(error) => return text(error, true),
+    };
+    let target = ctx.editor.resolve(&path);
+    if ctx.settings.security.protect_state && ctx.safety.guard.contains_path(&target) {
+        if ctx.mode == RunMode::ReadOnly {
+            return text(READ_ONLY_REFUSAL.to_owned(), true);
+        }
+        let request = ApprovalRequest {
+            action: format!("Read file: {path}"),
+            reasons: vec![Concern::Protected.reason().to_owned()],
+            offer: None,
+        };
+        if !confirm(ctx, state, request, None).await {
+            return text(declined(), true);
+        }
+    }
+    let read = {
+        let (target, options) = (target.clone(), options.clone());
+        tokio::task::spawn_blocking(move || reader::read(&target, &options))
+    };
+    let output = match read.await {
+        Ok(Ok(output)) => output,
+        Ok(Err(message)) => return text(message, true),
+        Err(error) => return text(format!("The reader crashed: {error}"), true),
+    };
+    // Every request carries all earlier documents again and may not pass 32 MB, so a run has
+    // a budget for them; past it a PDF comes as text instead.
+    let output = if state.document_bytes + output.document_bytes() > MAX_DOCUMENT_BYTES_PER_RUN {
+        let options = reader::Options { native_pdf: false, ..options };
+        match tokio::task::spawn_blocking(move || reader::read(&target, &options)).await {
+            Ok(Ok(mut text_only)) => {
+                text_only.parts.insert(
+                    0,
+                    reader::Part::Text(format!(
+                        "[This conversation already holds {} MB of documents, so this PDF is given as extracted text.]",
+                        state.document_bytes / (1024 * 1024)
+                    )),
+                );
+                text_only
+            }
+            Ok(Err(message)) => return text(message, true),
+            Err(error) => return text(format!("The reader crashed: {error}"), true),
+        }
+    } else {
+        output
+    };
+    state.document_bytes += output.document_bytes();
+    Step::Done { content: output.to_content(), is_error: false }
+}
+
 async fn ask_user<H: Host>(ctx: &Context<'_, H>, input: &Value) -> Result<String, String> {
     let question = input
         .get("question")
@@ -1330,6 +1419,15 @@ async fn create_watcher<H: Host>(
     Ok(format!("Watcher created: {}.", created.name))
 }
 
+/// Keeps the report for the end of the run. It changes nothing else.
+fn record_report(state: &mut TaskState, input: &Value) -> Result<String, String> {
+    let report = WorkReport::parse(input)?;
+    state.report = Some(report);
+    Ok("Report recorded. It is shown to the owner as written. Now close with one short message \
+        that agrees with it."
+        .to_owned())
+}
+
 fn update_plan<H: Host>(ctx: &Context<'_, H>, input: &Value) -> Result<String, String> {
     let steps = plan::parse(input)?;
     ctx.host.event(AgentEvent::Plan { steps: &steps });
@@ -1343,7 +1441,7 @@ async fn run_memory<H: Host>(ctx: &Context<'_, H>, state: &mut TaskState, input:
     // Notes are read by every later task, so a planted instruction would
     // persist. Malformed writes have no preview and fail below anyway.
     if ctx.mode == RunMode::ReadOnly && memory::write_preview(input, 1).is_some() {
-        return text(READ_ONLY_REFUSAL, true);
+        return text(READ_ONLY_REFUSAL.to_owned(), true);
     }
     if ctx.is_helper && memory::is_write(input) {
         return text(HELPER_READ_ONLY, true);
@@ -1465,7 +1563,7 @@ async fn run_mcp<H: Host>(
         return text(format!("No connected MCP tool named `{name}`."), true);
     };
     if ctx.mode == RunMode::ReadOnly && !tool.read_only {
-        return text(READ_ONLY_REFUSAL, true);
+        return text(READ_ONLY_REFUSAL.to_owned(), true);
     }
     let approval = ctx
         .settings

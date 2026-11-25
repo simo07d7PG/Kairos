@@ -10,6 +10,7 @@ import type {
   Remember,
   RuleOffer,
   RuleScopeView,
+  ReportView,
   RuleSpec,
   Status,
   TaskEvent,
@@ -82,7 +83,15 @@ export type Item =
   | { kind: "files"; files: ChangedFile[] }
   | { kind: "server"; name: string }
   | { kind: "plan"; steps: PlanStep[] }
-  | { kind: "result"; status: Status; message: string; transcript: string | null };
+  | {
+      kind: "result";
+      status: Status;
+      message: string;
+      transcript: string | null;
+      /** The run's own account of its work, with what the checks found. */
+      report: ReportView | null;
+      reason: string | null;
+    };
 
 export interface Timeline {
   items: Item[];
@@ -296,7 +305,14 @@ export function apply(timeline: Timeline, event: TaskEvent): Timeline {
       costUsd = event.cost_usd;
       break;
     case "finished":
-      items.push({ kind: "result", status: event.status, message: event.message, transcript: event.transcript });
+      items.push({
+        kind: "result",
+        status: event.status,
+        message: event.message,
+        transcript: event.transcript,
+        report: event.report ?? null,
+        reason: event.reason ?? null,
+      });
       break;
     // Handled by the view, which owns the log: these never change the items.
     case "turn_started":
@@ -325,7 +341,7 @@ export type Block =
   | Extract<Item, { kind: "approval" | "auto" | "question" | "notice" | "tamper" | "note" | "files" | "plan" | "result" }>;
 
 /** Tools that already have their own card, so they are not shown as steps. */
-const CARD_TOOLS: ReadonlySet<string> = new Set(["ask_user", "update_plan"]);
+const CARD_TOOLS: ReadonlySet<string> = new Set(["ask_user", "update_plan", "report"]);
 
 /**
  * Folds consecutive steps into one group. Empty text and thinking are

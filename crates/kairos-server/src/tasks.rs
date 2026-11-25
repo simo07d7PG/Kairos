@@ -71,6 +71,12 @@ pub enum Status {
     WaitingApproval,
     WaitingAnswer,
     Completed,
+    /// Reported part of the work done, or said "done" with work still pending.
+    Partial,
+    /// Reported that it could not go on.
+    Blocked,
+    /// Ended in a way that does not show the work was done; the owner has to look.
+    NeedsConfirmation,
     Refused,
     BudgetExceeded,
     TurnLimit,
@@ -293,7 +299,77 @@ pub enum TaskEvent {
         message: String,
         answer: Option<String>,
         transcript: Option<String>,
+        /// What the run reported about its work, with what the checks found.
+        #[serde(default)]
+        report: Option<ReportView>,
+        /// Why the run needs confirmation (`no_report`, `mismatch`, `question`,
+        /// `context_window`, `early_stop`, `empty`).
+        #[serde(default)]
+        reason: Option<String>,
     },
+}
+
+/// How a run said its work went.
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReportState {
+    Done,
+    Partial,
+    Blocked,
+}
+
+/// Where a check found the report wrong or unsupported.
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MismatchView {
+    /// `missing_file`, `untouched_file`, `unlisted_change` or `pending_with_done`.
+    pub kind: String,
+    pub detail: String,
+}
+
+/// The `report` of a run: its own account of the work, shown as written.
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReportView {
+    pub status: ReportState,
+    pub did: String,
+    pub evidence: Vec<String>,
+    pub not_verified: Vec<String>,
+    pub pending: Vec<String>,
+    pub files: Vec<String>,
+    pub mismatches: Vec<MismatchView>,
+}
+
+impl From<&agent::WorkReport> for ReportView {
+    fn from(report: &agent::WorkReport) -> Self {
+        Self {
+            status: match report.status {
+                agent::ReportStatus::Done => ReportState::Done,
+                agent::ReportStatus::Partial => ReportState::Partial,
+                agent::ReportStatus::Blocked => ReportState::Blocked,
+            },
+            did: report.did.clone(),
+            evidence: report.evidence.clone(),
+            not_verified: report.not_verified.clone(),
+            pending: report.pending.clone(),
+            files: report.files.clone(),
+            mismatches: report
+                .mismatches
+                .iter()
+                .map(|m| MismatchView {
+                    kind: match m.kind {
+                        agent::MismatchKind::MissingFile => "missing_file",
+                        agent::MismatchKind::UntouchedFile => "untouched_file",
+                        agent::MismatchKind::UnlistedChange => "unlisted_change",
+                        agent::MismatchKind::PendingWithDone => "pending_with_done",
+                    }
+                    .to_owned(),
+                    detail: m.detail.clone(),
+                })
+                .collect(),
+        }
+    }
 }
 
 /// A helper as shown next to an approval request.
@@ -921,9 +997,21 @@ fn announce_event(activity: &Activity, id: &str, title: &str, event: &TaskEvent)
                 let text = answer.as_deref().filter(|a| !a.trim().is_empty()).unwrap_or(message);
                 activity.emit(id, title, NoticeKind::Finished, text);
             }
-            Status::Failed | Status::Refused | Status::BudgetExceeded | Status::TurnLimit => {
-                activity.emit(id, title, NoticeKind::Failed, message)
+            Status::Partial => {
+                let text = answer.as_deref().filter(|a| !a.trim().is_empty()).unwrap_or(message);
+                activity.emit(
+                    id,
+                    title,
+                    NoticeKind::Finished,
+                    &format!("일부만 마쳤습니다. {text}"),
+                );
             }
+            Status::NeedsConfirmation => activity.emit(id, title, NoticeKind::Question, message),
+            Status::Failed
+            | Status::Blocked
+            | Status::Refused
+            | Status::BudgetExceeded
+            | Status::TurnLimit => activity.emit(id, title, NoticeKind::Failed, message),
             // The user stopped it, or the app is closing.
             Status::Stopped | Status::Interrupted => {}
             Status::Running | Status::WaitingApproval | Status::WaitingAnswer => {}
@@ -2236,6 +2324,8 @@ impl TaskManager {
             message: message.to_owned(),
             answer: None,
             transcript: transcript_path(&entry.dir),
+            report: None,
+            reason: None,
         });
         // A message typed before the stop stays queued: it goes out with the
         // next run the user starts (resume or a new message).
@@ -2325,13 +2415,50 @@ fn finished_event(result: Result<agent::Report, agent::AgentError>) -> TaskEvent
                 message: error.to_string(),
                 answer: None,
                 transcript: None,
+                report: None,
+                reason: None,
             };
         }
     };
     let transcript = transcript_path(&report.task_dir);
+    let mut reason = None;
     let (status, message, answer) = match report.outcome {
         Outcome::Completed { answer } => {
             (Status::Completed, "업무를 마쳤습니다.".to_owned(), Some(answer))
+        }
+        Outcome::Partial { answer } => (
+            Status::Partial,
+            "일부만 마쳤습니다. 남은 일은 보고서를 확인하세요.".to_owned(),
+            Some(answer).filter(|a| !a.trim().is_empty()),
+        ),
+        Outcome::Blocked { answer } => (
+            Status::Blocked,
+            "더 진행하지 못하고 막혔습니다.".to_owned(),
+            Some(answer).filter(|a| !a.trim().is_empty()),
+        ),
+        Outcome::NeedsConfirmation { answer, reason: why } => {
+            reason = Some(why.code().to_owned());
+            let message = match why {
+                agent::ConfirmReason::NoReport => {
+                    "일을 했지만 결과 보고가 없어서, 끝났는지 확인이 필요합니다.".to_owned()
+                }
+                agent::ConfirmReason::Mismatch => {
+                    "보고한 내용이 실제 파일과 맞지 않아 확인이 필요합니다.".to_owned()
+                }
+                agent::ConfirmReason::Question => {
+                    "Claude가 질문을 남겼습니다. 답을 기다리고 있습니다.".to_owned()
+                }
+                agent::ConfirmReason::ContextWindow => {
+                    "대화가 너무 길어져 멈췄습니다. 끝났는지 확인이 필요합니다.".to_owned()
+                }
+                agent::ConfirmReason::EarlyStop { stop_reason } => format!(
+                    "Claude가 예상과 다르게 멈췄습니다(사유: {stop_reason}). 끝났는지 확인이 필요합니다."
+                ),
+                agent::ConfirmReason::Empty => {
+                    "Claude가 아무 말 없이 끝냈습니다. 확인이 필요합니다.".to_owned()
+                }
+            };
+            (Status::NeedsConfirmation, message, Some(answer).filter(|a| !a.trim().is_empty()))
         }
         Outcome::Refused { category, answer } => (
             Status::Refused,
@@ -2366,7 +2493,8 @@ fn finished_event(result: Result<agent::Report, agent::AgentError>) -> TaskEvent
             (Status::Stopped, message, None)
         }
     };
-    TaskEvent::Finished { status, message, answer, transcript }
+    let work = report.work.as_ref().map(ReportView::from);
+    TaskEvent::Finished { status, message, answer, transcript, report: work, reason }
 }
 
 const SHUTDOWN_MESSAGE: &str =
@@ -2424,6 +2552,8 @@ fn load_saved(workspaces: &Path, activity: &Arc<Activity>) -> Vec<Arc<TaskEntry>
                     message: RESTART_MESSAGE.to_owned(),
                     answer: None,
                     transcript: transcript_path(&dir),
+                    report: None,
+                    reason: None,
                 });
             }
             let entry = TaskEntry::new(snapshot, dir, activity.clone());

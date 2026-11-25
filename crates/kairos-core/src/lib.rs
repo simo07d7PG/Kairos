@@ -2,6 +2,8 @@
 //! the agent loop.
 
 pub mod agent;
+pub mod catalog;
+pub mod clock;
 pub mod config;
 pub mod config_edit;
 pub mod connections;
@@ -10,6 +12,7 @@ pub mod logging;
 pub mod notify;
 pub mod policy;
 pub mod proactive;
+pub mod probes;
 pub mod prompt;
 pub mod recommended;
 pub mod rules;

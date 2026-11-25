@@ -194,6 +194,7 @@ async fn a_folder_rule_covers_that_folder_and_below_but_not_its_neighbours() {
         calls(vec![write_file(&out.join("a.md"))]),
         calls(vec![write_file(&out.join("q1").join("b.md"))]),
         calls(vec![write_file(&neighbour.join("c.md"))]),
+        kairos_llm::testing::report_reply(),
         done(),
     ])
     .await;
@@ -239,8 +240,8 @@ async fn the_data_folder_is_never_covered_by_a_rule() {
             json!({"command": "create", "path": rules_file.display().to_string(), "file_text": "{\"rules\":[]}"}),
         )]),
         calls(vec![write_file(&fixture.dirs.memories.join("note.md"))]),
-        done(),
-    ])
+        kairos_llm::testing::report_reply(),
+        done()])
     .await;
     let host = RuleHost::answering(&[]);
     run(&fixture, &server, &host, Task::new("write", &fixture.workdir)).await;
@@ -263,6 +264,7 @@ async fn allowing_a_command_for_the_task_carries_into_later_runs_but_stores_noth
     let first = MockServer::start(vec![
         calls(vec![tool_use("toolu_1", "shell", json!({"command": "git push origin a"}))]),
         calls(vec![tool_use("toolu_2", "shell", json!({"command": "git push origin b"}))]),
+        kairos_llm::testing::report_reply(),
         done(),
     ])
     .await;
@@ -283,6 +285,7 @@ async fn allowing_a_command_for_the_task_carries_into_later_runs_but_stores_noth
     // A later run of the same conversation starts with it (the host hands it back).
     let second = MockServer::start(vec![
         calls(vec![tool_use("toolu_3", "shell", json!({"command": "git push origin c"}))]),
+        kairos_llm::testing::report_reply(),
         done(),
     ])
     .await;
@@ -304,6 +307,7 @@ async fn allowing_a_command_for_the_task_carries_into_later_runs_but_stores_noth
     // A different conversation has no such rule.
     let third = MockServer::start(vec![
         calls(vec![tool_use("toolu_4", "shell", json!({"command": "git push origin d"}))]),
+        kairos_llm::testing::report_reply(),
         done(),
     ])
     .await;
@@ -339,6 +343,7 @@ async fn shell_rules_ignore_force_flags_chains_and_ask_every_command() {
             "shell",
             json!({"command": "git push origin main; git push -f"}),
         )]),
+        kairos_llm::testing::report_reply(),
         done(),
     ])
     .await;
@@ -353,6 +358,7 @@ async fn shell_rules_ignore_force_flags_chains_and_ask_every_command() {
     fixture.settings.shell_approval = ShellApproval::Ask;
     let server = MockServer::start(vec![
         calls(vec![tool_use("toolu_5", "shell", json!({"command": "git push origin main"}))]),
+        kairos_llm::testing::report_reply(),
         done(),
     ])
     .await;
@@ -369,6 +375,7 @@ async fn a_host_that_only_says_yes_or_no_still_works_and_never_stores_anything()
     let server = MockServer::start(vec![
         calls(vec![tool_use("toolu_1", "shell", json!({"command": "git push origin a"}))]),
         calls(vec![tool_use("toolu_2", "shell", json!({"command": "git push origin b"}))]),
+        kairos_llm::testing::report_reply(),
         done(),
     ])
     .await;
@@ -390,6 +397,7 @@ async fn memory_changes_are_remembered_only_in_ask_mode_and_never_after_outside_
     let server = MockServer::start(vec![
         calls(vec![create("toolu_1", "/memories/a.md")]),
         calls(vec![create("toolu_2", "/memories/b.md")]),
+        kairos_llm::testing::report_reply(),
         done(),
     ])
     .await;
@@ -419,8 +427,12 @@ async fn memory_changes_are_remembered_only_in_ask_mode_and_never_after_outside_
         follow_up: Some("now remember it".to_owned()),
         follow_up_content: Vec::new(),
     };
-    let server =
-        MockServer::start(vec![calls(vec![create("toolu_3", "/memories/c.md")]), done()]).await;
+    let server = MockServer::start(vec![
+        calls(vec![create("toolu_3", "/memories/c.md")]),
+        kairos_llm::testing::report_reply(),
+        done(),
+    ])
+    .await;
     let host = RuleHost::answering(&[Decision::AllowForTask]);
     run(
         &fixture,
@@ -495,6 +507,7 @@ async fn screen_actions_can_be_allowed_for_the_task_but_sensitive_windows_always
     let server = MockServer::start(vec![
         calls(vec![click("toolu_1")]),
         calls(vec![click("toolu_2")]),
+        kairos_llm::testing::report_reply(),
         done(),
     ])
     .await;
@@ -513,6 +526,7 @@ async fn screen_actions_can_be_allowed_for_the_task_but_sensitive_windows_always
     let server = MockServer::start(vec![
         calls(vec![click("toolu_3")]),
         calls(vec![click("toolu_4")]),
+        kairos_llm::testing::report_reply(),
         done(),
     ])
     .await;
@@ -573,7 +587,7 @@ async fn a_conversation_can_continue_on_another_model() {
     assert_eq!(request.body["output_config"]["effort"], "low");
     // Earlier turns, thinking included, are sent as they were; the API is told
     // to drop any thinking block it cannot verify instead of failing.
-    assert_eq!(request.body["messages"][1]["content"][0]["signature"], "sig-1");
+    assert_eq!(request.conversation()[1]["content"][0]["signature"], "sig-1");
     assert_eq!(request.body["thinking"]["block_binding"]["prefix_mismatch_behavior"], "drop_block");
     assert!(
         request

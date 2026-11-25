@@ -24,7 +24,7 @@ use kairos_core::{
 };
 use kairos_llm::{
     Client, ClientOptions,
-    testing::{MockReply, MockServer, message_stream},
+    testing::{MockReply, MockServer, conversation, message_stream},
 };
 use serde_json::{Value, json};
 
@@ -156,7 +156,7 @@ fn tool_names(request: &Value) -> Vec<String> {
 }
 
 fn results(request: &Value) -> Vec<String> {
-    let last = request["messages"].as_array().and_then(|m| m.last()).cloned().unwrap_or_default();
+    let last = conversation(request).last().cloned().unwrap_or_default();
     last["content"]
         .as_array()
         .map(|blocks| {
@@ -183,6 +183,7 @@ async fn follow_ups_arrive_as_suggestions_without_asking_and_within_the_cap() {
             add("c", "Check the invoices"),
             add("d", "Fourth idea"),
         ]),
+        kairos_llm::testing::report_reply(),
         done(),
     ])
     .await;
@@ -228,6 +229,7 @@ async fn creating_a_schedule_always_asks_and_leaves_a_history() {
     };
     let server = MockServer::start(vec![
         calls(vec![create("ok", json!({"kind": "daily", "time": "08:30"}))]),
+        kairos_llm::testing::report_reply(),
         done(),
     ])
     .await;
@@ -246,6 +248,7 @@ async fn creating_a_schedule_always_asks_and_leaves_a_history() {
     // Approved: stored, enabled, with the origin in the history.
     let server = MockServer::start(vec![
         calls(vec![create("ok", json!({"kind": "daily", "time": "08:30"}))]),
+        kairos_llm::testing::report_reply(),
         done(),
     ])
     .await;
@@ -268,8 +271,8 @@ async fn an_invalid_schedule_is_refused_before_the_user_is_asked() {
             tool_use("b", "schedule_create", json!({"name": "x", "prompt": "p", "rule": {"kind": "monthly"}})),
             tool_use("c", "schedule_create", json!({"name": "x", "prompt": "p", "rule": {"kind": "once", "at": "2001-01-01T00:00"}})),
         ]),
-        done(),
-    ])
+        kairos_llm::testing::report_reply(),
+        done()])
     .await;
     let host = TestHost::allowing();
     run(&fixture, &server, &host, RunMode::Normal).await;
@@ -296,13 +299,15 @@ async fn creating_a_watcher_always_asks_too() {
             ),
         ])
     };
-    let server = MockServer::start(vec![calls_for("w"), done()]).await;
+    let server =
+        MockServer::start(vec![calls_for("w"), kairos_llm::testing::report_reply(), done()]).await;
     let host = TestHost::default();
     run(&fixture, &server, &host, RunMode::Normal).await;
     assert_eq!(host.asked().len(), 2);
     assert!(WatcherStore::new(&fixture.dirs.root).list().is_empty());
 
-    let server = MockServer::start(vec![calls_for("w"), done()]).await;
+    let server =
+        MockServer::start(vec![calls_for("w"), kairos_llm::testing::report_reply(), done()]).await;
     run(&fixture, &server, &TestHost::allowing(), RunMode::Normal).await;
     let stored = WatcherStore::new(&fixture.dirs.root).list();
     assert_eq!(stored.len(), 2);
@@ -328,6 +333,7 @@ async fn self_started_and_read_only_runs_get_no_creation_tools_and_no_screen() {
                     json!({"name": "x", "kind": "folder", "path": "."}),
                 ),
             ]),
+            kairos_llm::testing::report_reply(),
             done(),
         ])
         .await;
@@ -362,8 +368,8 @@ async fn a_read_only_check_cannot_change_anything() {
             tool_use("skill", "skill", json!({"command": "save", "name": "bad", "description": "d", "content": "c"})),
             tool_use("note", "notify", json!({"title": "Something urgent"})),
         ]),
-        done(),
-    ])
+        kairos_llm::testing::report_reply(),
+        done()])
     .await;
     let host = TestHost::allowing();
     run(&fixture, &server, &host, RunMode::ReadOnly).await;
@@ -403,14 +409,14 @@ async fn saved_rules_do_not_apply_to_self_started_tasks() {
     let push = || calls(vec![tool_use("p", "shell", json!({"command": "git push origin main"}))]);
 
     // A normal run: the rule covers it.
-    let server = MockServer::start(vec![push(), done()]).await;
+    let server = MockServer::start(vec![push(), kairos_llm::testing::report_reply(), done()]).await;
     let host = TestHost::default();
     run(&fixture, &server, &host, RunMode::Normal).await;
     assert!(host.asked().is_empty());
     assert_eq!(*host.auto.lock().expect("lock"), 1);
 
     // A self-started run: the same command asks, and a refusal stops it.
-    let server = MockServer::start(vec![push(), done()]).await;
+    let server = MockServer::start(vec![push(), kairos_llm::testing::report_reply(), done()]).await;
     let host = TestHost::default();
     run(&fixture, &server, &host, RunMode::SelfStarted).await;
     assert_eq!(host.asked().len(), 1);

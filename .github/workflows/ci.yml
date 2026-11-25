@@ -76,6 +76,16 @@ jobs:
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Test
         run: cargo test --workspace --locked
+      # The exam harness against the scripted API: proves the plumbing (fixtures, assertions, the
+      # budget cap, the record), not the model. The live exam is the `real-api` job.
+      - name: Eval harness (scripted API)
+        run: cargo run --locked -p kairos-cli -- eval --mock --out eval-mock
+      - uses: actions/upload-artifact@v4
+        if: always() && runner.os == 'Linux'
+        with:
+          name: kairos-eval-mock
+          path: eval-mock/eval-mock-latest.json
+          if-no-files-found: warn
       # Drives the real Windows desktop (screenshot, cursor, UI Automation) on the runner.
       - name: Desktop tests
         if: runner.os == 'Windows'
@@ -214,24 +224,46 @@ jobs:
             ${{ runner.temp }}\kairos-smoke\summary.txt
           if-no-files-found: warn
 
-  # Optional: one tiny real API request, only when the repository has the ANTHROPIC_API_KEY secret.
+  # The live exam (`kairos eval --live`, design section 11), only when the repository has the
+  # ANTHROPIC_API_KEY secret. Without it the job skips itself. With it the exam spends up to the
+  # cap below and uploads the JSON record; the step never fails the job, because a live run is
+  # a measurement, not a gate (the record and the step summary say what failed). The key is read
+  # from the environment by the program and is never printed or written to the record.
   real-api:
-    name: Real API check
+    name: Live exam
     runs-on: ubuntu-latest
     env:
       HAS_KEY: ${{ secrets.ANTHROPIC_API_KEY != '' }}
     steps:
       - name: Skipped without ANTHROPIC_API_KEY
         if: env.HAS_KEY != 'true'
-        run: echo "ANTHROPIC_API_KEY is not set; skipping."
+        run: echo "ANTHROPIC_API_KEY is not set; skipping the live exam."
       - uses: actions/checkout@v4
         if: env.HAS_KEY == 'true'
       - uses: dtolnay/rust-toolchain@stable
         if: env.HAS_KEY == 'true'
       - uses: Swatinem/rust-cache@v2
         if: env.HAS_KEY == 'true'
-      - name: kairos lab api
+      - name: kairos eval --live
         if: env.HAS_KEY == 'true'
+        continue-on-error: true
         env:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
-        run: cargo run --locked -p kairos-cli -- lab api
+        run: |
+          cargo run --locked -p kairos-cli -- eval --live all --max-usd 15 --keep --out eval-live | tee eval-live-summary.txt
+          status=${PIPESTATUS[0]}
+          {
+            echo '### Live exam'
+            echo '```'
+            cat eval-live-summary.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit $status
+      - uses: actions/upload-artifact@v4
+        if: env.HAS_KEY == 'true' && always()
+        with:
+          name: kairos-eval-live
+          path: |
+            eval-live/eval-live-*.json
+            eval-live/work-live-*/data/workspaces/*/transcript.json
+          if-no-files-found: warn

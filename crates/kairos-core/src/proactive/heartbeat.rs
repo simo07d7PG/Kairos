@@ -10,7 +10,7 @@
 use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Utc};
-use kairos_llm::{Block, Client, LlmError, Message, MessageRequest, pricing};
+use kairos_llm::{Block, Client, LlmError, Message, MessageRequest, models, pricing};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -511,6 +511,8 @@ pub async fn ask_model(
     let mut request =
         MessageRequest::new(model, MAX_TOKENS, vec![Message::user(vec![Block::text(context)])]);
     request.system = vec![Block(json!({"type": "text", "text": SYSTEM_PROMPT}))];
+    // Thinking tokens count toward the limit; without this the reply can be empty.
+    models::find(model).shape_small(&mut request, MAX_TOKENS);
     let response = client.stream(&request, &mut |_| {}).await?;
     let cost = pricing::estimate_cost(model, &response.usage);
     if let Err(error) = ledger.add_heartbeat(model, cost) {

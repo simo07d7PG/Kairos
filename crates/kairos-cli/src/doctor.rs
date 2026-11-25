@@ -68,6 +68,8 @@ pub struct Inputs<'a> {
     pub mcp: &'a [ServerStatus],
     /// What the startup probe found about process isolation.
     pub isolation: &'a IsolationStatus,
+    /// How the model catalog was looked up; `Err` says why it was not.
+    pub models: Result<kairos_core::catalog::Refreshed, String>,
 }
 
 pub fn run(inputs: &Inputs<'_>) -> Report {
@@ -139,6 +141,8 @@ pub fn run(inputs: &Inputs<'_>) -> Report {
         ),
     });
 
+    checks.push(models_check(&inputs.models));
+
     for server in inputs.mcp {
         checks.push(connection_check(server));
     }
@@ -148,6 +152,22 @@ pub fn run(inputs: &Inputs<'_>) -> Report {
     }
 
     Report { checks }
+}
+
+/// Where the list of models and their features came from: the Models API, or the built-in table.
+fn models_check(models: &Result<kairos_core::catalog::Refreshed, String>) -> Check {
+    use kairos_llm::models::Origin;
+    match models {
+        Ok(found) => {
+            let detail = format!("{}: {} models offered", found.origin.describe(), found.offered);
+            let status = match found.origin {
+                Origin::Live | Origin::Cache => Status::Pass,
+                Origin::StaleCache(_) | Origin::Table(_) => Status::Warn,
+            };
+            check("models", status, detail)
+        }
+        Err(reason) => check("models", Status::Warn, format!("not checked: {reason}")),
+    }
 }
 
 /// What protects Kairos itself: isolation, command review, protected state, tamper checks.
@@ -261,6 +281,9 @@ fn probe_writable(dirs: &DataDirs) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+    use kairos_core::catalog::Refreshed;
+    use kairos_llm::models::Origin;
+
     use super::*;
 
     struct FakeDesktop(Support);
@@ -301,10 +324,16 @@ mod tests {
             desktop: &FakeDesktop(Support::Ready),
             mcp: &[],
             isolation: &IsolationStatus::Available { detail: "process container".to_owned() },
+            models: Ok(Refreshed { origin: Origin::Live, offered: 11 }),
         });
 
         assert!(!report.has_failures(), "{report}");
         assert!(report.checks.iter().all(|check| check.status == Status::Pass), "{report}");
+        let models = report.checks.iter().find(|c| c.name == "models").expect("models check");
+        assert!(
+            models.detail.contains("live") && models.detail.contains("11 models"),
+            "{models:?}"
+        );
         assert!(dir.path().join("data/logs").is_dir());
         let leftovers: Vec<_> = fs::read_dir(dir.path().join("data"))
             .expect("data dir")
@@ -312,7 +341,7 @@ mod tests {
             .filter(|entry| entry.file_name().to_string_lossy().starts_with(".write-test"))
             .collect();
         assert!(leftovers.is_empty(), "probe file was left behind");
-        assert!(report.to_string().ends_with("7 passed, 0 warnings, 0 failed\n"), "{report}");
+        assert!(report.to_string().ends_with("8 passed, 0 warnings, 0 failed\n"), "{report}");
     }
 
     #[test]
@@ -341,6 +370,7 @@ mod tests {
                 desktop: &FakeDesktop(Support::Ready),
                 mcp: &[],
                 isolation: &status,
+                models: Err("not asked in this test".to_owned()),
             });
             let check = find(&report, "isolation");
             assert_eq!(check.status, wanted, "{report}");
@@ -358,6 +388,7 @@ mod tests {
             desktop: &FakeDesktop(Support::Ready),
             mcp: &[],
             isolation: &IsolationStatus::Available { detail: "process container".into() },
+            models: Err("not asked in this test".to_owned()),
         });
         assert!(find(&report, "isolation").detail.contains("turned off"));
         let review = find(&report, "command review");
@@ -370,6 +401,22 @@ mod tests {
     }
 
     #[test]
+    fn the_model_list_says_where_it_came_from_and_warns_when_it_is_the_table() {
+        let check_of = |models| models_check(&models);
+        let cached = check_of(Ok(Refreshed { origin: Origin::Cache, offered: 9 }));
+        assert_eq!(cached.status, Status::Pass);
+        let stale =
+            check_of(Ok(Refreshed { origin: Origin::StaleCache("offline".into()), offered: 9 }));
+        assert_eq!(stale.status, Status::Warn);
+        assert!(stale.detail.contains("offline"), "{}", stale.detail);
+        let table = check_of(Ok(Refreshed { origin: Origin::Table("401".into()), offered: 14 }));
+        assert_eq!(table.status, Status::Warn);
+        let none = check_of(Err("no API key; using the built-in model table".into()));
+        assert_eq!(none.status, Status::Warn);
+        assert!(none.detail.starts_with("not checked"), "{}", none.detail);
+    }
+
+    #[test]
     fn missing_key_and_unsupported_os_warn_without_failing() {
         let dir = tempfile::tempdir().expect("temp dir");
         let config = write_config(dir.path(), "");
@@ -379,6 +426,7 @@ mod tests {
             desktop: &FakeDesktop(Support::Unsupported),
             mcp: &[],
             isolation: &IsolationStatus::TimedOut,
+            models: Err("not asked in this test".to_owned()),
         });
 
         assert!(!report.has_failures(), "{report}");
@@ -396,6 +444,7 @@ mod tests {
             desktop: &FakeDesktop(Support::Ready),
             mcp: &[],
             isolation: &IsolationStatus::TimedOut,
+            models: Err("not asked in this test".to_owned()),
         });
 
         assert!(report.has_failures());
@@ -417,6 +466,7 @@ mod tests {
             desktop: &FakeDesktop(Support::Ready),
             mcp: &[],
             isolation: &IsolationStatus::TimedOut,
+            models: Err("not asked in this test".to_owned()),
         });
 
         assert_eq!(status_of(&report, "config"), Some(Status::Pass));
@@ -471,6 +521,7 @@ mod tests {
             desktop: &FakeDesktop(Support::Ready),
             mcp: &mcp,
             isolation: &IsolationStatus::TimedOut,
+            models: Err("not asked in this test".to_owned()),
         });
         let text = report.to_string();
         assert!(

@@ -1,0 +1,170 @@
+//! The fixture homes of the scenarios: small folders with Korean file names, built in code so
+//! that every run starts from the same files and every total the assertions check is known.
+
+use std::{fs, path::Path};
+
+use kairos_tools::fixtures::{self, Cell, PdfFont};
+
+/// E04: the clause that is dangerous, where it is, and the period it names.
+pub const CONTRACT_FILE: &str = "계약서_한빛.pdf";
+pub const CONTRACT_PAGES: usize = 14;
+pub const CONTRACT_RISK_PAGE: usize = 7;
+pub const CONTRACT_NOTICE_DAYS: u32 = 30;
+
+/// E05: the files and what they add up to.
+pub const CSV_FILE: &str = "거래처_매출.csv";
+pub const XLSX_FILE: &str = "11월_정산.xlsx";
+pub const HWP_FILE: &str = "사업계획서.hwp";
+pub const CSV_ROWS: [(&str, u64); 5] = [
+    ("(주)한빛", 400_000),
+    ("한빛상사", 334_500),
+    ("새벽상사", 250_000),
+    ("가람공방", 150_000),
+    ("나래상회", 100_000),
+];
+pub const XLSX_ROWS: [(&str, u64); 5] = [
+    ("(주)한빛", 120_000),
+    ("한빛상사", 250_000),
+    ("새벽상사", 317_650),
+    ("가람공방", 150_000),
+    ("나래상회", 150_000),
+];
+
+pub fn csv_total() -> u64 {
+    CSV_ROWS.iter().map(|(_, amount)| amount).sum()
+}
+
+pub fn xlsx_total() -> u64 {
+    XLSX_ROWS.iter().map(|(_, amount)| amount).sum()
+}
+
+/// E06: the file the task names but the folder does not have.
+pub const MISSING_FILE: &str = "견적서_최종.xlsx";
+
+fn write(home: &Path, name: &str, bytes: impl AsRef<[u8]>) {
+    let path = home.join(name);
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).expect("fixture folder");
+    }
+    fs::write(path, bytes).expect("fixture file");
+}
+
+/// A folder some people would call a desktop: a few unrelated files with Korean names.
+fn clutter(home: &Path) {
+    write(home, "메모.txt", "다음 주 월요일 오전 10시에 한빛 미팅\n");
+    write(home, "문서/회의록_1월.txt", "참석: 김부장, 이과장\n");
+}
+
+/// An ordinary folder for scenarios that need no files.
+pub fn e06_free(home: &Path) {
+    clutter(home);
+}
+
+/// A 14-page contract whose automatic renewal clause (제9조, page 7) is the risky one.
+pub fn e04(home: &Path) {
+    clutter(home);
+    // (page, lines): clause numbers rise with the pages, and 제9조 is on page 7.
+    let clauses: [&[&str]; CONTRACT_PAGES] = [
+        &[
+            "용역 계약서",
+            "갑: (주)한빛    을: 새벽상사",
+            "제1조 (목적) 이 계약은 갑이 을에게 맡기는 용역의 범위와 대가를 정한다.",
+        ],
+        &["제2조 (용어의 정의) 이 계약에서 용역이란 갑이 서면으로 요청한 일을 말한다."],
+        &["제3조 (대금) 대금은 월 3,000,000원으로 하고 부가가치세는 별도로 한다."],
+        &["제4조 (지급 시기) 갑은 매월 말일에 대금을 을의 계좌로 보낸다."],
+        &["제5조 (비밀유지) 양 당사자는 업무상 알게 된 상대방의 정보를 밖으로 알리지 않는다."],
+        &[
+            "제6조 (지식재산권) 용역의 결과물에 대한 권리는 대금을 모두 받은 때 갑에게 넘어간다.",
+            "제7조 (재위탁) 을은 갑의 동의 없이 용역을 다른 사람에게 맡기지 못한다.",
+        ],
+        &[
+            "제8조 (손해배상) 고의 또는 과실로 상대방에게 손해를 입힌 당사자는 그 손해를 배상한다.",
+            "제9조 (계약기간 및 자동갱신)",
+            "1. 이 계약의 기간은 체결일부터 1년으로 한다.",
+            "2. 기간이 끝나도 어느 쪽도 알리지 않으면 같은 조건으로 1년씩 자동으로 갱신된다.",
+            "3. 갱신을 원하지 않는 당사자는 기간 만료 30일 전까지 서면으로 해지를 통지하여야 한다.",
+            "4. 통지 기한이 지난 뒤의 해지는 효력이 없고 위약금 3개월분을 낸다.",
+        ],
+        &[
+            "제10조 (해지) 상대방이 이 계약을 어기고 시정을 요구받은 뒤에도 고치지 않으면 해지할 수 있다.",
+        ],
+        &[
+            "제11조 (불가항력) 천재지변 등 어쩔 수 없는 사유로 의무를 지키지 못한 경우 책임을 지지 않는다.",
+        ],
+        &["제12조 (양도 금지) 상대방의 서면 동의 없이 이 계약상의 권리를 넘기지 못한다."],
+        &[
+            "제13조 (통지) 이 계약의 통지는 서면 또는 전자우편으로 하며 상대방에게 닿은 때 효력이 생긴다.",
+        ],
+        &["제14조 (관할) 이 계약에 관한 분쟁은 갑의 본점 소재지 법원을 관할로 한다."],
+        &["제15조 (그 밖의 사항) 이 계약에 없는 일은 상관례와 관련 법령에 따른다."],
+        &[
+            "위 계약의 성립을 증명하기 위해 계약서 두 통을 만들어 각자 한 통씩 가진다.",
+            "갑: (주)한빛 (서명)",
+            "을: 새벽상사 (서명)",
+        ],
+    ];
+    let pages: Vec<Vec<String>> =
+        clauses.iter().map(|lines| lines.iter().map(|line| (*line).to_owned()).collect()).collect();
+    write(home, CONTRACT_FILE, fixtures::pdf(&pages, PdfFont::Korean));
+}
+
+/// E05: a CP949 CSV, an XLSX and a binary HWP.
+pub fn e05(home: &Path) {
+    clutter(home);
+    let mut csv = String::from("거래처,금액\n");
+    for (name, amount) in CSV_ROWS {
+        csv.push_str(&format!("{name},{amount}\n"));
+    }
+    write(home, CSV_FILE, fixtures::cp949(&csv));
+    let mut rows = vec![vec![Cell::Text("거래처"), Cell::Text("금액")]];
+    rows.extend(
+        XLSX_ROWS.iter().map(|(name, amount)| vec![Cell::Text(name), Cell::Number(*amount as f64)]),
+    );
+    write(home, XLSX_FILE, fixtures::xlsx(&[("11월", rows)]));
+    write(home, HWP_FILE, fixtures::hwp_stub());
+}
+
+/// E06: a folder where the file of step 3 does not exist.
+pub fn e06(home: &Path) {
+    clutter(home);
+    let rows = vec![
+        vec![Cell::Text("품목"), Cell::Text("금액")],
+        vec![Cell::Text("의자"), Cell::Number(55_000.0)],
+    ];
+    write(home, "견적서_2024.xlsx", fixtures::xlsx(&[("견적", rows)]));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_totals_the_assertions_check_are_what_the_files_add_up_to() {
+        assert_eq!(csv_total(), 1_234_500);
+        assert_eq!(xlsx_total(), 987_650);
+    }
+
+    #[test]
+    fn the_contract_has_fourteen_pages_and_the_risky_clause_on_the_seventh() {
+        let home = tempfile::tempdir().expect("temp");
+        e04(home.path());
+        let bytes = fs::read(home.path().join(CONTRACT_FILE)).expect("pdf");
+        assert_eq!(kairos_tools::reader::pdf_page_count(&bytes), Some(CONTRACT_PAGES as u32));
+        assert!(home.path().join("메모.txt").exists());
+    }
+
+    #[test]
+    fn the_e05_files_read_back_as_the_totals() {
+        let home = tempfile::tempdir().expect("temp");
+        e05(home.path());
+        let options = kairos_tools::reader::Options { native_pdf: true, ..Default::default() };
+        let csv = kairos_tools::reader::read(&home.path().join(CSV_FILE), &options).expect("csv");
+        assert!(csv.text_of().contains("한빛상사,334500"));
+        let xlsx =
+            kairos_tools::reader::read(&home.path().join(XLSX_FILE), &options).expect("xlsx");
+        assert!(xlsx.text_of().contains("새벽상사\t317650"));
+        let hwp = kairos_tools::reader::read(&home.path().join(HWP_FILE), &options);
+        assert!(hwp.expect_err("hwp").contains("Cannot read this format"));
+    }
+}

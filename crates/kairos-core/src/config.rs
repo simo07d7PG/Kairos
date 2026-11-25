@@ -116,7 +116,7 @@ pub struct ProactiveConfig {
 impl Default for ProactiveConfig {
     fn default() -> Self {
         Self {
-            mode: ProactiveMode::Suggest,
+            mode: ProactiveMode::Off,
             interval_minutes: 60,
             daily_usd: 0.50,
             max_per_day: 3,
@@ -320,7 +320,8 @@ pub struct LlmConfig {
     pub compact_at_tokens: u32,
     /// Cheap model for small side requests such as conversation titles.
     pub small_model: String,
-    /// Name new conversations with one small request to `small_model`.
+    /// Name new conversations with one small request to `small_model`. Off by default: the
+    /// first line of the request is a good enough title, and a small request costs money.
     pub auto_title: bool,
 }
 
@@ -335,7 +336,7 @@ impl Default for LlmConfig {
             refusal_fallback: true,
             compact_at_tokens: 150_000,
             small_model: "claude-haiku-5-5".to_owned(),
-            auto_title: true,
+            auto_title: false,
         }
     }
 }
@@ -1226,8 +1227,10 @@ mod tests {
         assert_eq!(config.llm.max_tokens, 64_000);
         assert!(config.llm.refusal_fallback);
         assert_eq!(config.llm.small_model, "claude-haiku-5-5");
-        assert!(config.llm.auto_title);
-        assert!(!parse("[llm]\nauto_title = false").expect("parses").llm.auto_title);
+        // The side requests to the small model are opt-in.
+        assert!(!config.llm.auto_title);
+        assert!(parse("[llm]\nauto_title = true").expect("parses").llm.auto_title);
+        assert_eq!(config.proactive.mode, ProactiveMode::Off);
         assert_eq!(config.tools.shell_timeout_secs, 120);
         assert_eq!(config.tools.max_images, 20);
         assert_eq!(config.policy.memory, MemoryApproval::Guarded);

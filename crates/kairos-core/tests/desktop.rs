@@ -251,8 +251,7 @@ fn done() -> MockReply {
 }
 
 fn results(server: &MockServer, request: usize) -> Vec<Value> {
-    let body = &server.requests()[request].body;
-    let messages = body["messages"].as_array().expect("messages");
+    let messages = server.requests()[request].conversation();
     messages.last().expect("last")["content"].as_array().cloned().unwrap_or_default()
 }
 
@@ -291,6 +290,7 @@ async fn batch_runs_in_order_with_one_approval() {
             ],
             "tool_use",
         )),
+        kairos_llm::testing::report_reply(),
         done(),
     ])
     .await;
@@ -348,6 +348,7 @@ async fn a_failed_action_skips_the_rest_of_the_batch() {
             ],
             "tool_use",
         )),
+        kairos_llm::testing::report_reply(),
         done(),
     ])
     .await;
@@ -377,6 +378,7 @@ async fn declining_screen_access_leaves_the_screen_alone() {
             vec![computer("c2", "left_click", json!({"coordinate": [1, 1]}))],
             "tool_use",
         )),
+        kairos_llm::testing::report_reply(),
         done(),
     ])
     .await;
@@ -403,6 +405,7 @@ async fn sensitive_windows_always_ask() {
             ],
             "tool_use",
         )),
+        kairos_llm::testing::report_reply(),
         done(),
     ])
     .await;
@@ -425,6 +428,7 @@ async fn input_waits_while_the_user_is_active() {
             vec![computer("c1", "type", json!({"text": "x"}))],
             "tool_use",
         )),
+        kairos_llm::testing::report_reply(),
         done(),
     ])
     .await;
@@ -448,6 +452,7 @@ async fn emergency_shortcut_stops_the_task() {
             ],
             "tool_use",
         )),
+        kairos_llm::testing::report_reply(),
         done(),
     ])
     .await;
@@ -548,7 +553,7 @@ async fn old_screenshots_are_replaced_in_batches() {
     // Grows to the limit, then is cut back to half once it is passed.
     assert_eq!(counts, [0, 1, 2, 3, 4, 2, 3]);
 
-    let messages = |i: usize| requests[i].body["messages"].as_array().expect("messages").clone();
+    let messages = |i: usize| requests[i].conversation();
     // The newest screenshots survive; the oldest leave a note.
     let cut = messages(5);
     let result = |m: &Value| m["content"][0]["content"][0].clone();
@@ -591,7 +596,7 @@ async fn old_screenshots_are_replaced_in_batches() {
     assert_eq!(images_in(&stored["messages"]), 3);
     assert!(!report.task_dir.join("transcript.json.tmp").exists());
     let transcript = agent::Transcript::load(&report.task_dir).expect("loads");
-    assert_eq!(transcript.messages.len(), 14);
+    assert_eq!(transcript.messages.len(), 15, "with the clock note");
 }
 
 #[tokio::test]
@@ -745,6 +750,7 @@ async fn a_declined_memory_write_leaves_the_file_alone() {
             vec![computer("c1", "screenshot", json!({})), create_note("m1", &long)],
             "tool_use",
         )),
+        kairos_llm::testing::report_reply(),
         done(),
     ])
     .await;
@@ -775,8 +781,8 @@ async fn web_results_and_resumed_history_count_as_outside_content() {
             ],
             "tool_use",
         )),
-        done(),
-    ])
+        kairos_llm::testing::report_reply(),
+        done()])
     .await;
     let host = TestHost::default();
     run(&fixture, &server, &host).await;
@@ -796,6 +802,7 @@ async fn web_results_and_resumed_history_count_as_outside_content() {
     .expect("transcript");
     let server = MockServer::start(vec![
         MockReply::Stream(message_stream(vec![create_note("m1", "- x\n")], "tool_use")),
+        kairos_llm::testing::report_reply(),
         done(),
     ])
     .await;
@@ -896,6 +903,7 @@ async fn a_declined_first_skill_save_writes_nothing() {
     let fixture = skill_fixture(MemoryApproval::Ask);
     let server = MockServer::start(vec![
         MockReply::Stream(message_stream(vec![skill_save("k1", "steps")], "tool_use")),
+        kairos_llm::testing::report_reply(),
         done(),
     ])
     .await;
@@ -930,6 +938,7 @@ async fn screenshots_are_saved_and_reported_to_the_host() {
             vec![computer("z1", "zoom", json!({"region": [0, 0, 10, 10]}))],
             "tool_use",
         )),
+        kairos_llm::testing::report_reply(),
         done(),
     ])
     .await;
@@ -1006,6 +1015,7 @@ async fn screen_use_is_reported_once_at_the_start_and_once_at_the_end() {
             vec![computer("c3", "screenshot", json!({}))],
             "tool_use",
         )),
+        kairos_llm::testing::report_reply(),
         done(),
     ])
     .await;
@@ -1032,6 +1042,7 @@ async fn screen_use_ends_when_the_task_is_stopped_by_the_emergency_shortcut() {
             vec![computer("c1", "left_click", json!({"coordinate": [5, 5]}))],
             "tool_use",
         )),
+        kairos_llm::testing::report_reply(),
         done(),
     ])
     .await;
@@ -1054,6 +1065,7 @@ async fn screen_use_ends_when_the_run_is_dropped_while_it_holds_the_screen() {
             vec![computer("c2", "wait", json!({"duration": 120}))],
             "tool_use",
         )),
+        kairos_llm::testing::report_reply(),
         done(),
     ])
     .await;

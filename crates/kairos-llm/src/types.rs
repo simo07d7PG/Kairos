@@ -8,6 +8,8 @@ use serde_json::{Map, Value, json};
 pub enum Role {
     User,
     Assistant,
+    /// An operator note inside the conversation, for models that accept one.
+    System,
 }
 
 /// One content block, kept as the raw JSON object the API uses.
@@ -92,10 +94,43 @@ pub struct ToolUse<'a> {
     pub toolset: Option<&'a str>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct Message {
     pub role: Role,
+    #[serde(deserialize_with = "blocks_or_text")]
     pub content: Vec<Block>,
+}
+
+impl Serialize for Message {
+    /// A system message is sent as plain text, the way the API documents it.
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
+        let mut message = serializer.serialize_struct("Message", 2)?;
+        message.serialize_field("role", &self.role)?;
+        let text: Option<String> = (self.role == Role::System
+            && self.content.iter().all(|block| block.as_text().is_some()))
+        .then(|| self.content.iter().filter_map(Block::as_text).collect::<Vec<_>>().join("\n"));
+        match text {
+            Some(text) => message.serialize_field("content", &text)?,
+            None => message.serialize_field("content", &self.content)?,
+        }
+        message.end()
+    }
+}
+
+fn blocks_or_text<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Vec<Block>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Content {
+        Text(String),
+        Blocks(Vec<Block>),
+    }
+    Ok(match Content::deserialize(deserializer)? {
+        Content::Text(text) => vec![Block::text(text)],
+        Content::Blocks(blocks) => blocks,
+    })
 }
 
 impl Message {
@@ -109,6 +144,10 @@ impl Message {
 
     pub fn assistant(content: Vec<Block>) -> Self {
         Self { role: Role::Assistant, content }
+    }
+
+    pub fn system_text(text: impl Into<String>) -> Self {
+        Self { role: Role::System, content: vec![Block::text(text)] }
     }
 }
 
