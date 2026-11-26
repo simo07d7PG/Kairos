@@ -394,7 +394,7 @@ async fn a_grant_from_a_card_covers_the_next_send_until_it_is_revoked() {
     assert_eq!(grants["grants"][0]["id"], "G-1");
     assert_eq!(
         grants["grants"][0]["rule"],
-        json!({"kind": "mcp", "server": "mail", "tool": "send_mail"})
+        json!({"kind": "mcp", "server": "mail", "tool": "send_mail", "recipients": ["tax@example.com"]})
     );
     assert_eq!(grants["grants"][0]["decision"], id);
     assert!(grants["grants"][0]["expires_at"].is_string());
@@ -417,13 +417,20 @@ async fn a_grant_from_a_card_covers_the_next_send_until_it_is_revoked() {
         records.iter().any(|r| r["by"] == "grant" && r["state"] == "done" && r["grant"] == "G-1")
     );
 
+    // The grant covers the recipient it was given for: another one asks.
+    fixture.desk_idle().await;
+    fixture.desk(vec![calls(vec![send("toolu_x", "other@example.com")]), done("카드로 올렸어요.")]);
+    fixture.post("다른 분께도 보내줘").await;
+    fixture.until_state("a card for another recipient", |s| pending(s).len() == 1).await;
+    assert_eq!(fixture.sent().len(), 2);
+
     // Revoked in 권한: it asks again.
     let (status, _) = api(&fixture.app, "DELETE", "/api/grants/G-1", None).await;
     assert_eq!(status, StatusCode::NO_CONTENT);
     fixture.desk_idle().await;
     fixture.desk(vec![calls(vec![send("toolu_3", "tax@example.com")]), done("카드로 올렸어요.")]);
     fixture.post("또 보내줘").await;
-    fixture.until_state("a card again", |s| pending(s).len() == 1).await;
+    fixture.until_state("a card again", |s| pending(s).len() == 2).await;
     assert_eq!(fixture.sent().len(), 2);
 }
 

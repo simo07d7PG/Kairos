@@ -141,12 +141,9 @@ impl Host for TerminalHost {
                 self.switch_to(Last::Tool);
                 print!("  {DIM}allowed by a rule: {}{DIM:#}\n", first_line(action, 120));
             }
-            AgentEvent::Notice { title, body } => {
+            AgentEvent::Promise { id } => {
                 self.switch_to(Last::Tool);
-                print!("{TOOL}▶ note{TOOL:#} {}\n", first_line(title, 120));
-                if !body.is_empty() {
-                    print!("  {DIM}{}{DIM:#}\n", first_line(body, 200));
-                }
+                print!("  {DIM}promise F-{id} saved; the app keeps it{DIM:#}\n");
             }
             AgentEvent::Tamper { kind, files, can_restore, .. } => {
                 self.switch_to(Last::Tool);

@@ -7,12 +7,12 @@ import { planProgress, type PlanProgress } from "./plan";
 import { apply, emptyTimeline, type Item } from "./timeline";
 import type {
   AttachmentInfo,
+  FollowUpView,
   JobView,
   PendingView,
   Remember,
   ReportView,
   RuleOffer,
-  ScheduleView,
   Status,
   TaskEvent,
   ThreadEntry,
@@ -94,7 +94,7 @@ interface FromJob {
 }
 
 export type Message =
-  | (Base & { kind: "owner"; text: string; attachments: AttachmentInfo[] })
+  | (Base & { kind: "owner"; text: string; attachments: AttachmentInfo[]; via: string | null })
   | (Base & { kind: "desk"; items: Item[]; finished: boolean; undo: UndoInfo | null })
   | (Base & { kind: "job"; job: string; title: string })
   | (Base & { kind: "jobline"; job: string; title: string; state: string })
@@ -110,6 +110,9 @@ export type Message =
         /** The exact call the card is drawn from. */
         tool: string | null;
         input: unknown;
+        /** What a recognisable act is about to do, as a sentence and as a noun phrase. */
+        headline: string | null;
+        noun: string | null;
         grantable: boolean;
         expiresAt: number | null;
         resolved: Resolution | null;
@@ -128,6 +131,22 @@ export type Message =
       reviewed: boolean;
     })
   | (Base & FromJob & { kind: "note"; title: string; body: string })
+  | (Base & {
+      kind: "promise";
+      id: number;
+      /** `made`, `edited`, `snoozed`, `cancelled`, `due`, `changed` or `kept`. */
+      action: string;
+      what: string;
+      by: "owner" | "kairos";
+      next: number | null;
+      every: string | null;
+      watch: string | null;
+      /** `due`: the time it was set for, and whether the app was off then. */
+      setFor: number | null;
+      missed: boolean;
+      change: string | null;
+    })
+  | (Base & { kind: "returned"; ended: number; waiting: number; due: number; held: number; kept: number })
   | (Base & FromJob & { kind: "tamper"; id: number; fileKind: string; files: string[]; canRestore: boolean; outcome: "kept" | "restored" | null });
 
 /** Events of the desk that belong to its turn (its words and steps). */
@@ -205,7 +224,7 @@ export function messagesOf(entries: readonly ThreadEntry[]): Message[] {
     const jobTitle = job ? (titles.get(job) ?? null) : null;
     switch (event.type) {
       case "user_message":
-        if (entry.from === "owner") out.push({ ...base, kind: "owner", text: event.text, attachments: event.attachments ?? [] });
+        if (entry.from === "owner") out.push({ ...base, kind: "owner", text: event.text, attachments: event.attachments ?? [], via: event.via ?? null });
         break;
       case "job":
         if (event.state === "queued") out.push({ ...base, kind: "job", job: event.job, title: event.title });
@@ -225,6 +244,8 @@ export function messagesOf(entries: readonly ThreadEntry[]): Message[] {
           effect: event.effect ?? null,
           tool: event.tool ?? null,
           input: event.input ?? null,
+          headline: event.headline ?? null,
+          noun: event.noun ?? null,
           grantable: event.grantable ?? false,
           expiresAt: event.expires_at ? atMs(event.expires_at) : null,
           resolved: resolved.get(event.id) ?? null,
@@ -251,6 +272,25 @@ export function messagesOf(entries: readonly ThreadEntry[]): Message[] {
         break;
       case "notice":
         out.push({ ...base, kind: "note", job, jobTitle, title: event.title, body: event.body });
+        break;
+      case "promise":
+        out.push({
+          ...base,
+          kind: "promise",
+          id: event.id,
+          action: event.action,
+          what: event.what,
+          by: entry.from === "owner" ? "owner" : "kairos",
+          next: event.next ? atMs(event.next) : null,
+          every: event.every ?? null,
+          watch: event.watch ?? null,
+          setFor: event.at ? atMs(event.at) : null,
+          missed: event.missed,
+          change: event.change ?? null,
+        });
+        break;
+      case "returned":
+        out.push({ ...base, kind: "returned", ended: event.ended, waiting: event.waiting, due: event.due, held: event.held, kept: event.kept });
         break;
       case "tamper":
         out.push({
@@ -365,7 +405,8 @@ export function needsOf(state: ThreadState | null, messages: readonly Message[],
   for (const message of messages) if (message.kind === "approval") reasons.set(message.id, message.reasons);
   const cards: Need[] = state.pending.map((card: PendingView) => {
     const kind = card.kind === "question" ? "question" : card.kind === "checkpoint" ? "checkpoint" : "approval";
-    const title = kind === "approval" ? describe(reasons.get(card.id) ?? card.reasons, card.text) : headline(card.text, 60);
+    const title =
+      kind === "approval" ? (card.headline ?? describe(reasons.get(card.id) ?? card.reasons, card.text)) : headline(card.text, 60);
     return { id: card.id, label: card.label, kind, title, job: card.job ?? null, jobTitle: card.job_title ?? null, at: atMs(card.created_at) };
   });
   // A job's last report that did not come out done waits until he has seen it.
@@ -477,23 +518,43 @@ export function doneToday(messages: readonly Message[], now = Date.now()): DoneE
   return done;
 }
 
-/** A 약속: a schedule that is on and has a next time. */
+/** A 약속 as 오늘 and the now panel list it. */
 export interface Appointment {
-  id: string;
-  name: string;
-  at: number;
+  id: number;
+  label: string;
+  what: string;
+  /** When it comes due next; none for one kept by what it watches. */
+  at: number | null;
   today: boolean;
-  pending: boolean;
+  /** It came due in quiet hours and waits for them to end. */
+  held: boolean;
+  every: string | null;
+  watch: string | null;
+  watchError: string | null;
+  /** A one-time promise's local time, `YYYY-MM-DDTHH:MM`, for editing. */
+  when: string | null;
+  snoozed: boolean;
 }
 
-export function appointments(schedules: readonly ScheduleView[], now = Date.now()): Appointment[] {
+export function appointments(items: readonly FollowUpView[], now = Date.now()): Appointment[] {
   const today = dayKey(now);
-  return schedules
-    .filter((schedule) => schedule.enabled && (schedule.next_run || schedule.pending))
-    .map((schedule) => {
-      const at = schedule.next_run ? Date.parse(schedule.next_run) : now;
-      return { id: schedule.id, name: schedule.name, at, today: dayKey(at) === today, pending: schedule.pending };
+  return items
+    .filter((item) => item.state === "active")
+    .map((item) => {
+      const at = item.next ? atMs(item.next) : null;
+      return {
+        id: item.id,
+        label: item.label,
+        what: item.what,
+        at,
+        today: item.held || (at !== null && dayKey(at) === today),
+        held: item.held,
+        every: item.every ?? null,
+        watch: item.watch ?? null,
+        watchError: item.watch_error ?? null,
+        when: item.when ?? null,
+        snoozed: !!item.snoozed_until,
+      };
     })
-    .filter((item) => !Number.isNaN(item.at))
-    .sort((a, b) => a.at - b.at);
+    .sort((a, b) => (a.at ?? Number.MAX_SAFE_INTEGER) - (b.at ?? Number.MAX_SAFE_INTEGER) || a.id - b.id);
 }

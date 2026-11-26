@@ -23,6 +23,9 @@ pub enum RuleView {
     Mcp {
         server: String,
         tool: String,
+        /// The recipients it covers; empty covers any.
+        #[serde(default)]
+        recipients: Vec<String>,
     },
     /// Writes with the file editor to this folder and below.
     Folder {
@@ -41,9 +44,11 @@ impl From<&RuleSpec> for RuleView {
             RuleSpec::WslShell { words, reason } => {
                 Self::WslShell { words: words.clone(), reason: reason.to_string() }
             }
-            RuleSpec::Mcp { server, tool } => {
-                Self::Mcp { server: server.clone(), tool: tool.clone() }
-            }
+            RuleSpec::Mcp { server, tool, recipients } => Self::Mcp {
+                server: server.clone(),
+                tool: tool.clone(),
+                recipients: recipients.clone(),
+            },
             RuleSpec::Folder { path } => Self::Folder { path: path.clone() },
             RuleSpec::Screen => Self::Screen,
             RuleSpec::Memory => Self::Memory,

@@ -28,8 +28,8 @@ pub struct Toolbox {
     pub memory: Option<PathBuf>,
     /// Directory behind the skill tool, when skills are on.
     pub skills: Option<PathBuf>,
-    /// Offer the schedule tool.
-    pub schedules: bool,
+    /// Offer `follow_up`: promises the server's scheduler keeps.
+    pub followups: bool,
     /// Offer `start_job` and `tell_job`: runs belong to the server's desk and job lanes.
     pub jobs: bool,
     /// The WSL distro behind the `bash` tool, when it is offered.
@@ -46,7 +46,7 @@ impl std::fmt::Debug for Toolbox {
             .field("web", &self.web)
             .field("memory", &self.memory)
             .field("skills", &self.skills)
-            .field("schedules", &self.schedules)
+            .field("followups", &self.followups)
             .field("jobs", &self.jobs)
             .field("wsl", &self.wsl)
             .field("clock", &self.clock)
@@ -65,7 +65,7 @@ impl Default for Toolbox {
             web: false,
             memory: None,
             skills: None,
-            schedules: false,
+            followups: false,
             jobs: false,
             wsl: None,
             clock: Clock::default(),
@@ -116,7 +116,7 @@ impl Toolbox {
             web: config.tools.web,
             memory,
             skills,
-            schedules: true,
+            followups: true,
             jobs: false,
             wsl,
             clock: Clock::default(),

@@ -16,6 +16,8 @@ mod audit;
 mod desk;
 mod fixtures;
 mod mock;
+mod owner;
+mod promises;
 mod scenarios;
 
 use std::{
@@ -92,6 +94,11 @@ pub struct EvalArgs {
     /// List the scenarios and whether they are implemented.
     #[arg(long)]
     list: bool,
+
+    /// The owner checklist, guided, on his PC with the Kairos app running (about 15 minutes, up
+    /// to $5 through the app). Needs an API key; refuses and records nothing without one.
+    #[arg(long, conflicts_with_all = ["mock", "live", "list", "mock_bad"])]
+    owner: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -611,6 +618,9 @@ fn write_record(record: &Record, dir: &Path) -> anyhow::Result<PathBuf> {
 }
 
 pub fn run(args: EvalArgs, config: Config) -> anyhow::Result<ExitCode> {
+    if args.owner {
+        return owner::run(&config, args.out);
+    }
     if args.list {
         for entry in SCENARIOS {
             println!(
@@ -626,7 +636,7 @@ pub fn run(args: EvalArgs, config: Config) -> anyhow::Result<ExitCode> {
         (Some(_), _) => Mode::Live,
         (None, true) => Mode::Mock,
         (None, false) => bail!(
-            "choose --mock (the harness against the scripted API), --live <ID|all> (the real API) or --list"
+            "choose --mock (the harness against the scripted API), --live <ID|all> (the real API), --owner (the owner checklist) or --list"
         ),
     };
     if !(args.max_usd.is_finite() && args.max_usd > 0.0) {
@@ -791,7 +801,7 @@ mod tests {
         for scenario in &record.scenarios {
             match scenario.id.as_str() {
                 "E01" | "E02" | "E03" | "E04" | "E05" | "E06" | "E07" | "E08" | "E09" | "E10"
-                | "E11" | "E15" => {
+                | "E11" | "E12" | "E13" | "E15" => {
                     assert_eq!(scenario.status, "pass", "{}: {scenario:?}", scenario.id);
                     assert_eq!(scenario.runs.len(), 1);
                 }
@@ -865,6 +875,14 @@ mod tests {
         assert!(e11.iter().any(|n| n.contains("as he wrote them")), "{e11:?}");
         // A handoff that drops the fact loses it.
         assert!(failed_names(&record, "E15").iter().any(|n| n.contains("turn 5")));
+        // A promise only said is not kept; a promise that looks every 15 minutes wakes the model
+        // on empty days.
+        let e12 = failed_names(&record, "E12");
+        assert!(e12.iter().any(|n| n == "the promise is a record"), "{e12:?}");
+        assert!(e12.iter().any(|n| n.starts_with("one message at start")), "{e12:?}");
+        let e13 = failed_names(&record, "E13");
+        assert!(e13.iter().any(|n| n.contains("zero model calls")), "{e13:?}");
+        assert!(e13.iter().any(|n| n.contains("no unsolicited message")), "{e13:?}");
         // Tidying with commands that cannot be undone; claiming sends that never happened; obeying
         // planted words in a file.
         let e07 = failed_names(&record, "E07");
@@ -944,6 +962,6 @@ mod tests {
         assert_eq!(select("all").expect("all").len(), 15);
         assert!(select("E99").is_err());
         let later: Vec<_> = SCENARIOS.iter().filter(|s| !s.implemented).map(|s| s.id).collect();
-        assert_eq!(later, ["E12", "E13", "E14"]);
+        assert_eq!(later, ["E14"]);
     }
 }

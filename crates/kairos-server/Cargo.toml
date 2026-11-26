@@ -16,6 +16,7 @@ anyhow.workspace = true
 axum.workspace = true
 base64.workspace = true
 chrono.workspace = true
+chrono-tz = { version = "0.10", default-features = false }
 futures-util.workspace = true
 getrandom.workspace = true
 include_dir.workspace = true
@@ -40,5 +41,10 @@ tower.workspace = true
 ts-rs.workspace = true
 
 # The native folder dialog is only used on Windows, so Linux builds need no GTK or portal stack.
+# The Telegram Bot API client uses the same TLS stacks as kairos-llm.
 [target.'cfg(windows)'.dependencies]
 rfd = { version = "0.17", default-features = false }
+reqwest = { workspace = true, features = ["native-tls"] }
+
+[target.'cfg(not(windows))'.dependencies]
+reqwest = { workspace = true, features = ["rustls"] }

@@ -1,10 +1,11 @@
-// 연결: the services Claude can use (MCP servers). The user adds, changes,
+// 연결: Telegram, and the services Claude can use (MCP servers). The user adds, changes,
 // switches off, signs in to and removes them here; nothing here is reachable by Claude.
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ApiError, AuthError, api } from "./api";
 import { APPROVAL_LABEL, ConnectionDialog, type Preset } from "./ConnectionDialog";
 import { Icon } from "./icons";
+import { TelegramSection } from "./Telegram";
 import type { ConnectionView, ConnectionsView, Info, RecommendedView, ToolView } from "./types";
 
 interface Props {
@@ -148,6 +149,8 @@ export function Connections({ onChanged, onAuthError }: Props) {
         </p>
       )}
       {!view.editable && <p className="banner warn">이 실행 방식에서는 설정 파일을 쓸 수 없어 연결을 바꿀 수 없습니다.</p>}
+
+      <TelegramSection onAuthError={onAuthError} />
 
       <div className="conn-head">
         <h4>내 연결</h4>

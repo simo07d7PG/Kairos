@@ -329,7 +329,11 @@ mod tests {
                 )
                 .is_err()
         );
-        let mail = RuleSpec::Mcp { server: "mail".into(), tool: "send_mail".into() };
+        let mail = RuleSpec::Mcp {
+            server: "mail".into(),
+            tool: "send_mail".into(),
+            recipients: Vec::new(),
+        };
         let first = store.add(mail.clone(), Some(7), DAYS).expect("grant");
         assert_eq!(first.id, "G-1");
         assert!(first.expires_at.is_some());
@@ -338,9 +342,11 @@ mod tests {
         let pushed = store.add(push(), None, DAYS).expect("grant");
         assert_eq!(pushed.id, "G-2");
 
-        let probe = Probe::Mcp { server: "mail", tool: "send_mail" };
+        let none: &[String] = &[];
+        let probe = Probe::Mcp { server: "mail", tool: "send_mail", recipients: none };
         assert_eq!(store.find_and_use(&probe).map(|g| g.uses), Some(1));
-        assert!(store.find_and_use(&Probe::Mcp { server: "mail", tool: "delete" }).is_none());
+        let delete = Probe::Mcp { server: "mail", tool: "delete", recipients: none };
+        assert!(store.find_and_use(&delete).is_none());
         assert!(store.revoke("G-1").expect("revoke"));
         assert!(store.find_and_use(&probe).is_none());
         let actions: Vec<String> = store.history().into_iter().map(|h| h.action).collect();
@@ -370,7 +376,13 @@ mod tests {
         let rules = rules::RuleStore::new(temp.path());
         rules.add(push()).expect("rule");
         rules.add(RuleSpec::Folder { path: "/reports".into() }).expect("rule");
-        rules.add(RuleSpec::Mcp { server: "notes".into(), tool: "add".into() }).expect("rule");
+        rules
+            .add(RuleSpec::Mcp {
+                server: "notes".into(),
+                tool: "add".into(),
+                recipients: Vec::new(),
+            })
+            .expect("rule");
         let store = GrantStore::open(temp.path());
         let grants = store.list();
         assert_eq!(grants.len(), 2);

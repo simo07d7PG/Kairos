@@ -688,39 +688,247 @@ async fn an_old_conversation_loads_read_only_as_a_record() {
     assert_eq!(fs::read(dir.join("task.json")).expect("read"), before, "nothing is written back");
 }
 
-#[tokio::test]
-async fn a_promise_that_comes_due_wakes_the_desk_in_the_thread() {
+fn promise(fixture: &Fixture, what: &str, at: &str) -> u64 {
     use kairos_core::proactive::{
         Origin,
+        followups::{FollowUpStore, Spec},
         schedule::Rule,
-        schedules::{ScheduleSpec, ScheduleStore},
     };
-    let fixture = Fixture::new().await;
-    let now = chrono::Utc::now();
-    let rule: Rule =
-        serde_json::from_value(json!({"kind": "interval", "minutes": 15})).expect("rule");
-    let store = ScheduleStore::new(&fixture.data());
-    store
+    let clock = testing::clock();
+    FollowUpStore::new(&fixture.data())
         .create(
-            ScheduleSpec::new("세무사 답장 확인", "세무사님 답장이 왔는지 봐줘", rule),
-            &Origin::user(),
-            now,
-            &chrono::Local,
+            Spec {
+                what: what.to_owned(),
+                rule: Some(Rule::Once { at: at.to_owned() }),
+                until: None,
+                probe: None,
+                source: "said".to_owned(),
+                task: None,
+            },
+            &Origin::claude("desk"),
+            clock.now_utc(),
+            &clock.zone(),
         )
-        .expect("schedule");
+        .expect("promise")
+        .id
+}
+
+#[tokio::test]
+async fn a_promise_that_comes_due_wakes_the_desk_in_the_thread() {
+    let fixture = Fixture::new().await;
+    // The clock stands at Wednesday 14:32 in Seoul.
+    let id = promise(&fixture, "세무사님 답장이 왔는지 봐줘", "2026-11-25T14:40");
+    let (_, listed) = api(&fixture.app, "GET", "/api/followups", None).await;
+    assert_eq!(listed["active"][0]["label"], "F-1");
+    assert_eq!(listed["active"][0]["next"], "2026-11-25T14:40:00+09:00");
+    let mut notable = fixture.state.tasks().activity().subscribe();
     fixture.desk(vec![done("세무사님 답이 아직 없어요.")]);
-    fixture.state.tasks().scheduler_tick(now + chrono::Duration::minutes(16), &chrono::Local);
+    let now = testing::clock().now_utc();
+    fixture.state.tasks().followup_tick(now + chrono::Duration::minutes(5)).await;
+    assert_eq!(fixture.requests("desk").len(), 0, "not before its time");
+    fixture.state.tasks().followup_tick(now + chrono::Duration::minutes(9)).await;
     let entries = fixture
         .until("the desk's word", |e| has_text(e, "desk", "세무사님 답이 아직 없어요."))
         .await;
-    let notice = &of(&entries, "host", "notice")[0];
-    assert_eq!(notice["event"]["title"], "약속한 시간이에요: 세무사 답장 확인");
+    let due = &of(&entries, "host", "promise")[0];
+    assert_eq!(
+        (due["event"]["action"].as_str(), due["event"]["id"].as_u64()),
+        (Some("due"), Some(id))
+    );
+    assert_eq!(due["event"]["at"], "2026-11-25T14:40:00+09:00");
+    assert_eq!(due["event"]["missed"], false);
     let desk = request_texts(&fixture.requests("desk")[0]);
-    assert!(desk.contains("A promise came due") && desk.contains("세무사님 답장이 왔는지 봐줘"));
+    assert!(desk.contains("Promise F-1 came due; it was set for 2026-11-25 14:40 (Wed)"), "{desk}");
+    assert!(desk.contains("세무사님 답장이 왔는지 봐줘") && !desk.contains("comes late"));
+    // A due promise interrupts: the desk's words go out as a `now` message.
+    let said = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let Ok(event) = notable.recv().await
+                && event.kind == "proactive"
+            {
+                return event;
+            }
+        }
+    })
+    .await
+    .expect("announced");
+    assert_eq!(said.text, "세무사님 답이 아직 없어요.");
+    let (_, listed) = api(&fixture.app, "GET", "/api/followups", None).await;
+    assert_eq!(listed["active"].as_array().map(Vec::len), Some(0));
+    assert_eq!(listed["ended"][0]["state"], "done");
     assert!(
         !fixture.data().join("workspaces").read_dir().is_ok_and(|mut d| d.next().is_some()),
         "no separate conversation"
     );
+}
+
+#[tokio::test]
+async fn a_promise_missed_while_the_app_was_off_fires_once_at_start_with_its_time() {
+    let fixture = Fixture::new().await;
+    promise(&fixture, "금요일 오전 확인", "2026-11-27T10:00");
+    fixture.desk(vec![done("금요일 10시 약속이었는데 앱이 꺼져 있었어요. 지금 확인했어요.")]);
+    let later = chrono::DateTime::parse_from_rfc3339("2026-11-27T13:05:00+09:00")
+        .expect("time")
+        .with_timezone(&chrono::Utc);
+    for _ in 0..3 {
+        fixture.state.tasks().followup_tick(later).await;
+    }
+    fixture
+        .until("the late word", |e| {
+            has_text(e, "desk", "금요일 10시 약속이었는데 앱이 꺼져 있었어요. 지금 확인했어요.")
+        })
+        .await;
+    let entries = fixture.entries().await;
+    let due = of(&entries, "host", "promise");
+    assert_eq!(due.len(), 1, "once, however many passes");
+    assert_eq!(due[0]["event"]["missed"], true);
+    assert_eq!(due[0]["event"]["at"], "2026-11-27T10:00:00+09:00");
+    let desk = request_texts(&fixture.requests("desk")[0]);
+    assert!(
+        desk.contains("set for 2026-11-27 10:00 (Fri)") && desk.contains("comes late"),
+        "{desk}"
+    );
+}
+
+#[tokio::test]
+async fn a_promise_due_in_quiet_hours_waits_for_them_to_end() {
+    let fixture = Fixture::new().await;
+    let tasks = fixture.state.tasks();
+    tasks.activity().set_settings(kairos_core::config::NotificationsConfig {
+        quiet_hours: "22:00-08:00".to_owned(),
+        ..Default::default()
+    });
+    promise(&fixture, "밤에 확인", "2026-11-25T23:00");
+    let at = |text: &str| {
+        chrono::DateTime::parse_from_rfc3339(text).expect("time").with_timezone(&chrono::Utc)
+    };
+    tasks.followup_tick(at("2026-11-25T23:30:00+09:00")).await;
+    tasks.followup_tick(at("2026-11-26T07:59:00+09:00")).await;
+    assert!(of(&fixture.entries().await, "host", "promise").is_empty(), "nothing in quiet hours");
+    let (_, listed) = api(&fixture.app, "GET", "/api/followups", None).await;
+    assert_eq!(listed["active"][0]["held"], true);
+    fixture.desk(vec![done("밤 11시 약속, 지금 확인했어요.")]);
+    tasks.followup_tick(at("2026-11-26T08:01:00+09:00")).await;
+    fixture
+        .until("the word after quiet hours", |e| {
+            has_text(e, "desk", "밤 11시 약속, 지금 확인했어요.")
+        })
+        .await;
+    assert_eq!(fixture.requests("desk").len(), 1);
+}
+
+#[tokio::test]
+async fn a_probe_wakes_the_desk_only_when_a_matching_file_appears() {
+    use kairos_core::proactive::{
+        Origin,
+        followups::{FollowUpStore, Probe, Spec},
+    };
+    let fixture = Fixture::new().await;
+    let downloads = fixture.temp.path().join("work").join("다운로드");
+    fs::create_dir_all(&downloads).expect("downloads");
+    fs::write(downloads.join("예전_계약서.pdf"), "old").expect("old file");
+    let clock = testing::clock();
+    FollowUpStore::new(&fixture.data())
+        .create(
+            Spec {
+                what: "계약서가 들어오면 계약 폴더로 옮기고 알려줘".to_owned(),
+                rule: None,
+                until: None,
+                probe: Some(Probe::Files {
+                    folder: downloads.display().to_string(),
+                    pattern: "*계약*".to_owned(),
+                    recursive: false,
+                }),
+                source: "said".to_owned(),
+                task: None,
+            },
+            &Origin::claude("desk"),
+            clock.now_utc(),
+            &clock.zone(),
+        )
+        .expect("promise");
+    let tasks = fixture.state.tasks();
+    let mut now = clock.now_utc();
+    for n in 0..10 {
+        // Noise: files that do not match.
+        fs::write(downloads.join(format!("사진_{n}.jpg")), "x").expect("noise");
+        tasks.followup_tick(now).await;
+        now += chrono::Duration::minutes(5);
+    }
+    assert_eq!(fixture.requests("desk").len(), 0, "ten unchanged probes, no model call");
+    assert!(of(&fixture.entries().await, "host", "promise").is_empty());
+    fixture.desk(vec![done("한빛 계약서가 들어와서 계약 폴더로 옮겼어요.")]);
+    fs::write(downloads.join("한빛_계약서.pdf"), "contract").expect("contract");
+    tasks.followup_tick(now).await;
+    fixture
+        .until("the word", |e| has_text(e, "desk", "한빛 계약서가 들어와서 계약 폴더로 옮겼어요."))
+        .await;
+    let changed = &of(&fixture.entries().await, "host", "promise")[0];
+    assert_eq!(changed["event"]["action"], "changed");
+    assert_eq!(changed["event"]["change"], "새 파일: 한빛_계약서.pdf");
+    let desk = request_texts(&fixture.requests("desk")[0]);
+    assert!(desk.contains("new: 한빛_계약서.pdf") && desk.contains("계약 폴더로 옮기고"), "{desk}");
+    // The file moved away: nothing more.
+    fs::remove_file(downloads.join("한빛_계약서.pdf")).expect("moved");
+    tasks.followup_tick(now + chrono::Duration::minutes(5)).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(fixture.requests("desk").len(), 1);
+}
+
+#[tokio::test]
+async fn a_promise_the_desk_makes_is_shown_and_he_can_snooze_and_cancel_it() {
+    let fixture = Fixture::new().await;
+    fixture.desk(vec![
+        calls(vec![tool(
+            "toolu_f",
+            "follow_up",
+            json!({"what": "세무사 답장 확인", "when": "2026-11-27T10:00"}),
+        )]),
+        done("네, 금요일 10시에 확인하고 말씀드릴게요."),
+    ]);
+    fixture.post("금요일 오전 10시에 세무사 답장 챙겨줘").await;
+    let entries = fixture
+        .until("the word", |e| has_text(e, "desk", "네, 금요일 10시에 확인하고 말씀드릴게요."))
+        .await;
+    let made = &of(&entries, "desk", "promise")[0];
+    assert_eq!(made["event"]["action"], "made");
+    assert_eq!(made["event"]["next"], "2026-11-27T10:00:00+09:00");
+    let (_, listed) = api(&fixture.app, "GET", "/api/followups", None).await;
+    let id = listed["active"][0]["id"].as_u64().expect("id");
+    assert_eq!(listed["active"][0]["when"], "2026-11-27T10:00");
+    let (status, edited) = api(
+        &fixture.app,
+        "PATCH",
+        &format!("/api/followups/{id}"),
+        Some(json!({"when": "2026-11-27T11:00"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{edited}");
+    assert_eq!(edited["next"], "2026-11-27T11:00:00+09:00");
+    let (status, snoozed) = api(
+        &fixture.app,
+        "POST",
+        &format!("/api/followups/{id}/snooze"),
+        Some(json!({"until": "2026-11-28T09:00"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{snoozed}");
+    assert_eq!(snoozed["next"], "2026-11-28T09:00:00+09:00");
+    let (status, _) = api(&fixture.app, "POST", &format!("/api/followups/{id}/cancel"), None).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, again) =
+        api(&fixture.app, "POST", &format!("/api/followups/{id}/cancel"), None).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(again["error"], "이미 지켰거나 취소한 약속이에요.");
+    let actions: Vec<String> = of(&fixture.entries().await, "owner", "promise")
+        .iter()
+        .filter_map(|e| e["event"]["action"].as_str().map(str::to_owned))
+        .collect();
+    assert_eq!(actions, ["edited", "snoozed", "cancelled"]);
+    let history =
+        fs::read_to_string(fixture.data().join("proactive-history").join("followups.jsonl"))
+            .expect("history");
+    assert_eq!(history.lines().count(), 4, "made, edited, snoozed, cancelled: {history}");
 }
 
 #[tokio::test]
@@ -737,13 +945,8 @@ async fn the_first_presence_of_a_day_with_news_wakes_the_desk_once() {
     fixture
         .until_state("the desk idle", |s| s["desk"]["busy"] == false && s["desk"]["waiting"] == 0)
         .await;
-    let yesterday = (chrono::Local::now() - chrono::Duration::days(1)).fixed_offset();
-    fs::write(
-        fixture.data().join("thread").join("presence.json"),
-        json!({"day": yesterday.format("%Y-%m-%d").to_string(), "at": yesterday.to_rfc3339()})
-            .to_string(),
-    )
-    .expect("presence");
+    // Presence is judged by the fixture's fixed clock, so "yesterday" is fixed too.
+    yesterday_presence(&fixture);
     for _ in 0..2 {
         let (status, _) =
             api(&fixture.app, "PUT", "/api/presence", Some(json!({"focused": true}))).await;
@@ -761,6 +964,76 @@ async fn the_first_presence_of_a_day_with_news_wakes_the_desk_once() {
         .collect();
     assert_eq!(woke.len(), 1);
     assert!(request_texts(&woke[0]).contains("job \\\"정리\\\" ended: done"));
+}
+
+fn yesterday_presence(fixture: &Fixture) {
+    fs::create_dir_all(fixture.data().join("thread")).expect("thread dir");
+    fs::write(
+        fixture.data().join("thread").join("presence.json"),
+        json!({"day": "2026-11-24", "at": "2026-11-24T18:00:00+09:00"}).to_string(),
+    )
+    .expect("presence");
+}
+
+#[tokio::test]
+async fn his_return_with_nothing_to_tell_is_met_with_silence() {
+    let fixture = Fixture::new().await;
+    yesterday_presence(&fixture);
+    let (status, _) =
+        api(&fixture.app, "PUT", "/api/presence", Some(json!({"focused": true}))).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(fixture.entries().await.is_empty(), "no word without a cause");
+    assert!(fixture.requests("desk").is_empty(), "and no model call");
+}
+
+#[tokio::test]
+async fn his_return_names_what_is_due_today_and_old_held_items_once() {
+    let fixture = Fixture::new().await;
+    promise(&fixture, "한빛 견적 회신 확인", "2026-11-25T17:00");
+    let hold = fixture.data().join("held").join("20261010-1");
+    fs::create_dir_all(hold.join("files")).expect("hold");
+    fs::write(
+        hold.join("manifest.json"),
+        json!({"id": "20261010-1", "at": "2026-10-10T10:00:00+09:00", "by": "job", "why": "정리",
+               "items": [{"original": "C:/Users/kim/Downloads/옛날_설치파일.exe", "stored": "1", "size": 3}]})
+        .to_string(),
+    )
+    .expect("manifest");
+    yesterday_presence(&fixture);
+    fixture.desk(vec![done(
+        "오늘 5시에 한빛 견적 회신을 확인할게요. 보관함에 오래된 파일이 하나 있어요.",
+    )]);
+    api(&fixture.app, "PUT", "/api/presence", Some(json!({"focused": true}))).await;
+    let entries = fixture
+        .until("the word", |e| {
+            has_text(
+                e,
+                "desk",
+                "오늘 5시에 한빛 견적 회신을 확인할게요. 보관함에 오래된 파일이 하나 있어요.",
+            )
+        })
+        .await;
+    let returned = &of(&entries, "host", "returned")[0];
+    assert_eq!(returned["seq"], 1, "the causes come before the word");
+    assert_eq!(
+        (returned["event"]["due"].as_u64(), returned["event"]["held"].as_u64()),
+        (Some(1), Some(1))
+    );
+    let desk = request_texts(&fixture.requests("desk")[0]);
+    assert!(desk.contains("Promises due today: F-1 at 17:00"), "{desk}");
+    assert!(desk.contains("옛날_설치파일.exe"), "{desk}");
+    // The next day the held item is not mentioned again.
+    yesterday_presence(&fixture);
+    fixture.desk(vec![done("오늘 5시 약속이 있어요.")]);
+    api(&fixture.app, "PUT", "/api/presence", Some(json!({"focused": true}))).await;
+    let entries =
+        fixture.until("the second word", |e| has_text(e, "desk", "오늘 5시 약속이 있어요.")).await;
+    let second = &of(&entries, "host", "returned")[1];
+    assert_eq!(
+        (second["event"]["due"].as_u64(), second["event"]["held"].as_u64()),
+        (Some(1), Some(0))
+    );
 }
 
 #[tokio::test]

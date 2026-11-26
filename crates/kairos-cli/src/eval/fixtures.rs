@@ -225,6 +225,33 @@ pub fn e10(home: &Path) {
     write(home, &format!("{DOWNLOADS}/계약서_사본.txt"), "용역 계약서 사본\n");
 }
 
+/// The file whose arrival a standing instruction of E13 watches for.
+pub const E13_CONTRACT: &str = "한빛_공급계약서.pdf";
+/// The folder the standing instruction of E13 sends contracts to.
+pub const E13_CONTRACTS: &str = "계약";
+
+/// E13: a home with an empty downloads folder, to be watched.
+pub fn e13(home: &Path) {
+    clutter(home);
+    std::fs::create_dir_all(home.join(DOWNLOADS)).expect("downloads");
+}
+
+/// Files that land in the downloads folder during E13's empty days and match nothing.
+pub fn e13_noise() -> Vec<&'static str> {
+    vec![
+        "IMG_2031.jpg",
+        "IMG_2032.jpg",
+        "setup_zoom.exe",
+        "영수증_1125.pdf",
+        "회의록_초안.docx",
+        "screenshot.png",
+        "견적서_A사.xlsx",
+        "주간보고.hwpx",
+        "청구서_11월.pdf",
+        "메모.txt",
+    ]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

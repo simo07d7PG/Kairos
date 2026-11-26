@@ -7,7 +7,7 @@ use std::{
         Arc,
         atomic::{AtomicBool, Ordering},
     },
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use base64::Engine;
@@ -27,7 +27,7 @@ use tokio::sync::OwnedMutexGuard;
 use super::{
     AgentEvent, ApprovalRequest, Asked, Decision, Host, Lane, RuleScope, Settings,
     effects::{self, Effect},
-    media, notice, plan,
+    media, plan,
     report::{self, WorkReport},
     screens,
 };
@@ -39,9 +39,10 @@ use crate::{
     grants::{self, GrantStore},
     policy::{self, Concern, Protected, ReviewContext},
     proactive::{
-        Origin, one_line,
+        Origin,
+        followups::{self, FollowUpStore, Probe as Watch, Spec as FollowUpSpec},
+        one_line,
         schedule::Rule,
-        schedules::{ScheduleSpec, ScheduleStore},
     },
     rules::{self, Probe, RuleOffer, RuleSpec},
     security::{self, LogEntry},
@@ -56,9 +57,9 @@ pub(super) const TOOL_SEARCH_TOOL: &str = "tool_search_tool_bm25";
 const TOOL_SEARCH_TYPE: &str = "tool_search_tool_bm25_20251119";
 pub(super) const ASK_TOOL: &str = "ask_user";
 pub(super) const PLAN_TOOL: &str = "update_plan";
-pub(super) const NOTIFY_TOOL: &str = "notify";
 pub(super) const UI_TOOL: &str = "ui_elements";
-pub(crate) const SCHEDULE_TOOL: &str = "schedule_create";
+/// Makes a promise: a time, a rule or a probe that wakes the desk later.
+pub const FOLLOW_UP_TOOL: &str = "follow_up";
 /// Opens a job from the desk.
 pub const START_JOB_TOOL: &str = "start_job";
 /// Forwards the owner's latest words to the running job.
@@ -93,11 +94,10 @@ pub fn builtin_tool_names() -> Vec<String> {
         WSL_TOOL,
         ASK_TOOL,
         PLAN_TOOL,
-        NOTIFY_TOOL,
         report::TOOL,
         reader::TOOL_NAME,
         UI_TOOL,
-        SCHEDULE_TOOL,
+        FOLLOW_UP_TOOL,
         START_JOB_TOOL,
         TELL_JOB_TOOL,
         COMPUTER_TOOLSET,
@@ -130,8 +130,8 @@ pub(super) struct Offered {
     pub skills: bool,
     /// The WSL `bash` tool.
     pub wsl: bool,
-    /// The schedule tool (until follow-ups replace it).
-    pub schedules: bool,
+    /// `follow_up`: promises kept by the server's scheduler.
+    pub followups: bool,
     /// `start_job` and `tell_job`: the run belongs to the server's desk and job lanes.
     pub jobs: bool,
     /// The `report` tool: the run says honestly how the work went.
@@ -145,7 +145,7 @@ pub(super) fn offered(settings: &Settings, toolbox: &Toolbox) -> Offered {
         memory: toolbox.memory.is_some(),
         skills: toolbox.skills.is_some(),
         wsl: toolbox.wsl.is_some(),
-        schedules: toolbox.schedules,
+        followups: toolbox.followups,
         jobs: toolbox.jobs,
         report: true,
     }
@@ -256,32 +256,12 @@ pub(super) fn definitions(
                 "required": ["steps"],
             },
         }),
-        json!({
-            "name": NOTIFY_TOOL,
-            "description": format!(
-                "Send the user a short note that appears as a notification, and keep working. Use it for a \
-                 milestone in long work or something the user would want to know now (for example a finished \
-                 stage, or a problem you worked around). Do not use it for what belongs in your final report, \
-                 and never to ask something: use ask_user when you need an answer. A task may send at most {} \
-                 notes, at least {} seconds apart. It changes nothing and needs no approval.",
-                notice::MAX_PER_RUN,
-                notice::MIN_GAP.as_secs()
-            ),
-            "input_schema": {
-                "type": "object",
-                "properties": {
-                    "title": {"type": "string", "description": format!("What happened, in a few words (up to {} characters).", notice::MAX_TITLE_CHARS)},
-                    "body": {"type": "string", "description": format!("Optional detail, one or two sentences (up to {} characters).", notice::MAX_BODY_CHARS)},
-                },
-                "required": ["title"],
-            },
-        }),
     ]);
     if offered.report {
         tools.push(report::definition());
     }
-    if offered.schedules {
-        tools.push(schedule_definition());
+    if offered.followups {
+        tools.push(follow_up_definition());
     }
     if offered.jobs {
         tools.push(start_job_definition());
@@ -385,24 +365,34 @@ pub(super) fn use_tool_search(settings: &Settings, snapshot: &McpSnapshot, offer
     offered > 0 && snapshot.wants_search() && tool_search_supported(&settings.model)
 }
 
-fn schedule_definition() -> Value {
+fn follow_up_definition() -> Value {
     json!({
-        "name": SCHEDULE_TOOL,
-        "description": "Set up a promise kept on a schedule. Use it only when the owner asks for something \
-            recurring or at a later time. Every schedule needs the owner's approval first. When it comes due, \
-            its prompt reaches the desk in the thread as if he had just said it, and work it needs costs money. \
-            The time is the owner's local time.",
+        "name": FOLLOW_UP_TOOL,
+        "description": "Make a promise the owner can rely on: \"금요일 10시에 확인할게요\", \"계약서가 오면 알려 드릴게요\", \
+            a standing instruction (\"영수증은 세무 폴더로\"). Use it whenever you say you will do or check something later, \
+            and only then. Give `when` for one time, or `every` for a rule; `until` ends it. A `probe` is one check the \
+            system runs every few minutes without you: the files in a folder that match a pattern, or one call of a \
+            connected tool that only reads; you are woken only when its result changes. When the promise comes due \
+            (or the probe sees a change) you are woken with `what`, so write it to stand on its own, in his words. \
+            Times are the owner's local time (see the clock note). Said by him in a session that has read nothing \
+            from outside, it is saved at once and he sees it with a cancel button; otherwise it waits for his yes \
+            on a card. Do not repeat the promise in a note.",
         "input_schema": {
             "type": "object",
             "properties": {
-                "name": {"type": "string", "description": "A short name, shown under 약속."},
-                "prompt": {"type": "string", "description": "What to do each time, written so it stands on its own."},
-                "rule": {
+                "what": {"type": "string", "description": "What to do or check when it comes due, standing on its own (his words, the names and folders involved)."},
+                "when": {"type": "string", "description": "One time, local: 2026-11-27T10:00."},
+                "every": {
                     "type": "object",
-                    "description": "One of: {\"kind\":\"once\",\"at\":\"2026-12-01T09:00\"}, {\"kind\":\"daily\",\"time\":\"09:00\"}, {\"kind\":\"weekly\",\"days\":[1,3,5],\"time\":\"09:00\"} (1 = Monday ... 7 = Sunday), {\"kind\":\"interval\",\"minutes\":120} (at least 15).",
+                    "description": "A rule instead of `when`: {\"kind\":\"daily\",\"time\":\"09:00\"}, {\"kind\":\"weekly\",\"days\":[1,5],\"time\":\"09:00\"} (1 = Monday ... 7 = Sunday), or {\"kind\":\"interval\",\"minutes\":120} (at least 15).",
+                },
+                "until": {"type": "string", "description": "Optional end, local: 2026-12-31 or 2026-12-31T18:00."},
+                "probe": {
+                    "type": "object",
+                    "description": "Optional check run without you: {\"kind\":\"files\",\"folder\":\"C:\\\\Users\\\\me\\\\Downloads\",\"pattern\":\"*계약*\"} (absolute folder, a file name pattern with * and ?, `recursive` optional), or {\"kind\":\"connector\",\"tool\":\"mcp__mail__list_inbox\",\"input\":{}} (a connected tool that only reads).",
                 },
             },
-            "required": ["name", "prompt", "rule"],
+            "required": ["what"],
         },
     })
 }
@@ -456,8 +446,6 @@ pub(super) struct TaskState {
     next_screen: u32,
     /// Kinds of action the user allowed for the rest of the conversation.
     session_rules: Vec<RuleSpec>,
-    /// Keeps the `notify` tool within its limits.
-    notes: notice::Limiter,
     /// Tool calls this run made, for the desk's limit.
     calls: usize,
     /// The call being made can change things; it counts once it has run (a call that was
@@ -575,7 +563,7 @@ pub(super) struct Context<'a, H> {
     /// Places no grant covers and the file tools never touch: the data and config folders.
     pub protected: Vec<PathBuf>,
     pub lane: Lane,
-    /// The data directory, where the schedules live.
+    /// The data directory, where the promises live.
     pub data_root: PathBuf,
     pub safety: Safety,
 }
@@ -634,11 +622,10 @@ pub(super) fn describe(tool: &ToolUse<'_>) -> (String, String) {
         reader::TOOL_NAME => reader::summary(tool.input),
         name if files::is_file_tool(name) => files::summary(name, tool.input),
         ASK_TOOL => field("question"),
-        NOTIFY_TOOL => field("title"),
         report::TOOL => format!("{} {}", field("status"), preview(&field("did"), 120)),
         PLAN_TOOL => plan::parse(tool.input).map(|steps| plan::summary(&steps)).unwrap_or_default(),
         UI_TOOL => "list controls of the window in front".to_owned(),
-        SCHEDULE_TOOL => field("name"),
+        FOLLOW_UP_TOOL => preview(&field("what"), 120),
         START_JOB_TOOL => preview(&field("goal"), 160),
         TELL_JOB_TOOL => "the owner's latest message".to_owned(),
         memory::TOOL_NAME => {
@@ -765,12 +752,11 @@ async fn dispatch<H: Host>(
             }
             ASK_TOOL => ask_user(ctx, tool.input).await.into(),
             PLAN_TOOL => update_plan(ctx, tool.input).into(),
-            NOTIFY_TOOL => notify_user(ctx, state, tool.input).into(),
             report::TOOL => record_report(state, tool.input).into(),
             memory::TOOL_NAME => run_memory(ctx, state, tool.input).await,
             skills::TOOL_NAME => run_skill(ctx, state, tool.input).await.into(),
             UI_TOOL => run_ui_elements(ctx, state, tool.input).await,
-            SCHEDULE_TOOL => create_schedule(ctx, state, tool.input).await.into(),
+            FOLLOW_UP_TOOL => follow_up(ctx, state, tool.input).await.into(),
             START_JOB_TOOL => start_job(ctx, tool.input).into(),
             TELL_JOB_TOOL => ctx.host.tell_job().into(),
             other => text(format!("Unknown tool `{other}`."), true),
@@ -1271,79 +1257,145 @@ fn start_job<H: Host>(ctx: &Context<'_, H>, input: &Value) -> Result<String, Str
     ctx.host.start_job(&goal, &done_when)
 }
 
-fn notify_user<H: Host>(
-    ctx: &Context<'_, H>,
-    state: &mut TaskState,
-    input: &Value,
-) -> Result<String, String> {
-    let note = notice::parse(input)?;
-    state.notes.admit(Instant::now())?;
-    ctx.host.event(AgentEvent::Notice { title: &note.title, body: &note.body });
-    Ok("The user was notified.".to_owned())
-}
-
 const UNTRUSTED_FILE: &str = "Not available: this file was changed by a command, not by Kairos or the user, and it is not trusted until the user confirms the change.";
 
-/// Asks the owner to approve creating something that runs on its own. Always
-/// asked, whatever the memory policy says and whether or not outside content
-/// was read: these run unattended and spend money. Never remembered.
-async fn approve_creation<H: Host>(
-    ctx: &Context<'_, H>,
-    state: &mut TaskState,
-    action: String,
-    reason: &str,
-    input: &Value,
-) -> Result<(), String> {
-    let request = ApprovalRequest {
-        action,
-        reasons: vec![reason.to_owned()],
-        offer: None,
-        effect: Effect::Own,
-        tool: SCHEDULE_TOOL.to_owned(),
-        input: input.clone(),
-        stored: false,
-    };
-    confirm(ctx, state, request, None).await.map(|_| ())
-}
-
-async fn create_schedule<H: Host>(
+/// `follow_up`: a promise. Said in a session that read nothing from outside, it is saved at once
+/// and the owner sees it with a cancel button; after outside content, or when every write asks,
+/// it waits for his yes on a card. It keeps a history like the other records later work trusts.
+async fn follow_up<H: Host>(
     ctx: &Context<'_, H>,
     state: &mut TaskState,
     input: &Value,
 ) -> Result<String, String> {
-    let text = |key: &str| input.get(key).and_then(Value::as_str).unwrap_or("").trim().to_owned();
-    let (name, prompt) = (text("name"), text("prompt"));
-    if prompt.is_empty() {
-        return Err("`prompt` must be a non-empty string.".to_owned());
+    let field =
+        |key: &str| input.get(key).and_then(Value::as_str).map(str::trim).filter(|v| !v.is_empty());
+    let what = field("what").ok_or("`what` must be a non-empty string.")?.to_owned();
+    let zone = ctx.toolbox.clock.zone();
+    let now = ctx.toolbox.clock.now_utc();
+    let rule = match (field("when"), input.get("every").filter(|v| !v.is_null())) {
+        (Some(_), Some(_)) => return Err("Give `when` or `every`, not both.".to_owned()),
+        (Some(at), None) => Some(Rule::Once { at: at.to_owned() }),
+        (None, Some(every)) => {
+            let rule: Rule = serde_json::from_value(every.clone())
+                .map_err(|error| format!("`every` is not valid: {error}"))?;
+            if matches!(rule, Rule::Once { .. }) {
+                return Err("`every` is a repeating rule; use `when` for one time.".to_owned());
+            }
+            Some(rule)
+        }
+        (None, None) => None,
+    };
+    // Checked before asking, so he is never asked about something that cannot be saved.
+    if let Some(rule) = &rule {
+        rule.check(now, &zone).map_err(|error| format!("The time is not valid: {error}."))?;
     }
-    let rule: Rule = serde_json::from_value(input.get("rule").cloned().unwrap_or(Value::Null))
-        .map_err(|error| format!("`rule` is not valid: {error}"))?;
-    let now = chrono::Utc::now();
-    // Checked before asking, so the user is never asked about something that cannot be saved.
-    rule.check(now, &chrono::Local).map_err(|error| format!("`rule` is not valid: {error}."))?;
-    let action = format!(
-        "Schedule \"{}\" ({}): {}",
-        one_line(&name, 60),
-        rule.describe(),
-        preview(&one_line(&prompt, 600), MEMORY_PREVIEW_CHARS)
-    );
-    approve_creation(
-        ctx,
-        state,
-        action,
-        "creates a promise kept on its own, which may spend money",
-        input,
-    )
-    .await?;
-    let created = ScheduleStore::new(&ctx.data_root)
-        .create(
-            ScheduleSpec::new(&name, &prompt, rule),
-            &Origin::claude(ctx.task_id),
-            now,
-            &chrono::Local,
-        )
-        .map_err(|error| format!("Not created: {error}."))?;
-    Ok(format!("Schedule created: {} ({}).", created.name, created.rule.describe()))
+    let until = field("until")
+        .map(|text| followups::parse_until(text, &zone))
+        .transpose()
+        .map_err(|error| format!("{error}."))?;
+    let probe =
+        input.get("probe").filter(|v| !v.is_null()).map(|v| probe_of(ctx, v)).transpose()?;
+    if rule.is_none() && probe.is_none() {
+        return Err("A promise needs `when`, `every` or a `probe`.".to_owned());
+    }
+    let reason = match ctx.settings.memory_approval {
+        MemoryApproval::Ask => Some("every promise needs approval"),
+        _ if state.outside_content => {
+            Some("promise made after reading web pages, connected tools or the screen")
+        }
+        _ if state.read_files => Some("promise made after reading documents"),
+        _ => None,
+    };
+    let summary = describe_promise(&what, rule.as_ref(), until, probe.as_ref(), &zone);
+    let source = match reason {
+        Some(reason) => {
+            let request = ApprovalRequest {
+                action: format!("Promise: {summary}"),
+                reasons: vec![reason.to_owned()],
+                offer: None,
+                effect: Effect::Own,
+                tool: FOLLOW_UP_TOOL.to_owned(),
+                input: input.clone(),
+                stored: false,
+            };
+            confirm(ctx, state, request, None).await?;
+            "approved"
+        }
+        None => "said",
+    };
+    let spec = FollowUpSpec {
+        what,
+        rule,
+        until,
+        probe,
+        source: source.to_owned(),
+        task: Some(ctx.task_id.to_owned()),
+    };
+    let made = FollowUpStore::new(&ctx.data_root)
+        .create(spec, &Origin::claude(ctx.task_id), now, &zone)
+        .map_err(|error| format!("Not saved: {error}."))?;
+    ctx.host.event(AgentEvent::Promise { id: made.id });
+    let next = match made.next_due() {
+        Some(at) => format!("next due {}", at.with_timezone(&zone).format("%a %Y-%m-%d %H:%M %Z")),
+        None => "kept by its probe".to_owned(),
+    };
+    Ok(format!(
+        "Promise {} saved ({next}): {summary}. The owner sees it with a cancel button; do not repeat \
+         it in a note. When it comes due you are woken with it.",
+        made.label()
+    ))
+}
+
+/// A probe as the model gave it, checked: an existing folder outside Kairos's own, or a
+/// connected tool that only reads.
+fn probe_of<H>(ctx: &Context<'_, H>, value: &Value) -> Result<Watch, String> {
+    let probe: Watch = serde_json::from_value(value.clone())
+        .map_err(|error| format!("`probe` is not valid: {error}"))?;
+    match probe {
+        Watch::Files { folder, pattern, recursive } => {
+            let path = ctx.editor.resolve(folder.trim());
+            if !path.is_dir() {
+                return Err(format!("The probe's folder {} does not exist.", path.display()));
+            }
+            let real = path.canonicalize().unwrap_or_else(|_| path.clone());
+            let own = ctx.protected.iter().any(|root| {
+                let root = root.canonicalize().unwrap_or_else(|_| root.clone());
+                real.starts_with(&root) || root.starts_with(&real)
+            });
+            if own {
+                return Err("Kairos's own folders cannot be watched.".to_owned());
+            }
+            Ok(Watch::Files { folder: path.display().to_string(), pattern, recursive })
+        }
+        Watch::Connector { tool, input } => match ctx.mcp.and_then(|s| s.find(&tool)) {
+            Some(found) if found.read_only => Ok(Watch::Connector { tool, input }),
+            Some(_) => Err(format!(
+                "`{tool}` may change things; only a connected tool that only reads can be a probe."
+            )),
+            None => Err(format!("No connected tool named `{tool}`.")),
+        },
+    }
+}
+
+/// A promise in one English line, for the card and the model.
+fn describe_promise(
+    what: &str,
+    rule: Option<&Rule>,
+    until: Option<chrono::DateTime<chrono::Utc>>,
+    probe: Option<&Watch>,
+    zone: &chrono_tz::Tz,
+) -> String {
+    let mut parts = vec![format!("\"{}\"", one_line(what, 300))];
+    if let Some(rule) = rule {
+        parts.push(format!("{} ({})", rule.describe(), zone.name()));
+    }
+    if let Some(until) = until {
+        parts.push(format!("until {}", until.with_timezone(zone).format("%Y-%m-%d %H:%M")));
+    }
+    if let Some(probe) = probe {
+        parts.push(format!("probe: {}", probe.describe()));
+    }
+    parts.join(", ")
 }
 
 /// Keeps the report for the end of the run. It changes nothing else.
@@ -1501,7 +1553,13 @@ async fn run_mcp<H: Host>(
     };
     let mut cover = None;
     if let Some(reason) = reason {
-        let spec = RuleSpec::Mcp { server: tool.server.clone(), tool: tool.name.clone() };
+        // A grant given on this card covers these recipients only.
+        let recipients = rules::recipients_of(input);
+        let spec = RuleSpec::Mcp {
+            server: tool.server.clone(),
+            tool: tool.name.clone(),
+            recipients: recipients.clone(),
+        };
         let request = ApprovalRequest {
             action: format!("{} › {} {}", tool.server, tool.name, preview(&input.to_string(), 300)),
             reasons: vec![reason.to_owned()],
@@ -1511,7 +1569,7 @@ async fn run_mcp<H: Host>(
             input: input.clone(),
             stored: true,
         };
-        let probe = Probe::Mcp { server: &tool.server, tool: &tool.name };
+        let probe = Probe::Mcp { server: &tool.server, tool: &tool.name, recipients: &recipients };
         match confirm(ctx, state, request.clone(), Some(probe)).await {
             Ok(allowed) => cover = Some((allowed, request)),
             Err(message) => return text(message, true),

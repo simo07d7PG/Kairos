@@ -3085,3 +3085,212 @@ button.k-row:hover .k-row-main b {
 .k-permissions .k-plain-list {
   margin-bottom: 18px;
 }
+
+/* Promises in the thread: made (with 취소 while kept), come due, and why Kairos speaks first */
+.k-promise {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  grid-template-areas:
+    "icon main time"
+    "icon acts acts";
+  gap: 4px 10px;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-m);
+  background: var(--raised);
+  font-family: var(--font-ui);
+}
+
+.k-promise > svg {
+  grid-area: icon;
+  margin-top: 2px;
+  color: var(--accent);
+}
+
+.k-promise.is-past > svg,
+.k-promise.is-past .k-kind {
+  color: var(--ink-3);
+}
+
+.k-promise-main {
+  grid-area: main;
+  min-width: 0;
+}
+
+.k-promise-main .k-kind {
+  margin: 0;
+}
+
+.k-promise-what {
+  margin: 2px 0 0;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
+.k-promise .k-meta {
+  margin: 2px 0 0;
+  font-size: var(--fs-2);
+  color: var(--ink-3);
+}
+
+.k-promise > time {
+  grid-area: time;
+  font-size: var(--fs-1);
+  color: var(--ink-3);
+}
+
+.k-promise > .k-link,
+.k-promise > .k-meta,
+.k-promise-acts {
+  grid-area: acts;
+  justify-self: start;
+  margin: 2px 0 0;
+}
+
+.k-promise-acts {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.k-note.is-promise > svg {
+  flex: none;
+  margin-top: 2px;
+  color: var(--live-ink);
+}
+
+.k-returned {
+  align-self: center;
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 6px 8px;
+  margin: 4px 0 -6px;
+  font-size: var(--fs-2);
+  color: var(--ink-2);
+  text-align: center;
+}
+
+.k-returned time {
+  color: var(--ink-3);
+  font-size: var(--fs-1);
+}
+
+.k-via {
+  display: inline-block;
+  margin-top: 4px;
+  font-size: var(--fs-1);
+  color: var(--ink-3);
+}
+
+/* 오늘's 약속: each with 미루기, 고치기 and 취소 */
+.k-promise-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 4px 12px;
+  padding: 10px 12px;
+}
+
+.k-promise-row + .k-promise-row {
+  border-top: 1px solid var(--line);
+}
+
+.k-promise-row .k-row-time {
+  min-width: 52px;
+}
+
+.k-promise-row .k-row-main small {
+  display: block;
+  color: var(--ink-3);
+  font-size: var(--fs-2);
+}
+
+.k-promise-row .k-row-main small.is-bad {
+  color: var(--bad);
+}
+
+.k-promise-tools {
+  grid-column: 2;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  align-items: center;
+}
+
+.k-promise-edit {
+  grid-column: 1 / -1;
+  display: grid;
+  gap: 8px;
+  padding: 10px 0 2px;
+}
+
+.k-promise-edit label {
+  display: grid;
+  gap: 4px;
+  font-size: var(--fs-2);
+  color: var(--ink-2);
+}
+
+.k-promise-edit textarea,
+.k-promise-edit input {
+  font: inherit;
+  color: var(--ink);
+  background: var(--sheet);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-s);
+  padding: 8px 10px;
+}
+
+.k-promise-edit textarea {
+  min-height: 64px;
+  resize: vertical;
+}
+
+.k-promise-edit .k-acts {
+  display: flex;
+  gap: 8px;
+}
+
+.k-promise-error {
+  grid-column: 1 / -1;
+  margin: 0;
+  font-size: var(--fs-2);
+  color: var(--bad);
+}
+
+/* 연결 › 텔레그램 */
+.k-telegram {
+  display: grid;
+  gap: 12px;
+}
+
+.k-telegram-code {
+  display: inline-block;
+  padding: 6px 12px;
+  border-radius: var(--r-s);
+  background: var(--soft);
+  font: 600 var(--fs-6) / 1.2 var(--font-mono);
+  letter-spacing: 0.12em;
+  color: var(--ink);
+}
+
+.k-telegram ol {
+  margin: 0;
+  padding-left: 20px;
+  display: grid;
+  gap: 6px;
+  color: var(--ink-2);
+}
+
+.k-telegram > .conn-head + .hint {
+  margin-top: 0;
+}
+
+.k-telegram > .conn-head:not(:first-child) {
+  margin-top: 12px;
+}
+
+.k-telegram a {
+  color: var(--accent);
+}

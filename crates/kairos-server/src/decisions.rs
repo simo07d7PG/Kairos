@@ -193,6 +193,59 @@ fn now() -> String {
     chrono::Local::now().to_rfc3339()
 }
 
+/// What a recognisable act is about to do, in Korean: a sentence for the card's headline and a
+/// noun phrase for the line it folds to once answered (`메일을 보내려고 해요`, `메일 보내기`).
+/// `None` when the call is not one Kairos recognises; the card then says it generally.
+pub fn headline(tool: &str, input: &Value, effect: Effect) -> Option<(String, String)> {
+    let pair = |sentence: &str, noun: &str| Some((sentence.to_owned(), noun.to_owned()));
+    if tool == "follow_up" {
+        return pair("약속을 잡으려고 해요", "약속 잡기");
+    }
+    let rest = tool.strip_prefix("mcp__")?;
+    let (server, name) = rest.split_once("__").unwrap_or(("", rest));
+    let (server, name) = (server.to_lowercase(), name.to_lowercase());
+    let has = |words: &[&str]| words.iter().any(|word| name.contains(word));
+    let mail = has(&["mail", "gmail", "outlook"])
+        || ["mail", "outlook"].iter().any(|word| server.contains(word))
+        || input.get("subject").is_some();
+    if effect == Effect::Read {
+        return None;
+    }
+    if has(&["reply"]) && mail {
+        pair("메일에 답장하려고 해요", "메일 답장")
+    } else if has(&["forward"]) && mail {
+        pair("메일을 전달하려고 해요", "메일 전달")
+    } else if has(&["draft"]) {
+        pair("메일 초안을 만들려고 해요", "메일 초안 만들기")
+    } else if has(&["send"]) && mail {
+        pair("메일을 보내려고 해요", "메일 보내기")
+    } else if has(&["send", "post_message", "postmessage", "reply", "chat"]) {
+        pair("메시지를 보내려고 해요", "메시지 보내기")
+    } else if has(&["event", "meeting", "calendar", "appointment"]) {
+        if has(&["delete", "cancel", "remove"]) {
+            pair("일정을 지우려고 해요", "일정 지우기")
+        } else if has(&["update", "edit", "move", "patch", "change"]) {
+            pair("일정을 바꾸려고 해요", "일정 바꾸기")
+        } else {
+            pair("일정을 만들려고 해요", "일정 만들기")
+        }
+    } else if has(&["invite"]) {
+        pair("초대를 보내려고 해요", "초대 보내기")
+    } else if has(&["upload"]) {
+        pair("파일을 올리려고 해요", "파일 올리기")
+    } else if has(&["share"]) {
+        pair("공유하려고 해요", "공유하기")
+    } else if has(&["pay", "purchase", "order", "checkout", "transfer"]) {
+        pair("돈을 내거나 보내려고 해요", "결제·송금")
+    } else if has(&["delete", "remove", "trash"]) {
+        pair("연결된 서비스에서 무언가를 지우려고 해요", "연결된 서비스에서 지우기")
+    } else if has(&["publish", "post", "tweet"]) {
+        pair("글을 올리려고 해요", "글 올리기")
+    } else {
+        None
+    }
+}
+
 fn clip(text: &str) -> String {
     if text.chars().count() <= MAX_RESULT_CHARS {
         return text.to_owned();
@@ -775,6 +828,40 @@ mod tests {
         assert_eq!(store.take_approved("job-1", "", "Run: x"), Some(None));
         assert_eq!(store.take_approved("job-1", "", "Run: x"), None);
         assert_eq!(DecisionStore::load(dir.path()).all().len(), 3);
+    }
+
+    #[test]
+    fn a_recognisable_act_says_what_it_does() {
+        let mail = json!({"to": "a@b.c", "subject": "x", "body": "y"});
+        let say = |tool: &str, input: &Value| {
+            headline(tool, input, Effect::Outward).map(|(sentence, _)| sentence)
+        };
+        assert_eq!(say("mcp__mail__send_mail", &mail).as_deref(), Some("메일을 보내려고 해요"));
+        assert_eq!(
+            say("mcp__gmail__reply_to_thread", &mail).as_deref(),
+            Some("메일에 답장하려고 해요")
+        );
+        assert_eq!(
+            say("mcp__slack__send_message", &json!({"channel": "c"})).as_deref(),
+            Some("메시지를 보내려고 해요")
+        );
+        assert_eq!(
+            say("mcp__calendar__create_event", &json!({})).as_deref(),
+            Some("일정을 만들려고 해요")
+        );
+        assert_eq!(
+            say("mcp__calendar__delete_event", &json!({})).as_deref(),
+            Some("일정을 지우려고 해요")
+        );
+        assert_eq!(say("mcp__notes__frobnicate", &json!({})), None, "not recognisable");
+        assert_eq!(headline("mcp__mail__send_mail", &mail, Effect::Read), None);
+        assert_eq!(headline("shell", &json!({"command": "git push"}), Effect::Outward), None);
+        assert_eq!(
+            headline("mcp__mail__send_mail", &mail, Effect::Outward)
+                .map(|(_, noun)| noun)
+                .as_deref(),
+            Some("메일 보내기")
+        );
     }
 
     #[test]

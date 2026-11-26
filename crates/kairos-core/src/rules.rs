@@ -84,24 +84,20 @@ const RISKY_LONG_PREFIXES: &[&str] =
 pub enum RuleSpec {
     /// Lowercase leading words of one simple command, and the one approval
     /// reason it is allowed for.
-    Shell {
-        words: Vec<String>,
-        reason: ApprovalCategory,
-    },
+    Shell { words: Vec<String>, reason: ApprovalCategory },
     /// Like `Shell`, for the `bash` tool (WSL). Kept apart so that what was
     /// allowed in PowerShell is never allowed in bash, and the other way round.
-    WslShell {
-        words: Vec<String>,
-        reason: ApprovalCategory,
-    },
+    WslShell { words: Vec<String>, reason: ApprovalCategory },
     Mcp {
         server: String,
         tool: String,
+        /// The recipients it is for (lowercase); empty covers any. A grant given on a card
+        /// for a call with recognisable recipients covers those recipients only.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        recipients: Vec<String>,
     },
     /// Absolute folder; the file editor may write there and below.
-    Folder {
-        path: String,
-    },
+    Folder { path: String },
     /// Any non-sensitive screen action. For one conversation only.
     Screen,
     /// Memory and skill changes while every write asks. For one conversation only.
@@ -133,6 +129,8 @@ pub enum Probe<'a> {
     Mcp {
         server: &'a str,
         tool: &'a str,
+        /// The call's recipients, as [`recipients_of`] finds them.
+        recipients: &'a [String],
     },
     Folder {
         target: &'a Path,
@@ -151,8 +149,14 @@ impl RuleSpec {
             (Self::WslShell { words, reason }, Probe::WslShell { command, categories }) => {
                 shell_matches(words, *reason, command, categories)
             }
-            (Self::Mcp { server, tool }, Probe::Mcp { server: s, tool: t }) => {
-                server == s && tool == t
+            (
+                Self::Mcp { server, tool, recipients },
+                Probe::Mcp { server: s, tool: t, recipients: to },
+            ) => {
+                server == s
+                    && tool == t
+                    && (recipients.is_empty()
+                        || (!to.is_empty() && to.iter().all(|r| recipients.contains(r))))
             }
             (Self::Folder { path }, Probe::Folder { target, protected }) => {
                 let target = normalize_path(target);
@@ -165,6 +169,62 @@ impl RuleSpec {
             _ => false,
         }
     }
+}
+
+/// Input fields that name who a connected tool's call reaches.
+const RECIPIENT_FIELDS: &[&str] = &[
+    "to",
+    "cc",
+    "bcc",
+    "recipient",
+    "recipients",
+    "email",
+    "emails",
+    "address",
+    "addresses",
+    "attendees",
+    "chat_id",
+    "channel",
+    "channel_id",
+    "phone",
+];
+
+/// Who a connected tool's call reaches, by the usual field names: addresses in text (split at
+/// commas and semicolons), lists of them, or objects with an `email`, `address` or `id`.
+/// Lowercase, sorted, without repeats; empty when the call names nobody it recognises.
+pub fn recipients_of(input: &serde_json::Value) -> Vec<String> {
+    use serde_json::Value;
+    fn collect(value: &Value, out: &mut Vec<String>) {
+        match value {
+            Value::String(text) => out.extend(
+                text.split([',', ';'])
+                    .map(|part| part.trim().to_lowercase())
+                    .filter(|part| !part.is_empty()),
+            ),
+            Value::Number(number) => out.push(number.to_string()),
+            Value::Array(items) => items.iter().for_each(|item| collect(item, out)),
+            Value::Object(map) => {
+                for key in ["email", "address", "id"] {
+                    if let Some(found) = map.get(key) {
+                        collect(found, out);
+                        break;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    if let Some(map) = input.as_object() {
+        for (key, value) in map {
+            if RECIPIENT_FIELDS.contains(&key.to_lowercase().as_str()) {
+                collect(value, &mut out);
+            }
+        }
+    }
+    out.sort();
+    out.dedup();
+    out
 }
 
 /// The rule to offer for a command that needs approval, or `None` when no
@@ -749,11 +809,36 @@ mod tests {
 
     #[test]
     fn mcp_rules_match_one_server_and_tool() {
-        let rule = RuleSpec::Mcp { server: "notes".into(), tool: "add".into() };
-        assert!(rule.matches(&Probe::Mcp { server: "notes", tool: "add" }));
-        assert!(!rule.matches(&Probe::Mcp { server: "notes", tool: "delete" }));
-        assert!(!rule.matches(&Probe::Mcp { server: "other", tool: "add" }));
+        let rule =
+            RuleSpec::Mcp { server: "notes".into(), tool: "add".into(), recipients: Vec::new() };
+        let none: &[String] = &[];
+        assert!(rule.matches(&Probe::Mcp { server: "notes", tool: "add", recipients: none }));
+        assert!(!rule.matches(&Probe::Mcp { server: "notes", tool: "delete", recipients: none }));
+        assert!(!rule.matches(&Probe::Mcp { server: "other", tool: "add", recipients: none }));
         assert!(!rule.matches(&Probe::Screen));
+    }
+
+    #[test]
+    fn a_rule_with_recipients_covers_only_them() {
+        let input = serde_json::json!({"to": "Tax@Example.com", "cc": ["a@b.c"], "body": "x"});
+        let found = recipients_of(&input);
+        assert_eq!(found, ["a@b.c", "tax@example.com"]);
+        let rule = RuleSpec::Mcp { server: "mail".into(), tool: "send".into(), recipients: found };
+        let same = recipients_of(&serde_json::json!({"to": "tax@example.com; a@b.c"}));
+        assert!(rule.matches(&Probe::Mcp { server: "mail", tool: "send", recipients: &same }));
+        let one = recipients_of(&serde_json::json!({"to": "tax@example.com"}));
+        assert!(rule.matches(&Probe::Mcp { server: "mail", tool: "send", recipients: &one }));
+        let other = recipients_of(&serde_json::json!({"to": ["tax@example.com", "x@y.z"]}));
+        assert!(!rule.matches(&Probe::Mcp { server: "mail", tool: "send", recipients: &other }));
+        let none: &[String] = &[];
+        assert!(!rule.matches(&Probe::Mcp { server: "mail", tool: "send", recipients: none }));
+        let attendees = serde_json::json!({"attendees": [{"email": "K@x.kr"}], "chat_id": 42});
+        assert_eq!(recipients_of(&attendees), ["42", "k@x.kr"]);
+        // A rule stored before recipients existed still reads, and covers anyone.
+        let old: RuleSpec =
+            serde_json::from_str(r#"{"kind":"mcp","server":"mail","tool":"send"}"#).expect("old");
+        assert!(old.matches(&Probe::Mcp { server: "mail", tool: "send", recipients: &other }));
+        assert!(!serde_json::to_string(&old).expect("json").contains("recipients"));
     }
 
     #[test]
@@ -833,7 +918,9 @@ mod tests {
         let first = store.add(spec.clone()).expect("add");
         let again = store.add(spec.clone()).expect("add again");
         assert_eq!(first.id, again.id);
-        let other = store.add(RuleSpec::Mcp { server: "s".into(), tool: "t".into() }).expect("add");
+        let other = store
+            .add(RuleSpec::Mcp { server: "s".into(), tool: "t".into(), recipients: Vec::new() })
+            .expect("add");
         assert_ne!(first.id, other.id);
         assert_eq!(store.list().len(), 2);
 

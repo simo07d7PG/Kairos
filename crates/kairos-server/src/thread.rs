@@ -196,6 +196,24 @@ impl ThreadStore {
         Some(seq)
     }
 
+    /// The number the next entry gets.
+    pub fn next_seq(&self) -> u64 {
+        self.lock().next
+    }
+
+    /// The number of the owner's last message, if he wrote any.
+    pub fn last_owner_seq(&self) -> Option<u64> {
+        let inner = self.lock();
+        inner
+            .entries
+            .iter()
+            .rev()
+            .find(|entry| {
+                entry.from == Speaker::Owner && matches!(entry.event, TaskEvent::UserMessage { .. })
+            })
+            .map(|entry| entry.seq)
+    }
+
     /// Writes the streamed text now (the run ended or the process is closing).
     pub fn flush(&self) {
         let mut inner = self.lock();
@@ -248,6 +266,8 @@ impl ThreadStore {
                 (Speaker::Owner, TaskEvent::UserMessage { .. })
                 | (Speaker::Job, TaskEvent::Finished { .. })
                 | (_, TaskEvent::Notice { .. })
+                | (Speaker::Host, TaskEvent::Promise { .. })
+                | (_, TaskEvent::Returned { .. })
                 | (_, TaskEvent::Tamper { .. }) => last = Some(None),
                 (Speaker::Desk, TaskEvent::Text { text }) if !text.trim().is_empty() => {
                     last = Some(None)
@@ -312,6 +332,9 @@ fn said_of(entry: &ThreadEntry) -> Option<Said> {
         (Speaker::Host, TaskEvent::Notice { title, body }) => {
             ("Kairos", if body.is_empty() { title.clone() } else { format!("{title}: {body}") })
         }
+        (_, TaskEvent::Promise { id, action, what, .. }) => {
+            ("Kairos", format!("[promise F-{id} {action}] {what}"))
+        }
         _ => return None,
     };
     Some(Said { at, who, text })
@@ -322,7 +345,12 @@ mod tests {
     use super::*;
 
     fn said(text: &str) -> TaskEvent {
-        TaskEvent::UserMessage { text: text.to_owned(), attachments: Vec::new(), steered: false }
+        TaskEvent::UserMessage {
+            text: text.to_owned(),
+            attachments: Vec::new(),
+            steered: false,
+            via: None,
+        }
     }
 
     #[test]
@@ -368,6 +396,8 @@ mod tests {
             input: None,
             grantable: false,
             expires_at: None,
+            headline: None,
+            noun: None,
         }
     }
 

@@ -19,8 +19,10 @@ testing = []
 base64.workspace = true
 regex = "1"
 chrono.workspace = true
+chrono-tz = { version = "0.10", default-features = false }
 directories.workspace = true
 futures-util.workspace = true
+iana-time-zone = "0.1"
 kairos-desktop.workspace = true
 kairos-llm.workspace = true
 kairos-tools.workspace = true
@@ -36,7 +38,6 @@ tracing-appender.workspace = true
 tracing-subscriber.workspace = true
 
 [dev-dependencies]
-chrono-tz = { version = "0.10", default-features = false }
 # This crate's own integration tests use its `testing` module too.
 kairos-core = { path = ".", features = ["testing"] }
 kairos-llm = { workspace = true, features = ["testing"] }

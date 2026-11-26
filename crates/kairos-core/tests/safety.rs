@@ -377,7 +377,8 @@ async fn a_command_that_edits_the_grants_file_is_detected_and_the_grants_stop_ap
 async fn edits_to_each_kind_of_protected_file_are_detected() {
     let _turn = SERIAL.lock().await;
     for (relative, kind) in [
-        ("../data/schedules.json", "schedules"),
+        ("../data/followups.json", "schedules"),
+        ("../data/telegram.json", "rules"),
         ("../data/skills/evil/SKILL.md", "skills"),
         ("../data/memories/note.md", "memory"),
     ] {
@@ -399,7 +400,10 @@ async fn edits_to_each_kind_of_protected_file_are_detected() {
         let paths = security::watched(&fixture.dirs, None);
         let path = paths
             .iter()
-            .find(|(k, _)| k.as_str() == kind)
+            .find(|(k, p)| {
+                k.as_str() == kind
+                    && p.file_name().and_then(|n| n.to_str()).is_some_and(|n| relative.contains(n))
+            })
             .map(|(_, p)| p.clone())
             .expect("watched");
         assert!(trust::is_untrusted(&path));
@@ -448,7 +452,7 @@ async fn changes_made_through_kairos_or_while_idle_raise_no_alarm() {
     let fixture = fixture();
     // The user's own edit of a watched file while nothing runs.
     security::register(&fixture.dirs, None);
-    fs::write(fixture.dirs.root.join("schedules.json"), "[]").expect("user edit");
+    fs::write(fixture.dirs.root.join("followups.json"), "{}").expect("user edit");
     // And a rule added through Kairos.
     RuleStore::new(&fixture.dirs.root)
         .add(RuleSpec::Shell {
@@ -465,7 +469,7 @@ async fn changes_made_through_kairos_or_while_idle_raise_no_alarm() {
     let host = SafetyHost::answering(&[]);
     run(&fixture, &server, &host).await;
     assert!(host.tampers().is_empty(), "{:?}", host.tampers());
-    assert!(!trust::is_untrusted(&fixture.dirs.root.join("schedules.json")));
+    assert!(!trust::is_untrusted(&fixture.dirs.root.join("followups.json")));
     let entries = security::recent(&fixture.dirs.root, 5);
     assert!(entries.iter().any(|e| e.event == "edited" && e.kind == "schedules"), "{entries:?}");
     assert!(entries.iter().all(|e| e.event != "tamper"));

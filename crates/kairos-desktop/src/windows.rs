@@ -48,6 +48,10 @@ pub(crate) fn window_excluded_from_capture(hwnd: isize) -> Option<bool> {
     win32::capture_excluded(hwnd)
 }
 
+pub(crate) fn idle_time() -> Option<Duration> {
+    win32::idle_time()
+}
+
 pub(crate) fn init_process() {
     // Without this, Windows scales coordinates on high-DPI displays and
     // clicks land in the wrong place.

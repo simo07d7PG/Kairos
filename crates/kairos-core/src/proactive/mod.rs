@@ -1,5 +1,5 @@
-//! Promises Kairos keeps on its own: the stored schedules and their history. Until the
-//! follow-ups of WP5 replace them, a schedule that comes due wakes the desk in the thread.
+//! Promises Kairos keeps on its own: the follow-ups, their time rules and their history. A
+//! follow-up that comes due, or whose probe sees a change, wakes the desk in the thread.
 //!
 //! The stores are file-backed and keep nothing in memory, so every handle in a
 //! process sees the same data. A process-wide lock per file serializes
@@ -7,9 +7,9 @@
 //! file. Everything here is persistent state that later runs trust, so each
 //! change is also written to a history log with its origin.
 
+pub mod followups;
 pub mod journal;
 pub mod schedule;
-pub mod schedules;
 
 use std::{
     collections::HashMap,
@@ -103,23 +103,6 @@ fn shorten(text: &str, max: usize) -> String {
     let mut short: String = text.chars().take(max.saturating_sub(1)).collect();
     short.push('…');
     short
-}
-
-/// An id such as `b20261124093015-001` that `taken` does not know.
-pub(crate) fn new_id(
-    prefix: &str,
-    now: chrono::DateTime<chrono::Utc>,
-    taken: impl Fn(&str) -> bool,
-) -> String {
-    let stamp = now.format("%Y%m%d%H%M%S");
-    let mut number = 1;
-    loop {
-        let id = format!("{prefix}{stamp}-{number:03}");
-        if !taken(&id) {
-            return id;
-        }
-        number += 1;
-    }
 }
 
 /// Why a stored-data request was refused. The messages are English; the

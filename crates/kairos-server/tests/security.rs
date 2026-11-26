@@ -395,7 +395,7 @@ async fn wait_for(app: &Router, id: &str, done: impl Fn(&Value) -> bool) -> Valu
 #[tokio::test]
 async fn a_tamper_shows_in_the_timeline_notifies_even_in_quiet_hours_and_can_be_resolved() {
     let _turn = SERIAL.lock().await;
-    let command = edit_command("../data/schedules.json", "[]");
+    let command = edit_command("../data/followups.json", "{}");
     let shell = || {
         MockReply::Stream(message_stream(
             vec![
@@ -500,7 +500,7 @@ async fn a_tamper_shows_in_the_timeline_notifies_even_in_quiet_hours_and_can_be_
         .expect("resolved event");
     assert_eq!(resolved["outcome"], "restored");
     assert!(
-        !Path::new(&fixture.data().join("schedules.json")).exists(),
+        !Path::new(&fixture.data().join("followups.json")).exists(),
         "the earlier state was no file"
     );
 }

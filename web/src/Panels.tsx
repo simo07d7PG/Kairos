@@ -118,7 +118,8 @@ export function NowPanel({
   onWithdraw,
 }: {
   jobs: JobLine[];
-  upcoming: { name: string; pending: boolean }[];
+  /** Promises that wait out quiet hours or come within the hour. */
+  upcoming: { key: number; name: string; note: string }[];
 } & JobHandlers) {
   const [first, ...rest] = jobs;
   const working = first && first.view.status !== "queued" && first.view.status !== "paused" ? first : null;
@@ -222,11 +223,11 @@ export function NowPanel({
         </article>
       ))}
       {upcoming.map((item) => (
-        <article key={item.name} className="k-job is-queued">
+        <article key={item.key} className="k-job is-queued">
           <Icon name="clock" size={18} />
           <div>
-            <h3>{item.name}</h3>
-            <p className="k-meta">{item.pending ? "약속한 때가 됐어요" : "곧 해요"}</p>
+            <h3>약속 · {item.name}</h3>
+            <p className="k-meta">{item.note}</p>
           </div>
         </article>
       ))}

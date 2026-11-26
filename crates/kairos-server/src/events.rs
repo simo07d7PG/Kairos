@@ -127,6 +127,14 @@ pub enum TaskEvent {
         #[serde(default)]
         #[cfg_attr(test, ts(optional = nullable))]
         expires_at: Option<String>,
+        /// What a recognisable act is about to do (`메일을 보내려고 해요`), and the same as a noun
+        /// phrase (`메일 보내기`); none when the call is not recognisable.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(test, ts(optional = nullable))]
+        headline: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(test, ts(optional = nullable))]
+        noun: Option<String>,
     },
     ApprovalResolved {
         #[cfg_attr(test, ts(type = "number"))]
@@ -135,7 +143,7 @@ pub enum TaskEvent {
         /// What he chose to remember with an approval.
         #[serde(default)]
         remember: Option<Remember>,
-        /// `card` or `typed` (a short yes in the thread).
+        /// `card`, `typed` (a short yes in the thread) or `telegram`.
         #[serde(default)]
         #[cfg_attr(test, ts(optional = nullable))]
         by: Option<String>,
@@ -190,6 +198,10 @@ pub enum TaskEvent {
         /// Delivered to a run that was going (`tell_job`, or a message during a desk turn).
         #[serde(default)]
         steered: bool,
+        /// Where he wrote it when not in the app: `telegram`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(test, ts(optional = nullable))]
+        via: Option<String>,
     },
     /// Live only: the messages waiting to be delivered to the running job.
     Queue {
@@ -233,10 +245,61 @@ pub enum TaskEvent {
     Plan {
         steps: Vec<PlanStep>,
     },
-    /// Claude sent the owner a note with the `notify` tool (cleaned, length-capped text).
+    /// A note from Kairos itself (cleaned, length-capped text).
     Notice {
         title: String,
         body: String,
+    },
+    /// A promise: `made`, `edited`, `snoozed`, `cancelled`, `due` (its time came), `changed`
+    /// (what it watches changed) or `kept` (it ended).
+    Promise {
+        #[cfg_attr(test, ts(type = "number"))]
+        id: u64,
+        action: String,
+        what: String,
+        /// When it comes due next (RFC 3339).
+        #[serde(default)]
+        #[cfg_attr(test, ts(optional = nullable))]
+        next: Option<String>,
+        /// How it repeats, in words (`매일 09:00`).
+        #[serde(default)]
+        #[cfg_attr(test, ts(optional = nullable))]
+        every: Option<String>,
+        /// What it watches, in words.
+        #[serde(default)]
+        #[cfg_attr(test, ts(optional = nullable))]
+        watch: Option<String>,
+        /// `due`: the time it was set for (RFC 3339), and whether the app was off then.
+        #[serde(default)]
+        #[cfg_attr(test, ts(optional = nullable))]
+        at: Option<String>,
+        #[serde(default)]
+        missed: bool,
+        /// `changed`: what changed, in words.
+        #[serde(default)]
+        #[cfg_attr(test, ts(optional = nullable))]
+        change: Option<String>,
+    },
+    /// He came back for the first time today and Kairos has something to tell: the causes,
+    /// counted. Drawn before the desk speaks, so what it says has a visible reason.
+    Returned {
+        /// When he was last here (RFC 3339).
+        since: String,
+        /// Jobs that ended since.
+        #[cfg_attr(test, ts(type = "number"))]
+        ended: usize,
+        /// Cards waiting for him.
+        #[cfg_attr(test, ts(type = "number"))]
+        waiting: usize,
+        /// Promises due later today.
+        #[cfg_attr(test, ts(type = "number"))]
+        due: usize,
+        /// Things put aside more than 30 days ago, not mentioned before.
+        #[cfg_attr(test, ts(type = "number"))]
+        held: usize,
+        /// Messages held back while he was away (quiet hours, the daily limit).
+        #[cfg_attr(test, ts(type = "number"))]
+        kept: usize,
     },
     /// In the thread: a job was opened, started, parked or resumed. `state` is `queued`,
     /// `started`, `waiting`, `resumed` or `told` (his words were passed to it).

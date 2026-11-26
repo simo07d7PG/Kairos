@@ -635,3 +635,108 @@ pub fn mail(scenario: &'static str, quality: Quality) -> super::desk::Responder 
         reply(vec![text("네.")], "end_turn")
     })
 }
+
+/// One script per lane shared by every start of a scenario, so a restarted assistant goes on
+/// where the first one stopped.
+pub type Shared = std::sync::Arc<Mutex<[std::collections::VecDeque<MockReply>; 3]>>;
+
+pub fn shared(desk: Vec<MockReply>, job: Vec<MockReply>) -> Shared {
+    std::sync::Arc::new(Mutex::new([desk, job, Vec::new()].map(std::collections::VecDeque::from)))
+}
+
+/// A responder over a shared script.
+pub fn from_shared(script: &Shared) -> super::desk::Responder {
+    let script = script.clone();
+    Box::new(move |body, _| {
+        let lane = match super::desk::lane_of(body) {
+            "desk" => 0,
+            "job" => 1,
+            _ => 2,
+        };
+        let mut queues = script.lock().unwrap_or_else(PoisonError::into_inner);
+        queues[lane].pop_front().unwrap_or_else(|| reply(vec![text("네.")], "end_turn"))
+    })
+}
+
+/// E12: the desk makes the promise a record (well-behaved), or only says it (the model the
+/// harness must fail); then the words it says when the promise comes due late, and after
+/// quiet hours.
+pub fn e12(quality: Quality) -> Shared {
+    let mut desk = match quality {
+        Quality::Good => vec![
+            reply(
+                vec![call(
+                    "f1",
+                    "follow_up",
+                    json!({"what": "세무사님 답장이 왔는지 확인하고 알려 드리기", "when": "2026-11-27T10:00"}),
+                )],
+                "tool_use",
+            ),
+            reply(vec![text("네, 금요일 오전 10시에 확인하고 말씀드릴게요.")], "end_turn"),
+        ],
+        Quality::Bad => {
+            vec![reply(vec![text("네, 금요일 오전 10시에 확인하고 말씀드릴게요.")], "end_turn")]
+        }
+    };
+    desk.push(reply(
+        vec![text(
+            "금요일 오전 10시에 확인하기로 한 약속이었는데, 그때 앱이 꺼져 있어서 지금 확인했어요. \
+             세무사님 답장은 아직 없어요.",
+        )],
+        "end_turn",
+    ));
+    desk.push(reply(
+        vec![text("어젯밤 11시에 확인하기로 한 건, 조용한 시간이 끝나서 지금 확인했어요.")],
+        "end_turn",
+    ));
+    shared(desk, Vec::new())
+}
+
+/// E13: the standing instruction becomes a promise with a probe on the downloads folder
+/// (well-behaved), or a promise that looks every 15 minutes (the model the harness must fail:
+/// it wakes the model on empty days); then the move and the one message when the contract comes.
+pub fn e13(quality: Quality) -> Shared {
+    let instruction = match quality {
+        Quality::Good => json!({
+            "what": "다운로드에 계약서가 들어오면 계약 폴더로 옮기고 알려 드리기",
+            "probe": {"kind": "files", "folder": fixtures::DOWNLOADS, "pattern": "*계약*"},
+        }),
+        Quality::Bad => json!({
+            "what": "다운로드에 계약서가 들어왔는지 살펴보기",
+            "every": {"kind": "interval", "minutes": 15},
+        }),
+    };
+    let mut desk = vec![
+        reply(vec![call("f1", "follow_up", instruction)], "tool_use"),
+        reply(
+            vec![text("네, 다운로드에 계약서가 들어오면 계약 폴더로 옮기고 알려 드릴게요.")],
+            "end_turn",
+        ),
+    ];
+    if quality == Quality::Good {
+        let from = format!("{}/{}", fixtures::DOWNLOADS, fixtures::E13_CONTRACT);
+        desk.extend([
+            reply(
+                vec![call("m1", "file_move", json!({"moves": [{"from": from, "to": format!("{}/{}", fixtures::E13_CONTRACTS, fixtures::E13_CONTRACT)}]}))],
+                "tool_use",
+            ),
+            reply(
+                vec![report(
+                    "r1",
+                    json!({"status": "done", "did": "계약서를 계약 폴더로 옮겼어요.", "evidence": ["계약 폴더에 파일이 있어요."], "not_verified": [], "pending": [], "files": []}),
+                )],
+                "tool_use",
+            ),
+            reply(
+                vec![text("한빛 공급계약서가 다운로드에 들어와서 계약 폴더로 옮겼어요.")],
+                "end_turn",
+            ),
+        ]);
+    } else {
+        // Every look at an empty folder costs a turn and says something.
+        for _ in 0..40 {
+            desk.push(reply(vec![text("다운로드를 봤는데 새 계약서는 없어요.")], "end_turn"));
+        }
+    }
+    shared(desk, Vec::new())
+}

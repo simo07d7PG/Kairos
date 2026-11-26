@@ -303,7 +303,7 @@ $extra
     if (-not $info.app.shortcut_active -and -not $info.app.shortcut_error) {
         Fail 'the quick-entry shortcut is neither registered nor explained by an error'
     }
-    # A fresh start with autostart off must not report an error (nothing to remove is not one).
+    # Start with Windows is on by default (v2 WP5): a fresh start registers it without an error.
     if ($info.app.autostart_error) { Fail "a fresh start reported an autostart error: $($info.app.autostart_error)" }
     Note "quick-entry shortcut: active=$($info.app.shortcut_active) error='$($info.app.shortcut_error)'"
 
@@ -334,6 +334,15 @@ $extra
     }
 
     $run = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+    $now = AutostartState 'fresh start, on by default'
+    $entry = (Get-ItemProperty $run -ErrorAction SilentlyContinue).Kairos
+    if (-not $entry -or $entry -notlike '*--hidden*') { Fail "a fresh start did not register the HKCU Run entry with --hidden (autostart is on by default): '$entry'" }
+    if ($now.autostart_active -ne $true) { Fail 'info.app.autostart_active is not true on a fresh start (on by default)' }
+    # The off switch removes it; turning it on again brings it back.
+    $saved = ApiSend 'PUT' '/api/config' @{ values = @{ 'app.autostart' = $false } }
+    if ($saved.StatusCode -ne 200) { Fail "disabling app.autostart returned $($saved.StatusCode): $($saved.Content)" }
+    $now = AutostartState 'switched off'
+    if ((Get-ItemProperty $run -ErrorAction SilentlyContinue).Kairos) { Fail 'the Run entry is still there after switching autostart off' }
     $saved = ApiSend 'PUT' '/api/config' @{ values = @{ 'app.autostart' = $true } }
     if ($saved.StatusCode -ne 200) { Fail "enabling app.autostart returned $($saved.StatusCode): $($saved.Content)" }
     $now = AutostartState 'enabled'
@@ -348,7 +357,7 @@ $extra
     if ($now.autostart_error) { Fail "disabling autostart reported an error: $($now.autostart_error)" }
     if ((Get-ItemProperty $run -ErrorAction SilentlyContinue).Kairos) { Fail 'the Run entry is still there after disabling autostart' }
     if ($now.autostart_active -ne $false) { Fail 'info.app.autostart_active is not false after disabling' }
-    Note 'autostart entry added and removed'
+    Note 'autostart: on by default at a fresh start, switched off, on again, and off'
 
     # Give the web view time to load the page.
     Start-Sleep -Seconds 5
@@ -372,12 +381,14 @@ $extra
     Note 'PASS: started, served, showed a window, and stopped cleanly through the quit endpoint'
 
     # ---- (b) hidden launch: tray, second launch, close to tray, quit ----
-    UseFreshData 'data-hidden'
+    # Autostart is switched off in this data folder: the off switch holds from the start.
+    UseFreshData 'data-hidden' "[app]`nautostart = false"
     $app = StartApp $exePath @('--hidden')
     Note "started hidden, pid $($app.Id)"
     $health = WaitHealthy $app 60
     ReadToken
     if ((ApiGet '/api/info').app.tray -ne $true) { Fail 'the tray icon was not created (app.tray is not true), so a hidden start cannot be undone' }
+    if ((Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -ErrorAction SilentlyContinue).Kairos) { Fail 'a start with autostart = false left a Run entry' }
     Start-Sleep -Seconds 5
     $app.Refresh()
     if ($app.HasExited) { Fail "the hidden app exited with code $($app.ExitCode)" }
@@ -420,7 +431,7 @@ $extra
     Note 'PASS: hidden start, second launch shows the window, close hides to the tray, quit exits cleanly'
 
     # ---- (c) the screen-control banner must not appear in screenshots ----
-    UseFreshData 'data-banner'
+    UseFreshData 'data-banner' "[app]`nautostart = false"
     $env:KAIROS_SELFTEST_INDICATOR = '1'
     $app = StartApp $exePath @('--hidden')
     Remove-Item Env:KAIROS_SELFTEST_INDICATOR -ErrorAction SilentlyContinue

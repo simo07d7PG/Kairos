@@ -1,5 +1,5 @@
 //! The desktop-app side of the server over HTTP: the quit endpoint, app settings,
-//! the `notify` tool, and the stream of events worth telling the user about.
+//! and the stream of events worth telling the user about.
 
 use std::{
     fs,
@@ -431,7 +431,7 @@ async fn app_and_notification_settings_have_defaults_and_kinds() {
     let (status, view) = api(&fixture.app, "GET", "/api/config", None).await;
     assert_eq!(status, StatusCode::OK, "{view}");
     assert_eq!(field(&view, "app.close_to_tray")["default"], true);
-    assert_eq!(field(&view, "app.autostart")["default"], false);
+    assert_eq!(field(&view, "app.autostart")["default"], true, "on by default");
     assert_eq!(field(&view, "app.quick_shortcut")["default"], "Ctrl+Alt+Space");
     assert_eq!(field(&view, "app.quick_shortcut")["kind"], "shortcut");
     assert_eq!(field(&view, "app.quick_shortcut")["group"], "app");
@@ -454,15 +454,15 @@ async fn old_config_files_without_the_new_sections_still_load_and_save() {
         .expect("write");
     let (status, view) = api(&fixture.app, "GET", "/api/config", None).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(field(&view, "app.autostart")["value"], false);
+    assert_eq!(field(&view, "app.autostart")["value"], true, "on by default");
     let (status, view) =
-        api(&fixture.app, "PUT", "/api/config", Some(json!({"values": {"app.autostart": true}})))
+        api(&fixture.app, "PUT", "/api/config", Some(json!({"values": {"app.autostart": false}})))
             .await;
     assert_eq!(status, StatusCode::OK, "{view}");
     let text = fs::read_to_string(fixture.config_file()).expect("file");
-    assert!(text.contains("# mine") && text.contains("autostart = true"), "{text}");
+    assert!(text.contains("# mine") && text.contains("autostart = false"), "{text}");
     let loaded = Config::from_toml_str(&text).expect("valid");
-    assert!(loaded.app.autostart && loaded.app.close_to_tray);
+    assert!(!loaded.app.autostart && loaded.app.close_to_tray, "the off switch holds");
 }
 
 #[tokio::test]
@@ -536,50 +536,7 @@ async fn bad_shortcuts_and_hours_are_refused_per_field_and_the_app_is_not_told()
     assert!(bridge.applied.lock().unwrap_or_else(PoisonError::into_inner).is_empty());
 }
 
-// ---- the notify tool and the event stream ----
-
-#[tokio::test]
-async fn the_notify_tool_shows_in_the_timeline_and_reaches_the_event_stream() {
-    let server = MockServer::start(vec![
-        tool_reply(
-            "n1",
-            "notify",
-            json!({"title": "Halfway\nthere", "body": "Built 3 of 6 files"}),
-        ),
-        // Too soon after the first note: refused, and nothing reaches the user.
-        tool_reply("n2", "notify", json!({"title": "Again"})),
-        text_reply("All done."),
-    ])
-    .await;
-    let fixture = fixture_with(&server, None);
-    let mut events = fixture.events();
-
-    let id = start(&fixture, "Build everything").await;
-    let snapshot = wait_for(&fixture.app, &id, status_is("completed")).await;
-
-    let notices: Vec<&Value> = snapshot["events"]
-        .as_array()
-        .expect("events")
-        .iter()
-        .filter(|e| e["type"] == "notice")
-        .collect();
-    assert_eq!(notices.len(), 1, "{notices:?}");
-    assert_eq!(notices[0]["title"], "Halfway there");
-    assert_eq!(notices[0]["body"], "Built 3 of 6 files");
-
-    let results = &server.requests()[1].conversation()[2]["content"][0];
-    assert_eq!(results["content"], "The user was notified.");
-    let refused = &server.requests()[2].conversation()[4]["content"][0];
-    assert_eq!(refused["is_error"], true);
-
-    let seen = drain(&mut events);
-    let kinds: Vec<&str> = seen.iter().map(|n| n.kind.as_str()).collect();
-    assert_eq!(kinds, ["notice", "finished"], "{seen:?}");
-    assert_eq!(seen[0].task_id, id);
-    assert_eq!(seen[0].text, "Halfway there: Built 3 of 6 files");
-    assert!(seen[0].show && seen[1].show);
-    assert_eq!(seen[1].text, "All done.");
-}
+// ---- the event stream ----
 
 #[tokio::test]
 async fn approvals_questions_and_the_end_of_a_task_reach_the_event_stream() {

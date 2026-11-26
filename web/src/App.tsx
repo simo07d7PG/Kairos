@@ -22,6 +22,7 @@ import { Thread, type ThreadActions } from "./Thread";
 import {
   appointments,
   cardAnchor,
+  clock,
   dayLabel,
   doneToday,
   jobAnchor,
@@ -33,7 +34,7 @@ import {
   type Need,
 } from "./threadView";
 import { Today } from "./Today";
-import type { Info, ScheduleView, TaskSummary } from "./types";
+import type { FollowUpsView, Info, SnoozeBody, TaskSummary } from "./types";
 import { useHashCommands, usePresence, useViewportFit, useWebNotifications } from "./useAppBridge";
 import { useThread } from "./useThread";
 import { approvalTitle } from "./words";
@@ -96,8 +97,8 @@ function Shell({ onAuthError }: { onAuthError: () => void }) {
   const [preview, setPreview] = useState<{ taskId: string; target: PreviewTarget } | null>(null);
   const [viewer, setViewer] = useState<{ taskId: string; files: string[]; start: string } | null>(null);
   const [sendError, setSendError] = useState<string | null>(null);
-  const [schedules, setSchedules] = useState<ScheduleView[] | null>(null);
-  const [schedulesError, setSchedulesError] = useState<string | null>(null);
+  const [followups, setFollowups] = useState<FollowUpsView | null>(null);
+  const [followupsError, setFollowupsError] = useState<string | null>(null);
   const [theme, setTheme] = useState<Theme>(effectiveTheme);
 
   const refresh = useCallback(async () => {
@@ -123,20 +124,25 @@ function Shell({ onAuthError }: { onAuthError: () => void }) {
     };
   }, [refresh]);
 
-  const loadSchedules = useCallback(async () => {
+  const loadFollowups = useCallback(async () => {
     try {
-      setSchedules(await api.schedules());
-      setSchedulesError(null);
+      setFollowups(await api.followups());
+      setFollowupsError(null);
     } catch (error) {
       if (error instanceof AuthError) onAuthError();
-      else setSchedulesError("약속을 불러오지 못했어요.");
+      else setFollowupsError("약속을 불러오지 못했어요.");
     }
   }, [onAuthError]);
   useEffect(() => {
-    void loadSchedules();
-    const timer = setInterval(() => void loadSchedules(), 30_000);
+    void loadFollowups();
+    const timer = setInterval(() => void loadFollowups(), 30_000);
     return () => clearInterval(timer);
-  }, [loadSchedules]);
+  }, [loadFollowups]);
+  // A promise made, kept or changed in the thread shows in 오늘 at once.
+  const promiseEntries = thread.entries.filter((entry) => entry.event.type === "promise").length;
+  useEffect(() => {
+    if (promiseEntries > 0) void loadFollowups();
+  }, [promiseEntries, loadFollowups]);
 
   // A job that ends shows up in 기록 without waiting for the next refresh.
   const finished = thread.entries.filter((entry) => entry.from === "job" && entry.event.type === "finished").length;
@@ -156,11 +162,15 @@ function Shell({ onAuthError }: { onAuthError: () => void }) {
   );
   const jobs = useMemo(() => jobLines(state), [state]);
   const done = useMemo(() => doneToday(messages), [messages]);
-  const ahead: Appointment[] | null = useMemo(() => (schedules ? appointments(schedules) : null), [schedules]);
-  const upcoming = useMemo(
-    () => (schedules ?? []).filter((schedule) => schedule.enabled && schedule.pending).map((schedule) => ({ name: schedule.name, pending: true })),
-    [schedules],
-  );
+  const ahead: Appointment[] | null = useMemo(() => (followups ? appointments(followups.active) : null), [followups]);
+  const keeping = useMemo(() => new Set((ahead ?? []).map((item) => item.id)), [ahead]);
+  // The now panel names a promise that waits out quiet hours or comes within the hour.
+  const upcoming = useMemo(() => {
+    const soon = Date.now() + 60 * 60 * 1000;
+    return (ahead ?? [])
+      .filter((item) => item.held || (item.at !== null && item.at <= soon))
+      .map((item) => ({ key: item.id, name: item.what, note: item.held ? "조용한 시간이 끝나면 할게요" : `${item.at !== null ? clock(item.at) : ""}에 할게요` }));
+  }, [ahead]);
   const presence = presenceOf({
     loading: !thread.loaded && !thread.offline,
     offline: thread.offline || (infoFailed && !thread.loaded),
@@ -195,11 +205,17 @@ function Shell({ onAuthError }: { onAuthError: () => void }) {
     setSheet(null);
     setDrawer(null);
     setView("talk");
-    // Notifications about the desk's own cards name the thread.
+    // Notifications about the desk's own cards and promises name the thread.
     setOpen(id === "~thread" || id === "thread" ? null : id);
   }, []);
 
   useHashCommands((command) => {
+    // A toast about the thread (a card of the desk, a promise) opens the conversation.
+    if (command.kind === "task" && command.id === "~thread") {
+      openTask(command.id);
+      setFocusSignal((value) => value + 1);
+      return;
+    }
     if (command.kind === "new" || command.id.startsWith("~")) {
       setOpen(null);
       setView(command.kind === "new" ? "talk" : "today");
@@ -256,6 +272,14 @@ function Shell({ onAuthError }: { onAuthError: () => void }) {
     reviewed: (job) => run(() => api.reviewed(job)),
     preview: (taskId, target) => setPreview({ taskId, target }),
     openScreen: (taskId, file, files) => setViewer({ taskId, files, start: file }),
+    cancelPromise: (id) => run(() => api.cancelFollowup(id).then(loadFollowups)),
+  };
+
+  const promiseActions = {
+    snooze: (id: number, body: SnoozeBody) => api.snoozeFollowup(id, body).then(loadFollowups),
+    edit: (id: number, what: string, when: string | null) =>
+      api.editFollowup(id, when ? { what, when } : { what }).then(loadFollowups),
+    cancel: (id: number) => api.cancelFollowup(id).then(loadFollowups),
   };
 
   const onTheme = () => setTheme(toggleTheme());
@@ -295,6 +319,7 @@ function Shell({ onAuthError }: { onAuthError: () => void }) {
       onLoadOlder={thread.loadOlder}
       dataDir={info?.data_dir ?? null}
       actions={actions}
+      keeping={keeping}
       replying={reply?.id ?? null}
       focus={jump}
       onFocused={() => setJump(null)}
@@ -445,7 +470,9 @@ function Shell({ onAuthError }: { onAuthError: () => void }) {
               <Today
                 done={done}
                 appointments={ahead}
-                appointmentsError={schedulesError}
+                appointmentsError={followupsError}
+                ended={followups?.ended ?? []}
+                promise={promiseActions}
                 job={working}
                 needs={needs.length}
                 onOpen={(entry) => openTask(entry.job)}

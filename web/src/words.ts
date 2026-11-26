@@ -2,10 +2,13 @@
 // a path) and the reasons it was stopped; the sentence comes from the reasons, and the raw
 // action stays behind "자세히".
 
-/** What an approval names: why it stopped, and the raw action. */
+/** What an approval names: why it stopped, the raw action, and what the server recognised the
+ *  act as (`메일을 보내려고 해요`, `메일 보내기`) when it did. */
 interface Asked {
   reasons: string[];
   action: string;
+  headline?: string | null;
+  noun?: string | null;
 }
 
 /** Per reason: what Kairos asks to do, and the same as a short noun phrase for the answered line. */
@@ -29,6 +32,10 @@ const REASON: Record<string, [string, string]> = {
   "skill change after reading web pages, connected tools or the screen": ["바깥 내용을 본 뒤에 배운 방법을 고치려고 해요", "바깥 내용을 본 뒤 배운 방법 고치기"],
   "every skill change needs approval": ["배운 방법을 고치려고 해요", "배운 방법 고치기"],
   "creates a schedule that runs on its own and spends money": ["혼자 돌아가는 약속을 만들려고 해요", "혼자 돌아가는 약속 만들기"],
+  "promise made after reading documents": ["문서를 읽은 뒤에 약속을 잡으려고 해요", "문서를 읽은 뒤 약속 잡기"],
+  "promise made after reading web pages, connected tools or the screen": ["바깥 내용을 본 뒤에 약속을 잡으려고 해요", "바깥 내용을 본 뒤 약속 잡기"],
+  "every promise needs approval": ["약속을 잡으려고 해요", "약속 잡기"],
+  "telegram test": ["텔레그램 확인을 시험하려고 해요", "텔레그램 확인 시험"],
   "touches Kairos's own state": ["Kairos 자신의 설정에 손대려고 해요", "Kairos 설정에 손대기"],
   "obfuscated command": ["알아보기 어렵게 쓴 명령을 실행하려고 해요", "알아보기 어려운 명령 실행"],
   "inline code that cannot be checked": ["미리 확인할 수 없는 코드를 실행하려고 해요", "확인할 수 없는 코드 실행"],
@@ -41,6 +48,9 @@ const SCREEN_ACTION = "Look at the screen and use the mouse and keyboard for thi
 
 /** One sentence per distinct reason; unknown reasons say only that it asks. */
 export function approvalSentences(item: Asked): string[] {
+  // What the act actually does comes first when the server recognised it ("메일을 보내려고 해요"),
+  // instead of the general line its reason gives.
+  if (item.headline) return [item.headline];
   const sentences = [...new Set(item.reasons.map((reason) => REASON[reason]?.[0]).filter((s): s is string => !!s))];
   if (sentences.length > 0) return sentences;
   if (item.action === SCREEN_ACTION) return ["이 일에서 화면을 보고 마우스와 키보드를 쓰려고 해요"];
@@ -54,6 +64,7 @@ export function approvalTitle(item: Asked): string {
 
 /** What was asked, as a noun phrase: "작업 폴더 밖에 파일 쓰기". */
 export function approvalNoun(item: Asked): string {
+  if (item.noun) return item.noun;
   const nouns = [...new Set(item.reasons.map((reason) => REASON[reason]?.[1]).filter((s): s is string => !!s))];
   if (nouns.length > 0) return nouns.join(", ");
   if (item.action === SCREEN_ACTION) return "화면과 마우스·키보드 쓰기";

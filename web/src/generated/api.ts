@@ -88,13 +88,18 @@ grantable: boolean,
 /**
  * RFC 3339; the act expires unanswered then.
  */
-expires_at?: string | null, } | { "type": "approval_resolved", id: number, approved: boolean, 
+expires_at?: string | null, 
+/**
+ * What a recognisable act is about to do (`메일을 보내려고 해요`), and the same as a noun
+ * phrase (`메일 보내기`); none when the call is not recognisable.
+ */
+headline?: string | null, noun?: string | null, } | { "type": "approval_resolved", id: number, approved: boolean, 
 /**
  * What he chose to remember with an approval.
  */
 remember: Remember | null, 
 /**
- * `card` or `typed` (a short yes in the thread).
+ * `card`, `typed` (a short yes in the thread) or `telegram`.
  */
 by?: string | null, 
 /**
@@ -108,7 +113,11 @@ key: string, report: UndoView, } | { "type": "reviewed", job: string, } | { "typ
 /**
  * Delivered to a run that was going (`tell_job`, or a message during a desk turn).
  */
-steered: boolean, } | { "type": "queue", messages: Array<QueuedMessage>, } | { "type": "summary", task: TaskSummary, } | { "type": "tamper", id: number, 
+steered: boolean, 
+/**
+ * Where he wrote it when not in the app: `telegram`.
+ */
+via?: string | null, } | { "type": "queue", messages: Array<QueuedMessage>, } | { "type": "summary", task: TaskSummary, } | { "type": "tamper", id: number, 
 /**
  * `rules`, `schedules`, `config`, `skills` or `memory`.
  */
@@ -116,7 +125,51 @@ kind: string, files: Array<string>,
 /**
  * The earlier copy is kept, so the change can be undone.
  */
-can_restore: boolean, } | { "type": "tamper_resolved", id: number, outcome: string, } | { "type": "files_changed", files: Array<ChangedFile>, } | { "type": "screenshot", file: string, } | { "type": "screens_dropped", count: number, } | { "type": "plan", steps: Array<PlanStep>, } | { "type": "notice", title: string, body: string, } | { "type": "job", job: string, title: string, state: string, } | { "type": "finished", status: Status, message: string, answer: string | null, transcript: string | null, 
+can_restore: boolean, } | { "type": "tamper_resolved", id: number, outcome: string, } | { "type": "files_changed", files: Array<ChangedFile>, } | { "type": "screenshot", file: string, } | { "type": "screens_dropped", count: number, } | { "type": "plan", steps: Array<PlanStep>, } | { "type": "notice", title: string, body: string, } | { "type": "promise", id: number, action: string, what: string, 
+/**
+ * When it comes due next (RFC 3339).
+ */
+next?: string | null, 
+/**
+ * How it repeats, in words (`매일 09:00`).
+ */
+every?: string | null, 
+/**
+ * What it watches, in words.
+ */
+watch?: string | null, 
+/**
+ * `due`: the time it was set for (RFC 3339), and whether the app was off then.
+ */
+at?: string | null, missed: boolean, 
+/**
+ * `changed`: what changed, in words.
+ */
+change?: string | null, } | { "type": "returned", 
+/**
+ * When he was last here (RFC 3339).
+ */
+since: string, 
+/**
+ * Jobs that ended since.
+ */
+ended: number, 
+/**
+ * Cards waiting for him.
+ */
+waiting: number, 
+/**
+ * Promises due later today.
+ */
+due: number, 
+/**
+ * Things put aside more than 30 days ago, not mentioned before.
+ */
+held: number, 
+/**
+ * Messages held back while he was away (quiet hours, the daily limit).
+ */
+kept: number, } | { "type": "job", job: string, title: string, state: string, } | { "type": "finished", status: Status, message: string, answer: string | null, transcript: string | null, 
 /**
  * What the run reported about its work, with what the checks found.
  */
@@ -213,7 +266,11 @@ effect?: string | null,
 /**
  * An act: the exact call.
  */
-tool?: string | null, input?: unknown, reasons: Array<string>, offer?: RuleOffer | null, 
+tool?: string | null, input?: unknown, reasons: Array<string>, 
+/**
+ * What a recognisable act is about to do (`메일을 보내려고 해요`).
+ */
+headline?: string | null, offer?: RuleOffer | null, 
 /**
  * A grant may cover this kind of act ("이런 건 앞으로 묻지 말고").
  */
@@ -546,23 +603,119 @@ export type FolderDialogResult = {
  */
 path: string | null, };
 
-export type ScheduleView = { id: string, name: string, prompt: string, 
+export type FollowUpView = { id: number, 
 /**
- * The rule in words.
+ * `F-3`.
  */
-rule: string, enabled: boolean, 
+label: string, what: string, 
 /**
- * When it comes due next (RFC 3339), if it is on and has a next time.
+ * `active`, `done` or `cancelled`.
  */
-next_run: string | null, last_fired_at: string | null, 
+state: string, 
 /**
- * A firing waits to be handled.
+ * When it comes due next (RFC 3339).
  */
-pending: boolean, };
+next?: string | null, 
+/**
+ * A one-time promise's time, local `YYYY-MM-DDTHH:MM`, for editing it.
+ */
+when?: string | null, 
+/**
+ * How it repeats, in words.
+ */
+every?: string | null, 
+/**
+ * What it watches, in words.
+ */
+watch?: string | null, 
+/**
+ * Why its probe last failed.
+ */
+watch_error?: string | null, until?: string | null, snoozed_until?: string | null, 
+/**
+ * It came due in quiet hours and waits for them to end.
+ */
+held: boolean, fired: number, last_fired_at?: string | null, created_at: string, updated_at: string, };
 
-export type ScheduleBody = { enabled?: boolean | null, };
+export type FollowUpsView = { 
+/**
+ * Kept now, soonest first.
+ */
+active: Array<FollowUpView>, 
+/**
+ * The last ones kept or cancelled, newest first.
+ */
+ended: Array<FollowUpView>, };
 
-export type RuleSpec = { "kind": "shell", words: Array<string>, reason: string, } | { "kind": "wsl_shell", words: Array<string>, reason: string, } | { "kind": "mcp", server: string, tool: string, } | { "kind": "folder", path: string, } | { "kind": "screen" } | { "kind": "memory" };
+export type FollowUpPatch = { what?: string | null, 
+/**
+ * A one-time promise's new time, local `YYYY-MM-DDTHH:MM`.
+ */
+when?: string | null, };
+
+export type SnoozeBody = { 
+/**
+ * Put off by this many minutes from now.
+ */
+minutes?: number, 
+/**
+ * Or until this local time, `YYYY-MM-DDTHH:MM`.
+ */
+until?: string | null, };
+
+export type PairedView = { name: string, since: string, };
+
+export type PairingView = { code: string, expires_at: string, 
+/**
+ * Opens the bot with the code filled in.
+ */
+link?: string | null, };
+
+export type TelegramView = { 
+/**
+ * This PC has a credential store to keep the token in.
+ */
+supported: boolean, 
+/**
+ * A token is saved.
+ */
+token: boolean, 
+/**
+ * The bot's name, once checked this run.
+ */
+bot?: string | null, paired?: PairedView | null, 
+/**
+ * A pairing code waiting to be sent to the bot.
+ */
+pairing?: PairingView | null, 
+/**
+ * The pairing file changed outside Kairos: Telegram is stopped until he looks (보안).
+ */
+untrusted: boolean, polling: boolean, error?: string | null, 
+/**
+ * Messages from other chats ignored.
+ */
+ignored: number, 
+/**
+ * He counts as away now, so `now` messages go to Telegram.
+ */
+away: boolean, };
+
+export type TelegramTokenBody = { token: string, };
+
+export type TelegramPairBody = { 
+/**
+ * He has read that text sent through Telegram leaves the PC.
+ */
+acknowledged: boolean, };
+
+export type TelegramTestCard = { id: number, };
+
+export type RuleSpec = { "kind": "shell", words: Array<string>, reason: string, } | { "kind": "wsl_shell", words: Array<string>, reason: string, } | { "kind": "mcp", server: string, tool: string, 
+/**
+ * The recipients it covers; empty covers any.
+ */
+recipients: Array<string>, } | { "kind": "folder", path: string, } | { "kind": "screen" } | { "kind": "memory" };
 
 export type RuleOffer = { rule: RuleSpec, 
 /**

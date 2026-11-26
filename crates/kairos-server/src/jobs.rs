@@ -15,16 +15,13 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-use chrono::{DateTime, TimeZone, Utc};
+use chrono::DateTime;
 use kairos_core::{
     Config, DataDirs,
     agent::{self, Lane, Outcome, Settings, Task, Transcript},
     config::Effort,
     grants::{self, GrantStore},
-    notify::Kind as NoticeKind,
-    proactive::{schedule::Due, schedules::ScheduleStore},
-    prompt,
-    security::{self, LogEntry},
+    prompt, security,
     task_lock::TaskLock,
     toolbox::Toolbox,
 };
@@ -32,7 +29,6 @@ use kairos_desktop::Desktop;
 use kairos_llm::Client;
 use kairos_tools::{
     held::HeldStore,
-    trust,
     undo::{self, Change, Journal},
 };
 use serde::Serialize;
@@ -49,8 +45,10 @@ use crate::{
         TaskSummary, UndoRef, UndoView,
     },
     host::{self, JobHost},
+    reach::{IdleProbe, Reach},
     rules_api::{Remember, RuleOfferView},
     store::{self, FollowUp, JobState, TaskEntry},
+    telegram::Telegram,
     thread::{Speaker, ThreadStore},
     wake::{WakeKind, WakeQueue},
 };
@@ -156,6 +154,9 @@ pub struct PendingView {
     #[cfg_attr(test, ts(optional = nullable, type = "unknown"))]
     pub input: Option<serde_json::Value>,
     pub reasons: Vec<String>,
+    /// What a recognisable act is about to do (`메일을 보내려고 해요`).
+    #[cfg_attr(test, ts(optional = nullable))]
+    pub headline: Option<String>,
     #[cfg_attr(test, ts(optional = nullable))]
     pub offer: Option<RuleOfferView>,
     /// A grant may cover this kind of act ("이런 건 앞으로 묻지 말고").
@@ -194,7 +195,10 @@ pub struct TaskManager {
     /// Set once the server starts to close: event streams end and no job starts.
     closing: watch::Sender<bool>,
     /// One pass over the promises at a time, so an occurrence is never handled twice.
-    scheduler: Mutex<()>,
+    scheduler: tokio::sync::Mutex<()>,
+    /// What may interrupt the owner, and how often it did today.
+    reach: Reach,
+    telegram: Telegram,
     /// One job is started at a time.
     lane: Mutex<()>,
 }
@@ -220,7 +224,12 @@ impl TaskManager {
         let decisions = DecisionStore::load(&dirs.root);
         let wakes = WakeQueue::load(&dirs.root);
         let desk = Desk::new(&dirs.root);
-        let toolbox = Toolbox { jobs: true, ..toolbox };
+        // The stored schedules of earlier versions become promises, once.
+        let promises = kairos_core::proactive::followups::FollowUpStore::new(&dirs.root);
+        promises.migrate(toolbox.clock.now_utc(), &toolbox.clock.zone());
+        let reach = Reach::new(&dirs.root);
+        let telegram = Telegram::new(&dirs.root);
+        let toolbox = Toolbox { jobs: true, followups: true, ..toolbox };
         let manager = Self {
             settings: RwLock::new(Arc::new(settings)),
             wsl_capable: toolbox.wsl.clone(),
@@ -241,7 +250,9 @@ impl TaskManager {
             desk,
             state: watch::channel(0).0,
             closing: watch::channel(false).0,
-            scheduler: Mutex::new(()),
+            scheduler: tokio::sync::Mutex::new(()),
+            reach,
+            telegram,
             lane: Mutex::new(()),
             dirs,
         };
@@ -346,6 +357,33 @@ impl TaskManager {
         &self.desk
     }
 
+    pub(crate) fn reach(&self) -> &Reach {
+        &self.reach
+    }
+
+    pub fn telegram(&self) -> &Telegram {
+        &self.telegram
+    }
+
+    pub(crate) fn scheduler_lock(&self) -> &tokio::sync::Mutex<()> {
+        &self.scheduler
+    }
+
+    /// Keeps the Telegram bot token in `vault` and talks to the Bot API at `api`. Without it
+    /// no token can be saved (tests never touch the real credential store).
+    #[must_use]
+    pub fn with_telegram(self, vault: Arc<dyn kairos_tools::mcp::vault::Vault>, api: &str) -> Self {
+        self.telegram.configure(vault, api);
+        self
+    }
+
+    /// Replaces how long the PC has been idle, for telling whether the owner is away.
+    #[must_use]
+    pub fn with_idle_probe(self, probe: IdleProbe) -> Self {
+        self.reach.set_idle_probe(probe);
+        self
+    }
+
     /// Bumps the state the screens follow.
     pub(crate) fn state_changed(&self) {
         self.state.send_modify(|version| *version += 1);
@@ -385,8 +423,13 @@ impl TaskManager {
         self.me.get().and_then(Weak::upgrade)
     }
 
-    /// Starts the desk's consumer, the promise scheduler and the line of jobs. They run
-    /// until the handles are aborted.
+    pub(crate) fn me_arc(&self) -> Option<Arc<TaskManager>> {
+        self.me()
+    }
+
+    /// Starts the desk's consumer, the promise scheduler, Telegram and the line of jobs. They
+    /// run until the handles are aborted (the scheduler and Telegram also end when the server
+    /// starts to close).
     pub fn spawn_loops(self: &Arc<Self>) -> Vec<JoinHandle<()>> {
         self.bind();
         self.start_next();
@@ -397,13 +440,21 @@ impl TaskManager {
         let scheduler = {
             let manager = self.clone();
             tokio::spawn(async move {
+                let closed = manager.closed();
+                tokio::pin!(closed);
                 loop {
-                    manager.scheduler_tick(Utc::now(), &chrono::Local);
-                    tokio::time::sleep(SCHEDULER_EVERY).await;
+                    let now = manager.toolbox().clock.now_utc();
+                    manager.followup_tick(now).await;
+                    tokio::select! {
+                        () = &mut closed => break,
+                        () = tokio::time::sleep(SCHEDULER_EVERY) => {}
+                    }
                 }
             })
         };
-        vec![desk, scheduler]
+        let telegram = tokio::spawn(self.clone().telegram_loop());
+        let forward = tokio::spawn(self.clone().telegram_forward());
+        vec![desk, scheduler, telegram, forward]
     }
 
     /// Lets the settings screen edit the config file at `path`, which was loaded as `config`.
@@ -617,6 +668,16 @@ impl TaskManager {
     /// He writes in the thread: the message is stored with its files, then wakes the desk.
     /// Returns its number in the thread.
     pub fn post_message(&self, text: &str, uploads: &[String]) -> Result<u64, TaskError> {
+        self.post_from(text, uploads, None)
+    }
+
+    /// Like [`TaskManager::post_message`], from `via` (`telegram`) when not from the app.
+    pub(crate) fn post_from(
+        &self,
+        text: &str,
+        uploads: &[String],
+        via: Option<&str>,
+    ) -> Result<u64, TaskError> {
         let text = checked_message(text)?;
         (self.client)().map_err(TaskError::Unavailable)?;
         let staged = self.staging.find(uploads).map_err(upload_error)?;
@@ -629,6 +690,7 @@ impl TaskManager {
             text: text.clone(),
             attachments: files.clone(),
             steered: false,
+            via: via.map(str::to_owned),
         };
         // A short yes right after the only card answers that card: the harness takes it, not
         // the model.
@@ -643,7 +705,12 @@ impl TaskManager {
                 Err(error) => tracing::info!(id, ?error, "a typed yes did not decide the card"),
             }
         }
-        self.wakes.push(WakeKind::Owner { seq, text, attachments: files });
+        self.wakes.push(WakeKind::Owner {
+            seq,
+            text,
+            attachments: files,
+            via: via.map(str::to_owned),
+        });
         self.state_changed();
         Ok(seq)
     }
@@ -730,6 +797,7 @@ impl TaskManager {
                     tool: None,
                     input: None,
                     reasons: Vec::new(),
+                    headline: None,
                     offer: None,
                     grantable: false,
                     expires_at: card.expires_at.clone(),
@@ -740,6 +808,8 @@ impl TaskManager {
                         view.kind = "approval".to_owned();
                         view.text = label.clone();
                         view.effect = Some(effect.as_str().to_owned());
+                        view.headline =
+                            decisions::headline(tool, input, *effect).map(|(sentence, _)| sentence);
                         view.tool = Some(tool.clone());
                         view.input = Some(input.clone());
                         view.reasons = reasons.clone();
@@ -819,19 +889,23 @@ impl TaskManager {
                 clip(&card.text, 200)
             ));
         }
-        let now = Utc::now();
-        for schedule in ScheduleStore::new(&self.dirs.root).list() {
-            if !schedule.enabled {
-                continue;
-            }
-            if let Some(next) = schedule.next_run(&chrono::Local)
-                && next - now < chrono::Duration::hours(24)
-            {
-                lines.push(format!(
-                    "Promise due {}: \"{}\".",
-                    next.with_timezone(&chrono::Local).format("%m-%d %H:%M"),
-                    schedule.name
-                ));
+        let now = self.toolbox().clock.now_utc();
+        for item in self.followups().active() {
+            let what = clip(&item.what, 160);
+            match (item.next_due(), &item.probe) {
+                (Some(next), _) if next - now < chrono::Duration::hours(24) => {
+                    lines.push(format!(
+                        "Promise {} due {}: \"{what}\".",
+                        item.label(),
+                        next.with_timezone(&item.zone()).format("%a %m-%d %H:%M")
+                    ));
+                }
+                (_, Some(probe)) => lines.push(format!(
+                    "Promise {} watches {}: \"{what}\".",
+                    item.label(),
+                    probe.describe()
+                )),
+                _ => {}
             }
         }
         lines
@@ -1113,6 +1187,7 @@ impl TaskManager {
                     text: message.text,
                     attachments: message.attachments,
                     steered: true,
+                    via: None,
                 });
             }
             for words in owner_words {
@@ -1121,7 +1196,12 @@ impl TaskManager {
                     .unwrap_or(&words)
                     .trim()
                     .to_owned();
-                entry.push(TaskEvent::UserMessage { text, attachments: Vec::new(), steered: true });
+                entry.push(TaskEvent::UserMessage {
+                    text,
+                    attachments: Vec::new(),
+                    steered: true,
+                    via: None,
+                });
             }
             entry.lock().run
         };
@@ -1243,6 +1323,8 @@ impl TaskManager {
                         input: None,
                         grantable: false,
                         expires_at: None,
+                        headline: None,
+                        noun: None,
                     };
                     self.park_job(entry, event);
                     return;
@@ -1388,7 +1470,7 @@ impl TaskManager {
         self.decide(id, approved, grant, remember, "card")
     }
 
-    fn decide(
+    pub(crate) fn decide(
         &self,
         id: u64,
         approved: bool,
@@ -1607,6 +1689,11 @@ impl TaskManager {
 
     /// He answered question `id` (an empty answer skips it).
     pub fn answer(&self, id: u64, text: &str) -> Result<(), TaskError> {
+        self.answer_by(id, text, "card")
+    }
+
+    /// Like [`TaskManager::answer`], from `by` (`card` or `telegram`).
+    pub(crate) fn answer_by(&self, id: u64, text: &str, by: &str) -> Result<(), TaskError> {
         let card = self.decisions.get(id).ok_or(TaskError::NotFound)?;
         let Ask::Question { question } = &card.ask else {
             return Err(TaskError::Conflict("이 확인은 허용이나 거절로 답해 주세요.".to_owned()));
@@ -1614,7 +1701,7 @@ impl TaskManager {
         let question = question.clone();
         let text = Some(text.trim().to_owned()).filter(|t| !t.is_empty());
         let answer = text.clone();
-        let card = self.decisions.resolve(id, State::Answered, "card", |record| {
+        let card = self.decisions.resolve(id, State::Answered, by, |record| {
             record.answer = answer;
         })?;
         let resolved = TaskEvent::QuestionAnswered { id, answer: text.clone() };
@@ -1930,88 +2017,6 @@ impl TaskManager {
             let _ = self.halt(&id, Status::Interrupted, SHUTDOWN_MESSAGE);
         }
         self.thread.flush();
-    }
-
-    // ----- promises -----------------------------------------------------------------------
-
-    /// One pass over the schedules: a promise that came due wakes the desk in the thread.
-    pub fn scheduler_tick<Tz: TimeZone>(&self, now: DateTime<Utc>, tz: &Tz)
-    where
-        Tz::Offset: std::fmt::Display,
-    {
-        let _one_at_a_time = self.scheduler.lock().unwrap_or_else(PoisonError::into_inner);
-        self.expire_due();
-        if !self.schedules_trusted() {
-            return;
-        }
-        let store = ScheduleStore::new(&self.dirs.root);
-        for schedule in store.list() {
-            let due = match schedule.due(now, tz) {
-                Ok(due) => due,
-                Err(error) => {
-                    tracing::warn!(%error, id = %schedule.id, "invalid schedule rule");
-                    continue;
-                }
-            };
-            let at = match due {
-                Due::Idle => continue,
-                Due::Skip { at } => {
-                    let _ = store.advance(&schedule.id, at, true, now);
-                    continue;
-                }
-                Due::Fire { at, .. } => {
-                    // Recorded first: a crash after this never fires the same occurrence again.
-                    if store.advance(&schedule.id, at, false, now).is_err() {
-                        continue;
-                    }
-                    at
-                }
-                Due::Retry => now,
-            };
-            let due_at = at.with_timezone(tz).format("%Y-%m-%d %H:%M").to_string();
-            self.thread.append(
-                Speaker::Host,
-                None,
-                TaskEvent::Notice {
-                    title: format!("약속한 시간이에요: {}", schedule.name),
-                    body: format!("{due_at} 약속"),
-                },
-            );
-            self.wakes.push(WakeKind::FollowUp {
-                schedule: schedule.id.clone(),
-                name: schedule.name.clone(),
-                prompt: schedule.prompt.clone(),
-                due_at,
-            });
-            let _ = store.record_run(&schedule.id, now, Ok(THREAD_ID));
-            self.state_changed();
-        }
-    }
-
-    /// Whether the schedules file can be acted on: not after a change nobody announced.
-    fn schedules_trusted(&self) -> bool {
-        let file = self.config_state().map(|c| c.path).or_else(security::config_file);
-        let watched = security::register(&self.dirs, file.as_deref());
-        for report in trust::scan(&watched) {
-            match report {
-                trust::Report::Tampered(change) => {
-                    security::record(
-                        &self.dirs.root,
-                        &LogEntry::new("tamper", change.kind, &change.files, None, Some(change.id)),
-                    );
-                    let text = format!(
-                        "Kairos의 보호된 파일({})이 Kairos를 거치지 않고 바뀌었어요. 서랍의 보안에서 확인해 주세요.",
-                        crate::security_api::kind_label(change.kind.as_str())
-                    );
-                    self.activity.emit("~security", "Kairos", NoticeKind::Security, &text);
-                }
-                trust::Report::Adopted(change) => security::record(
-                    &self.dirs.root,
-                    &LogEntry::new("edited", change.kind, &change.files, None, None),
-                ),
-            }
-        }
-        !trust::is_untrusted(&self.dirs.root.join(kairos_core::proactive::schedules::FILE))
     }
 }
 

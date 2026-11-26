@@ -1,7 +1,7 @@
 //! What wakes the desk: `wake.jsonl` in the data directory, one consumer.
 //!
-//! An owner's message, a job's report, an answered card, a promise that came due, his first
-//! presence of the day. Each is written before anything acts on it and marked done only after
+//! An owner's message, a job's report, an answered card, a promise that came due, a change a
+//! promise's probe saw, his first presence of the day. Each is written before anything acts on it and marked done only after
 //! the desk has handled it, so a wake survives a restart and is handled once.
 
 use std::{
@@ -28,14 +28,31 @@ pub enum WakeKind {
         text: String,
         #[serde(default)]
         attachments: Vec<AttachmentInfo>,
+        /// Where he wrote it when not in the app: `telegram`. The reply goes back there.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        via: Option<String>,
     },
     /// A job ended; the host already drew its report. The desk takes note without a request.
     JobReport { job: String, text: String },
     /// He answered a card. A job's card resumes the job (the desk takes note); the desk's own
     /// card wakes it to make the call again.
     Decided { id: u64, owner: String, text: String },
-    /// A schedule came due.
-    FollowUp { schedule: String, name: String, prompt: String, due_at: String },
+    /// A promise came due (a schedule, in the wakes of earlier versions).
+    FollowUp {
+        /// `F-3` (an old schedule's id in earlier wakes).
+        #[serde(alias = "schedule")]
+        followup: String,
+        /// What it says, in his words.
+        #[serde(alias = "prompt")]
+        what: String,
+        /// The local time it was set for, `YYYY-MM-DD HH:MM`.
+        due_at: String,
+        /// The app was off or asleep then; it fires late and says so.
+        #[serde(default)]
+        missed: bool,
+    },
+    /// What a promise's probe watches changed; `change` says how, in English.
+    Probe { followup: String, what: String, change: String },
     /// He is at the PC for the first time today; `text` says what happened since.
     FirstPresence { text: String },
 }
@@ -186,7 +203,10 @@ impl WakeQueue {
         let taken: Vec<Wake> = inner
             .queue
             .iter()
-            .filter(|wake| wake.id != current && matches!(wake.kind, WakeKind::Owner { .. }))
+            .filter(|wake| {
+                // Words from Telegram get their own turn, so the reply goes back there.
+                wake.id != current && matches!(wake.kind, WakeKind::Owner { via: None, .. })
+            })
             .cloned()
             .collect();
         inner.queue.retain(|wake| !taken.iter().any(|t| t.id == wake.id));
@@ -207,7 +227,25 @@ mod tests {
     use super::*;
 
     fn owner(seq: u64, text: &str) -> WakeKind {
-        WakeKind::Owner { seq, text: text.to_owned(), attachments: Vec::new() }
+        WakeKind::Owner { seq, text: text.to_owned(), attachments: Vec::new(), via: None }
+    }
+
+    #[test]
+    fn a_schedule_wake_of_an_earlier_version_still_loads() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let old = r#"{"wake":{"id":4,"at":"2026-11-24T09:00:00+09:00","kind":"follow_up","schedule":"s1","name":"아침","prompt":"메일 정리","due_at":"2026-11-24 09:00"}}"#;
+        fs::write(dir.path().join(FILE), format!("{old}\n")).expect("write");
+        let queue = WakeQueue::load(dir.path());
+        let wake = queue.peek().expect("kept");
+        assert_eq!(
+            wake.kind,
+            WakeKind::FollowUp {
+                followup: "s1".to_owned(),
+                what: "메일 정리".to_owned(),
+                due_at: "2026-11-24 09:00".to_owned(),
+                missed: false,
+            }
+        );
     }
 
     #[tokio::test]

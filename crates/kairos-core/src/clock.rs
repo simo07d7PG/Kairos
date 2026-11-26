@@ -6,7 +6,8 @@
 //! afterwards: earlier turns stay byte-identical, so the cache and the
 //! thinking blocks bound to them stay valid.
 
-use chrono::{DateTime, FixedOffset, Local, Timelike};
+use chrono::{DateTime, FixedOffset, Local, Offset, Timelike, Utc};
+use chrono_tz::Tz;
 use kairos_llm::{Block, Message, Role};
 
 /// Starts every note, so the loop and the history code can tell it from the owner's text.
@@ -27,6 +28,56 @@ impl Clock {
             Self::Fixed(time) => *time,
         }
     }
+
+    pub fn now_utc(&self) -> DateTime<Utc> {
+        self.now().with_timezone(&Utc)
+    }
+
+    /// The owner's time zone, which promises are kept in: the system's, or for a fixed clock a
+    /// zone with the clock's offset (the system's when it agrees).
+    pub fn zone(&self) -> Tz {
+        let system = system_zone();
+        match self {
+            Self::System => system
+                .or_else(|| offset_zone(Local::now().offset().local_minus_utc()))
+                .unwrap_or(Tz::UTC),
+            Self::Fixed(at) => {
+                let offset = at.offset().local_minus_utc();
+                if let Some(zone) = system
+                    && at.with_timezone(&zone).offset().fix().local_minus_utc() == offset
+                {
+                    return zone;
+                }
+                // Korea has kept +09:00 without daylight saving since 1988, and the owner lives
+                // there, so a clock fixed at +09:00 (the tests') is his.
+                if offset == 9 * 3600 {
+                    return chrono_tz::Asia::Seoul;
+                }
+                offset_zone(offset).unwrap_or(Tz::UTC)
+            }
+        }
+    }
+}
+
+/// The system's zone by its IANA name: `TZ` when it names one, else what the system says.
+pub fn system_zone() -> Option<Tz> {
+    let named = std::env::var("TZ").ok().and_then(|name| name.trim_start_matches(':').parse().ok());
+    named.or_else(|| iana_time_zone::get_timezone().ok().and_then(|name| name.parse().ok()))
+}
+
+/// A zone that is always `offset` seconds east of UTC, for whole hours.
+fn offset_zone(offset: i32) -> Option<Tz> {
+    if offset % 3600 != 0 {
+        return None;
+    }
+    let hours = offset / 3600;
+    // POSIX names count the other way: Etc/GMT-9 is nine hours east.
+    let name = match hours {
+        0 => "UTC".to_owned(),
+        east if east > 0 => format!("Etc/GMT-{east}"),
+        west => format!("Etc/GMT+{}", -west),
+    };
+    name.parse().ok()
 }
 
 /// Facts the note may add to the time.
@@ -127,6 +178,21 @@ mod tests {
         let clock = Clock::Fixed(time(3, 8, 0));
         assert_eq!(clock.now(), clock.now());
         assert_eq!(Clock::default().now().offset().local_minus_utc() % 60, 0);
+    }
+
+    #[test]
+    fn a_fixed_clock_has_a_zone_with_its_offset() {
+        let seoul = Clock::Fixed(time(25, 14, 5));
+        let zone = seoul.zone();
+        let at = time(25, 14, 5).with_timezone(&zone);
+        assert_eq!(at.offset().fix().local_minus_utc(), 9 * 3600);
+        assert_eq!(at.hour(), 14);
+        let west = FixedOffset::west_opt(5 * 3600).expect("offset");
+        let clock =
+            Clock::Fixed(west.with_ymd_and_hms(2026, 7, 1, 9, 0, 0).single().expect("time"));
+        assert_eq!(clock.now().with_timezone(&clock.zone()).hour(), 9);
+        assert_eq!(offset_zone(0), Some(Tz::UTC));
+        assert_eq!(offset_zone(5400), None);
     }
 
     #[test]

@@ -76,7 +76,7 @@ export const TOOL_LABEL: Record<string, string> = {
   skill: "스킬",
   update_plan: "계획",
   report: "보고",
-  schedule_create: "약속 만들기",
+  follow_up: "약속 잡기",
   start_job: "일 맡기기",
   tell_job: "일에 전하기",
 };

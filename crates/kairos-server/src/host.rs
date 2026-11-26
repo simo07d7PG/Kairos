@@ -46,9 +46,8 @@ pub(crate) fn task_event(event: AgentEvent<'_>) -> Option<TaskEvent> {
         AgentEvent::Waiting { reason } => TaskEvent::Waiting { reason: reason.to_owned() },
         AgentEvent::Screenshot { .. } => return None,
         AgentEvent::Plan { steps } => TaskEvent::Plan { steps: plan_of(steps) },
-        AgentEvent::Notice { title, body } => {
-            TaskEvent::Notice { title: title.to_owned(), body: body.to_owned() }
-        }
+        // Drawn by the host from the stored promise.
+        AgentEvent::Promise { .. } => return None,
         AgentEvent::Tamper { id, kind, files, can_restore } => {
             TaskEvent::Tamper { id, kind: kind.to_owned(), files: files.to_vec(), can_restore }
         }
@@ -91,16 +90,16 @@ pub(crate) fn status_word(status: Status) -> &'static str {
 /// Tells the activity tracker about an event the owner may want to hear about.
 pub(crate) fn announce_event(activity: &Activity, id: &str, title: &str, event: &TaskEvent) {
     match event {
-        TaskEvent::ApprovalRequested { action, reasons, .. } => {
+        TaskEvent::ApprovalRequested { id: card, action, reasons, headline, .. } => {
             let text = if reasons.iter().any(|r| r == "checkpoint") {
                 action.clone()
             } else {
-                format!("허락해 주실 게 있어요: {action}")
+                format!("허락해 주실 게 있어요: {}", headline.as_deref().unwrap_or(action))
             };
-            activity.emit(id, title, NoticeKind::Approval, &text);
+            activity.emit_full(id, title, NoticeKind::Approval, &text, Some(*card));
         }
-        TaskEvent::QuestionAsked { question, .. } => {
-            activity.emit(id, title, NoticeKind::Question, question);
+        TaskEvent::QuestionAsked { id: card, question } => {
+            activity.emit_full(id, title, NoticeKind::Question, question, Some(*card));
         }
         TaskEvent::Tamper { kind, .. } => {
             let text = format!(
@@ -175,6 +174,7 @@ pub(crate) fn action_of(request: &ApprovalRequest, workdir: &std::path::Path) ->
 pub(crate) fn card_event(record: &Record) -> Option<TaskEvent> {
     Some(match &record.ask {
         Ask::Action { tool, input, effect, label, reasons, offer, .. } => {
+            let headline = decisions::headline(tool, input, *effect);
             TaskEvent::ApprovalRequested {
                 id: record.id,
                 action: label.clone(),
@@ -187,6 +187,8 @@ pub(crate) fn card_event(record: &Record) -> Option<TaskEvent> {
                     .as_ref()
                     .is_some_and(|o| o.always && kairos_core::grants::grantable(&o.spec)),
                 expires_at: record.expires_at.clone(),
+                headline: headline.as_ref().map(|(sentence, _)| sentence.clone()),
+                noun: headline.map(|(_, noun)| noun),
             }
         }
         Ask::Question { question } => {
@@ -250,6 +252,17 @@ impl JobHost {
 
 impl Host for JobHost {
     fn event(&self, event: AgentEvent<'_>) {
+        if let AgentEvent::Promise { id } = event {
+            if let Some(item) = self.manager.followups().get(id) {
+                self.manager.thread().append(
+                    Speaker::Job,
+                    Some(&self.job_id()),
+                    crate::followups::promise_event(&item, "made"),
+                );
+                self.manager.state_changed();
+            }
+            return;
+        }
         if let AgentEvent::Screenshot { file, dropped, .. } = event {
             self.record(TaskEvent::Screenshot { file: file.to_owned() });
             if dropped > 0 {
@@ -332,6 +345,7 @@ impl Host for JobHost {
                         text,
                         attachments: Vec::new(),
                         steered: true,
+                        via: None,
                     });
                 }
                 UserMessage { content: vec![Block::text(&note.text)] }
@@ -345,6 +359,7 @@ impl Host for JobHost {
                 text: message.text.clone(),
                 attachments: message.attachments.clone(),
                 steered: true,
+                via: None,
             });
             let files = attachments::describe(self.manager.thread().dir(), &message.attachments);
             let mut content = vec![Block::text(OWNER_THROUGH_DESK), Block::text(&message.text)];
@@ -380,6 +395,13 @@ impl DeskHost {
 
 impl Host for DeskHost {
     fn event(&self, event: AgentEvent<'_>) {
+        if let AgentEvent::Promise { id } = event {
+            if let Some(item) = self.manager.followups().get(id) {
+                self.record(crate::followups::promise_event(&item, "made"));
+                self.manager.state_changed();
+            }
+            return;
+        }
         if let Some(event) = task_event(event) {
             let step = matches!(event, TaskEvent::ToolStarted { .. });
             if let TaskEvent::ToolStarted { name, summary } = &event {

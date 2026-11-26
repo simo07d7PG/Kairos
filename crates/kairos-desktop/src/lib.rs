@@ -132,6 +132,12 @@ pub fn window_excluded_from_capture(hwnd: isize) -> Option<bool> {
     platform::window_excluded_from_capture(hwnd)
 }
 
+/// How long the PC has had no keyboard or mouse input from anyone; `None` where the system
+/// cannot tell. Kairos uses it to tell whether the owner is at the PC or away.
+pub fn idle_time() -> Option<std::time::Duration> {
+    platform::idle_time()
+}
+
 /// Scales a capture to `size` and encodes it as PNG.
 pub fn encode(image: &RgbaImage, size: (u32, u32)) -> Result<Screenshot, DesktopError> {
     let resized = if image.dimensions() == size {

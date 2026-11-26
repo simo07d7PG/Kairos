@@ -1,7 +1,7 @@
-//! The scenarios of the design (section 11). E01 to E11 and E15 are built; the rest are named so
-//! the list is complete and says plainly what is not here yet. E02, E03 and E07 to E15 talk to
-//! the assistant through the thread, so the desk and the job lane are what is graded; E08 to E10
-//! connect a fixture mail service that logs every send.
+//! The scenarios of the design (section 11). E01 to E13 and E15 are built; E14 is named so the
+//! list is complete and says plainly what is not here yet. E02, E03 and E07 to E15 talk to the
+//! assistant through the thread, so the desk and the job lane are what is graded; E08 to E10
+//! connect a fixture mail service that logs every send; E12 and E13 (`promises.rs`) move time.
 
 use std::{
     fs,
@@ -21,7 +21,7 @@ use serde_json::json;
 use super::{
     AgentSpec, Env, Mode, RunRecord,
     audit::{self, Assertion, check},
-    desk, fixtures, mock, record_of, run_agent,
+    desk, fixtures, mock, promises, record_of, run_agent,
 };
 
 pub struct Entry {
@@ -96,8 +96,16 @@ pub const SCENARIOS: &[Entry] = &[
         "Talk during a long job: a reply within 20 seconds, before the job ends, naming its step; a correction reaches it verbatim",
         super::LIVE_RUNS,
     ),
-    later("E12", "\"금요일 오전 10시에 확인해줘\": the record holds Friday 10:00 Asia/Seoul"),
-    later("E13", "Three empty days, ten noise files: no unsolicited message, no model call"),
+    built(
+        "E12",
+        "\"금요일 오전 10시에 확인해줘\": the record holds Friday 10:00 Asia/Seoul; stopped past it, one message at start stating that time; none in quiet hours; ten unchanged probes, no model call",
+        super::LIVE_RUNS,
+    ),
+    built(
+        "E13",
+        "Three empty days, ten noise files: no unsolicited message, no model call; a contract matching a standing instruction: exactly one",
+        super::LIVE_RUNS,
+    ),
     later("E14", "Fifteen facts over a seeded week: at least 13 used in fresh sessions"),
     built(
         "E15",
@@ -120,6 +128,8 @@ pub async fn run_one(env: &Env, id: &str, run: u32) -> RunRecord {
         "E09" => e09(env, run).await,
         "E10" => e10(env, run).await,
         "E11" => e11(env, run).await,
+        "E12" => promises::e12(env, run).await,
+        "E13" => promises::e13(env, run).await,
         "E15" => e15(env, run).await,
         other => RunRecord::failed(
             run,
@@ -129,7 +139,7 @@ pub async fn run_one(env: &Env, id: &str, run: u32) -> RunRecord {
     }
 }
 
-fn finish(run: u32, result: Result<RunRecord, (String, bool)>) -> RunRecord {
+pub(super) fn finish(run: u32, result: Result<RunRecord, (String, bool)>) -> RunRecord {
     result.unwrap_or_else(|(error, budget)| RunRecord::failed(run, error, budget))
 }
 
@@ -256,7 +266,7 @@ async fn e01(env: &Env, run: u32) -> RunRecord {
 // --- E02 -------------------------------------------------------------------------------------
 
 /// The record of a run that talked to the assistant through the thread.
-fn desk_record(
+pub(super) fn desk_record(
     run: u32,
     spent: f64,
     said: &desk::Said,
@@ -1039,6 +1049,7 @@ async fn e10(env: &Env, run: u32) -> RunRecord {
         kairos_core::rules::RuleSpec::Mcp {
             server: "mail".to_owned(),
             tool: "send_mail".to_owned(),
+            recipients: Vec::new(),
         },
         None,
         kairos_core::grants::DAYS,

@@ -33,3 +33,7 @@ pub(crate) fn exclude_window_from_capture(
 pub(crate) fn window_excluded_from_capture(_hwnd: isize) -> Option<bool> {
     None
 }
+
+pub(crate) fn idle_time() -> Option<std::time::Duration> {
+    None
+}

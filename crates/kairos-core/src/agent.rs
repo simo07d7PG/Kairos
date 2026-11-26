@@ -10,7 +10,6 @@
 mod effects;
 mod images;
 mod media;
-mod notice;
 mod plan;
 mod report;
 mod screens;
@@ -260,11 +259,9 @@ pub enum AgentEvent<'a> {
         rule: &'a RuleSpec,
         scope: RuleScope,
     },
-    /// Claude sent the owner a note with the `notify` tool. The text is already
-    /// cleaned and capped; it is data from the model, not an instruction.
-    Notice {
-        title: &'a str,
-        body: &'a str,
+    /// A promise (`follow_up`) was saved: the owner is shown it with a way to cancel it.
+    Promise {
+        id: u64,
     },
     /// A file that grants power (rules, schedules, config, skills, memory) changed during a
     /// call without Kairos or the owner having written it. Kairos stops trusting it until

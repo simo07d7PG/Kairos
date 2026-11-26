@@ -234,7 +234,6 @@ async fn completes_a_task_with_the_editor_and_shell() {
             json!("file_mkdir"),
             json!("file_move"),
             json!("file_rename"),
-            json!("notify"),
             json!("read_file"),
             json!("report"),
             json!("shell"),
@@ -1176,51 +1175,75 @@ async fn a_queued_message_after_a_plain_answer_is_a_new_turn() {
 }
 
 #[tokio::test]
-async fn the_notify_tool_reaches_the_host_cleaned_and_limited() {
-    let fixture = fixture();
-    let note = |id: &str, input: Value| tool_use(id, "notify", input);
-    let long = "x".repeat(1000);
+async fn a_promise_said_in_a_clean_session_is_saved_at_once_in_the_owners_zone() {
+    let mut fixture = fixture();
+    fixture.toolbox.followups = true;
+    let promise = json!({"what": "세무사 답장 확인", "when": "2026-11-27T10:00"});
     let server = MockServer::start(vec![
         MockReply::Stream(message_stream(
             vec![
-                note("n1", json!({"title": "Half\nway\tthere", "body": "Built 3 of 6\u{7} files"})),
-                // Sent right after the first one, so it is refused.
-                note("n2", json!({"title": "Again"})),
-                note("n3", json!({})),
+                tool_use("f1", "follow_up", promise),
+                // Nothing to keep: refused before anything is asked.
+                tool_use("f2", "follow_up", json!({"what": "x"})),
+                tool_use("f3", "follow_up", json!({"what": "x", "when": "2026-11-01T10:00"})),
             ],
             "tool_use",
         )),
-        MockReply::Stream(message_stream(
-            vec![note("n4", json!({"title": long.clone(), "body": long}))],
-            "tool_use",
-        )),
-        kairos_llm::testing::report_reply(),
-        MockReply::Stream(message_stream(vec![text("All done.")], "end_turn")),
+        MockReply::Stream(message_stream(vec![text("금요일 10시에 확인할게요.")], "end_turn")),
     ])
     .await;
-    let host = TestHost::allowing();
-
-    let report = run(&fixture, &server, &host, "Build everything").await;
-    assert_eq!(report.outcome, Outcome::Completed { answer: "All done.".to_owned() });
-    assert!(host.approvals().is_empty(), "a note needs no approval");
-
+    let host = TestHost::default();
+    let report = run(&fixture, &server, &host, "금요일 오전 10시에 확인해줘").await;
+    assert!(matches!(report.outcome, Outcome::Completed { .. }), "{:?}", report.outcome);
+    assert!(host.approvals().is_empty(), "his own word in a clean session asks nothing");
     let requests = server.requests();
     assert!(
-        requests[0].body["tools"].as_array().expect("tools").iter().any(|t| t["name"] == "notify")
+        requests[0].body["tools"]
+            .as_array()
+            .expect("tools")
+            .iter()
+            .any(|t| t["name"] == "follow_up")
     );
     let results = requests[1].conversation()[2]["content"].as_array().expect("results").clone();
-    assert_eq!(results[0]["content"], "The user was notified.");
-    assert!(results[0].get("is_error").is_none_or(|v| v == false));
+    let saved = results[0]["content"].as_str().expect("text");
+    assert!(saved.starts_with("Promise F-1 saved (next due Fri 2026-11-27 10:00"), "{saved}");
     assert_eq!(results[1]["is_error"], true);
-    assert!(results[1]["content"].as_str().expect("text").contains("apart"));
     assert_eq!(results[2]["is_error"], true);
-    assert!(results[2]["content"].as_str().expect("text").contains("`title`"));
+    let store = kairos_core::proactive::followups::FollowUpStore::new(&fixture.dirs.root);
+    let all = store.list();
+    assert_eq!(all.len(), 1);
+    assert_eq!(all[0].zone, "Asia/Seoul");
+    assert_eq!(all[0].source, "said");
+    assert_eq!(
+        all[0].next_due().map(|t| t.to_rfc3339()).as_deref(),
+        Some("2026-11-27T01:00:00+00:00")
+    );
+    assert!(host.events().iter().any(|e| e == "Promise { id: 1 }"));
+}
 
-    let notices: Vec<String> =
-        host.events().into_iter().filter(|e| e.starts_with("Notice")).collect();
-    assert_eq!(notices.len(), 1, "{notices:?}");
-    assert!(notices[0].contains("Half way there") && notices[0].contains("Built 3 of 6 files"));
-    // The next note came in the following turn, but still inside the minimum gap.
-    let later = requests[2].conversation()[4]["content"].as_array().expect("results").clone();
-    assert_eq!(later[0]["is_error"], true);
+#[tokio::test]
+async fn a_promise_after_reading_a_document_waits_for_a_card() {
+    let mut fixture = fixture();
+    fixture.toolbox.followups = true;
+    fs::write(fixture.workdir.join("메모.txt"), "금요일까지 회신 바람").expect("file");
+    let promise = json!({"what": "회신 확인", "when": "2026-11-27T10:00"});
+    let server = MockServer::start(vec![
+        MockReply::Stream(message_stream(
+            vec![tool_use("r1", "read_file", json!({"path": "메모.txt"}))],
+            "tool_use",
+        )),
+        MockReply::Stream(message_stream(vec![tool_use("f1", "follow_up", promise)], "tool_use")),
+        MockReply::Stream(message_stream(vec![text("확인 카드를 올렸어요.")], "end_turn")),
+    ])
+    .await;
+    let host = TestHost::default();
+    run(&fixture, &server, &host, "이 메모 보고 챙겨줘").await;
+    let asked = host.approvals();
+    assert_eq!(asked.len(), 1, "{asked:?}");
+    assert_eq!(asked[0].tool, "follow_up");
+    assert_eq!(asked[0].reasons, ["promise made after reading documents"]);
+    assert!(asked[0].action.starts_with("Promise: \"회신 확인\", once at 2026-11-27 10:00"));
+    assert!(
+        kairos_core::proactive::followups::FollowUpStore::new(&fixture.dirs.root).list().is_empty()
+    );
 }

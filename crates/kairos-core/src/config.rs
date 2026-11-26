@@ -95,7 +95,8 @@ pub struct AppConfig {
     /// Closing the window hides it to the tray and tasks keep running.
     /// When off, closing the window quits.
     pub close_to_tray: bool,
-    /// Start with Windows, hidden in the tray.
+    /// Start with Windows, hidden in the tray (on by default, so promises are kept from the
+    /// morning on).
     pub autostart: bool,
     /// Global shortcut that opens the quick-entry window; empty turns it off.
     pub quick_shortcut: String,
@@ -108,7 +109,7 @@ impl Default for AppConfig {
     fn default() -> Self {
         Self {
             close_to_tray: true,
-            autostart: false,
+            autostart: true,
             quick_shortcut: "Ctrl+Alt+Space".to_owned(),
             update_url: Retired,
         }
@@ -130,7 +131,7 @@ pub struct NotificationsConfig {
     pub failed: bool,
     /// Claude sent a note with the `notify` tool.
     pub notices: bool,
-    /// The heartbeat has a suggestion, question or note.
+    /// A promise came due, or what a promise watches changed.
     pub proactive: bool,
     /// `HH:MM-HH:MM` (may cross midnight); empty means no quiet hours.
     pub quiet_hours: String,
@@ -1089,7 +1090,7 @@ hosts = ["pc.tailnet.example"]
     fn app_and_notification_defaults() {
         let config = Config::default();
         assert!(config.app.close_to_tray);
-        assert!(!config.app.autostart);
+        assert!(config.app.autostart, "on by default; the settings turn it off");
         assert_eq!(config.app.quick_shortcut, "Ctrl+Alt+Space");
         let notes = &config.notifications;
         assert!(
@@ -1110,10 +1111,10 @@ hosts = ["pc.tailnet.example"]
     #[test]
     fn app_and_notification_values_are_checked() {
         let config = parse(
-            "[app]\nclose_to_tray = false\nautostart = true\nquick_shortcut = \"alt+shift+k\"\n[notifications]\nquiet_hours = \"22:00-08:00\"\nquiet_allow_asks = false",
+            "[app]\nclose_to_tray = false\nautostart = false\nquick_shortcut = \"alt+shift+k\"\n[notifications]\nquiet_hours = \"22:00-08:00\"\nquiet_allow_asks = false",
         )
         .expect("valid");
-        assert!(!config.app.close_to_tray && config.app.autostart);
+        assert!(!config.app.close_to_tray && !config.app.autostart, "the off switch holds");
         assert!(!config.notifications.quiet_allow_asks);
         // An empty shortcut turns it off and is allowed.
         assert!(parse("[app]\nquick_shortcut = \"\"").is_ok());

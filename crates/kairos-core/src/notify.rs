@@ -26,7 +26,7 @@ pub enum Kind {
     Failed,
     /// Claude sent a note with the `notify` tool.
     Notice,
-    /// The heartbeat or a watcher has something for the user.
+    /// A promise came due, or what a promise watches changed.
     Proactive,
     /// A file that grants power changed without Kairos or the user writing it.
     /// Always announced: no setting, quiet hours or open window holds it back.

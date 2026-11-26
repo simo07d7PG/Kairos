@@ -31,7 +31,8 @@ use crate::{
     decisions,
     events::{Status, TaskEvent},
     host::DeskHost,
-    jobs::{PROFILE_FILE, TaskManager, finished_event},
+    jobs::{PROFILE_FILE, TaskManager, clip, finished_event},
+    reach::Cause,
     thread::Speaker,
     wake::{Wake, WakeKind},
 };
@@ -126,27 +127,92 @@ impl TaskManager {
         }
     }
 
-    /// Handles one wake: a turn of the desk, or a note it takes without a request.
+    /// Handles one wake: a turn of the desk, or a note it takes without a request. What the
+    /// desk says for a promise, a probe or his words from Telegram is then delivered by its
+    /// class (`reach.rs`).
     pub async fn handle_wake(self: &Arc<Self>, wake: &Wake) {
-        match &wake.kind {
-            WakeKind::Owner { text, attachments, .. } => {
+        let from = self.thread().next_seq();
+        let cause = match &wake.kind {
+            WakeKind::Owner { text, attachments, via, .. } => {
                 let latest = Some((text.clone(), attachments.clone()));
                 self.desk_turn(wake.id, text, attachments, latest).await;
+                (via.as_deref() == Some("telegram")).then_some(Cause::Telegram)
             }
-            WakeKind::JobReport { text, .. } => self.desk_note(wake.id, text),
+            WakeKind::JobReport { text, .. } => {
+                self.desk_note(wake.id, text);
+                None
+            }
             WakeKind::Decided { owner, text, .. } if owner == decisions::DESK => {
                 self.desk_turn(wake.id, text, &[], None).await;
+                None
             }
-            WakeKind::Decided { text, .. } => self.desk_note(wake.id, text),
-            WakeKind::FollowUp { name, prompt, due_at, .. } => {
+            WakeKind::Decided { text, .. } => {
+                self.desk_note(wake.id, text);
+                None
+            }
+            WakeKind::FollowUp { followup, what, due_at, missed } => {
+                let late = if *missed {
+                    " The app was off or the PC asleep at that time, so this comes late: say so, \
+                     and give the time it was set for."
+                } else {
+                    ""
+                };
                 let text = format!(
-                    "[Kairos event] A promise came due: \"{name}\", set for {due_at}. What the owner asked \
-                     to be done then, in his words:\n\n{prompt}"
+                    "[Kairos event] Promise {followup} came due; it was set for {due_at}.{late} Keep it \
+                     now: do or check what it says, then tell the owner briefly what you found. What it \
+                     says, in his words:\n\n{what}"
                 );
                 self.desk_turn(wake.id, &text, &[], None).await;
+                Some(Cause::Promise)
             }
-            WakeKind::FirstPresence { text } => self.desk_turn(wake.id, text, &[], None).await,
+            WakeKind::Probe { followup, what, change } => {
+                let text = format!(
+                    "[Kairos event] What promise {followup} watches changed ({change}). Do what the \
+                     promise says; then tell the owner in a sentence or two what came in and what you \
+                     did. The promise, in his words:\n\n{what}"
+                );
+                self.desk_turn(wake.id, &text, &[], None).await;
+                let id = followup.strip_prefix("F-").and_then(|n| n.parse().ok()).unwrap_or(0);
+                Some(Cause::Probe { id })
+            }
+            WakeKind::FirstPresence { text } => {
+                self.desk_turn(wake.id, text, &[], None).await;
+                None
+            }
+        };
+        if let Some(cause) = cause {
+            let said = self.desk_said_since(from);
+            self.reach_out(cause, &said, self.toolbox().clock.now_utc()).await;
         }
+    }
+
+    /// What the desk said from thread entry `from` on: its words, or how its turn ended when it
+    /// said none.
+    fn desk_said_since(&self, from: u64) -> String {
+        let entries: Vec<_> = self
+            .thread()
+            .all()
+            .into_iter()
+            .filter(|entry| entry.seq >= from && entry.from == Speaker::Desk)
+            .collect();
+        let words: Vec<String> = entries
+            .iter()
+            .filter_map(|entry| match &entry.event {
+                TaskEvent::Text { text } if !text.trim().is_empty() => Some(text.trim().to_owned()),
+                _ => None,
+            })
+            .collect();
+        if !words.is_empty() {
+            return words.join("\n\n");
+        }
+        entries
+            .iter()
+            .rev()
+            .find_map(|entry| match &entry.event {
+                TaskEvent::Finished { message, .. } => Some(message.clone()),
+                _ => None,
+            })
+            .unwrap_or_default()
     }
 
     /// Adds an event to the desk's session without asking the model: the next turn reads it.
@@ -385,13 +451,18 @@ impl TaskManager {
 
     /// He is at the PC. The first time on a new day, with something to tell, wakes the desk.
     pub fn presence(&self, focused: bool) {
-        if !focused {
-            return;
+        if focused {
+            self.presence_at(self.toolbox().clock.now());
         }
+    }
+
+    /// [`TaskManager::presence`] at `now`. The causes are drawn into the thread before the
+    /// desk speaks; with none, nothing is said.
+    pub fn presence_at(&self, now: chrono::DateTime<chrono::FixedOffset>) {
         let _one = self.desk().presence.lock().unwrap_or_else(PoisonError::into_inner);
         let path = self.thread().dir().join(PRESENCE_FILE);
-        let now = chrono::Local::now();
-        let today = now.format("%Y-%m-%d").to_string();
+        let zone = self.toolbox().clock.zone();
+        let today = now.with_timezone(&zone).format("%Y-%m-%d").to_string();
         let record: Option<PresenceRecord> =
             fs::read_to_string(&path).ok().and_then(|text| serde_json::from_str(&text).ok());
         if record.as_ref().is_some_and(|record| record.day == today) {
@@ -405,15 +476,23 @@ impl TaskManager {
         }
         // The first presence ever has nothing to report.
         let Some(record) = record else { return };
-        if let Some(text) = self.since_digest(&record.at) {
+        if let Some((text, causes)) = self.since_digest(&record.at, now) {
+            self.thread().append(Speaker::Host, None, causes);
             self.wakes().push(WakeKind::FirstPresence { text });
+            self.state_changed();
         }
     }
 
-    /// What happened since `since` and what waits, for his first presence of the day, or
-    /// `None` when there is nothing.
-    fn since_digest(&self, since: &str) -> Option<String> {
+    /// What happened since `since`, what waits and what is due, for his first presence of the
+    /// day: the desk's event text and the causes as the thread shows them. `None` when there
+    /// is nothing to tell.
+    fn since_digest(
+        &self,
+        since: &str,
+        now: chrono::DateTime<chrono::FixedOffset>,
+    ) -> Option<(String, TaskEvent)> {
         let since_at = chrono::DateTime::parse_from_rfc3339(since).ok()?;
+        let zone = self.toolbox().clock.zone();
         let ended: Vec<String> = self
             .records()
             .into_iter()
@@ -429,12 +508,60 @@ impl TaskManager {
             })
             .collect();
         let waiting = self.decisions().open().len();
-        if ended.is_empty() && waiting == 0 {
+        let due: Vec<String> = self
+            .due_today(now.with_timezone(&chrono::Utc))
+            .iter()
+            .map(|item| {
+                let at = if item.held {
+                    "waiting out quiet hours".to_owned()
+                } else {
+                    item.next_due()
+                        .map(|t| format!("at {}", t.with_timezone(&zone).format("%H:%M")))
+                        .unwrap_or_default()
+                };
+                format!("{} {at}: \"{}\"", item.label(), clip(&item.what, 120))
+            })
+            .collect();
+        let old: Vec<(String, Vec<String>)> = self
+            .held()
+            .list()
+            .into_iter()
+            .filter(|hold| {
+                kairos_tools::held::age_days(hold, now) >= kairos_tools::held::KEEP_DAYS
+                    && hold.kept().next().is_some()
+            })
+            .map(|hold| {
+                let names = hold
+                    .kept()
+                    .map(|item| {
+                        std::path::Path::new(&item.original).file_name().map_or_else(
+                            || item.original.clone(),
+                            |n| n.to_string_lossy().into_owned(),
+                        )
+                    })
+                    .collect();
+                (hold.id.clone(), names)
+            })
+            .collect();
+        let ids: Vec<String> = old.iter().map(|(id, _)| id.clone()).collect();
+        let fresh = self.reach().remind_once(&ids);
+        let held_names: Vec<String> = old
+            .iter()
+            .filter(|(id, _)| fresh.contains(id))
+            .flat_map(|(_, names)| names.iter().cloned())
+            .collect();
+        let kept = self.reach().take_held();
+        if ended.is_empty()
+            && waiting == 0
+            && due.is_empty()
+            && held_names.is_empty()
+            && kept.is_empty()
+        {
             return None;
         }
         let mut text = format!(
-            "[Kairos event] The owner is at the PC for the first time today; he was last here at {}.",
-            since_at.with_timezone(&chrono::Local).format("%m-%d %H:%M")
+            "[Kairos event] The owner is back at the PC for the first time today; he was last here at {}.",
+            since_at.with_timezone(&zone).format("%m-%d %H:%M")
         );
         if !ended.is_empty() {
             text.push_str(&format!(" Since then: {}.", ended.join("; ")));
@@ -442,11 +569,37 @@ impl TaskManager {
         if waiting > 0 {
             text.push_str(&format!(" {waiting} card(s) wait for him; the newest note lists them."));
         }
+        if !due.is_empty() {
+            text.push_str(&format!(" Promises due today: {}.", due.join("; ")));
+        }
+        if !held_names.is_empty() {
+            text.push_str(&format!(
+                " Put aside more than 30 days ago and never emptied: {} item(s) ({}). He can empty \
+                 them under 서랍 › 고급 › 보관함; say so once, by count.",
+                held_names.len(),
+                clip(&held_names.join(", "), 300)
+            ));
+        }
+        if !kept.is_empty() {
+            let lines: Vec<String> = kept.iter().map(|held| clip(&held.text, 300)).collect();
+            text.push_str(&format!(
+                " Messages that were held back while he was away (already in the thread): {}.",
+                lines.join(" / ")
+            ));
+        }
         text.push_str(
-            " In two or three sentences, tell him what happened while he was away and what waits. \
+            " In two or three sentences, tell him what finished, what waits and what is due today. \
              Do not retell the reports or the cards; they are in the thread as they are.",
         );
-        Some(text)
+        let causes = TaskEvent::Returned {
+            since: since.to_owned(),
+            ended: ended.len(),
+            waiting,
+            due: due.len(),
+            held: held_names.len(),
+            kept: kept.len(),
+        };
+        Some((text, causes))
     }
 }
 

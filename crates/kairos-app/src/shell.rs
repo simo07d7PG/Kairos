@@ -402,6 +402,7 @@ impl Shell {
             "question" => "질문",
             "finished" => "완료",
             "failed" => "실패",
+            "proactive" => "약속",
             _ => "알림",
         };
         let title = format!("{label} · {}", notable.title);

@@ -72,7 +72,7 @@ pub struct Server {
     state: AppState,
     stop: oneshot::Sender<()>,
     done: JoinHandle<io::Result<()>>,
-    /// The desk's consumer and the promise scheduler.
+    /// The desk's consumer, the promise scheduler and Telegram.
     loops: Vec<JoinHandle<()>>,
 }
 
@@ -167,7 +167,9 @@ pub async fn start_with(
         config.default_workdir(),
         client,
     )
-    .with_wsl_support(wsl_found);
+    .with_wsl_support(wsl_found)
+    // The Telegram bot token lives in the credential store, like the API key.
+    .with_telegram(secrets::system_vault(), crate::telegram::DEFAULT_API);
     if let Some(file) = config_file {
         tasks = tasks.with_config(config.clone(), file);
     }

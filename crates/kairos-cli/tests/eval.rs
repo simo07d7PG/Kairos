@@ -43,7 +43,9 @@ fn the_mock_exam_passes_and_writes_a_record() {
         stdout.contains("E06  PASS")
             && stdout.contains("E07  PASS")
             && stdout.contains("E10  PASS")
-            && stdout.contains("E12  NOT_IMPLEMENTED"),
+            && stdout.contains("E12  PASS")
+            && stdout.contains("E13  PASS")
+            && stdout.contains("E14  NOT_IMPLEMENTED"),
         "{stdout}"
     );
     let record = record(&out, "mock");
@@ -104,4 +106,16 @@ fn nothing_is_run_without_a_choice_and_unknown_ids_are_refused() {
     assert!(String::from_utf8_lossy(&output.stderr).contains("no scenario"));
     let output = kairos(&config, &["--list"]);
     assert!(String::from_utf8_lossy(&output.stdout).contains("E14  not implemented"));
+}
+
+#[test]
+fn the_owner_checklist_refuses_without_a_key_and_records_nothing() {
+    let temp = tempfile::tempdir().expect("temp dir");
+    let config = write_config(temp.path());
+    let out = temp.path().join("out");
+    let output = kairos(&config, &["--owner", "--out", out.to_str().expect("utf-8 path")]);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(!output.status.success(), "{stdout}");
+    assert!(stdout.contains("REFUSED") && stdout.contains("nothing was recorded"), "{stdout}");
+    assert!(!out.exists(), "no record of a checklist that did not run");
 }

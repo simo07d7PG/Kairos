@@ -57,6 +57,8 @@ export interface ThreadActions {
   reviewed: (job: string) => void;
   preview: (taskId: string, target: PreviewTarget) => void;
   openScreen: (taskId: string, file: string, all: string[]) => void;
+  /** He takes a promise back. */
+  cancelPromise: (id: number) => void;
 }
 
 interface Props {
@@ -67,6 +69,8 @@ interface Props {
   onLoadOlder: () => void;
   dataDir: string | null;
   actions: ThreadActions;
+  /** The promises still kept, so only those offer 취소. */
+  keeping: ReadonlySet<number>;
   /** The question card the composer currently answers. */
   replying: number | null;
   /** An anchor to scroll to and flash, with a nonce so the same one can be asked again. */
@@ -76,7 +80,7 @@ interface Props {
   empty: ReactNode;
 }
 
-export function Thread({ messages, state, hasMore, loadingOlder, onLoadOlder, dataDir, actions, replying, focus, onFocused, empty }: Props) {
+export function Thread({ messages, state, hasMore, loadingOlder, onLoadOlder, dataDir, actions, keeping, replying, focus, onFocused, empty }: Props) {
   const scroller = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
   const height = useRef(0);
@@ -163,6 +167,7 @@ export function Thread({ messages, state, hasMore, loadingOlder, onLoadOlder, da
             text={message.text}
             attachments={message.attachments}
             at={message.at}
+            via={message.via}
             onPreview={(item) => actions.preview(THREAD, attachmentTarget(item.name, item.size, THREAD, dataDir))}
           />,
         );
@@ -261,6 +266,16 @@ export function Thread({ messages, state, hasMore, loadingOlder, onLoadOlder, da
           </Slot>,
         );
         break;
+      case "promise":
+        nodes.push(
+          <Slot key={message.key}>
+            <PromiseMessage message={message} kept={keeping.has(message.id)} onCancel={() => actions.cancelPromise(message.id)} />
+          </Slot>,
+        );
+        break;
+      case "returned":
+        nodes.push(<ReturnedLine key={message.key} message={message} />);
+        break;
     }
   }
   if (deskBusy && !deskOpen) {
@@ -321,12 +336,15 @@ export function OwnerMessage({
   text,
   attachments,
   at,
+  via = null,
   taskId = THREAD,
   onPreview,
 }: {
   text: string;
   attachments: AttachmentInfo[];
   at: number | null;
+  /** Where he wrote it when not in the app (`telegram`). */
+  via?: string | null;
   taskId?: string;
   onPreview: (item: AttachmentInfo) => void;
 }) {
@@ -336,9 +354,113 @@ export function OwnerMessage({
       <div className="k-owner-body">
         <SentAttachments taskId={taskId} items={attachments} onPreview={onPreview} />
         {text && <p className="k-owner-text">{text}</p>}
+        {via === "telegram" && <span className="k-via">텔레그램에서</span>}
         {at !== null && <time className="k-owner-at num">{clock(at)}</time>}
       </div>
     </article>
+  );
+}
+
+type PromiseItem = Extract<Message, { kind: "promise" }>;
+
+/** When a promise comes due, in words: "11월 27일 금요일 10:00", or how it repeats. */
+export function promiseWhen(next: number | null, every: string | null, watch: string | null, now = Date.now()): string {
+  const parts: string[] = [];
+  if (every) parts.push(every);
+  else if (next !== null) parts.push(`${dayKey(next) === dayKey(now) ? "오늘" : dayLabel(next, now)} ${clock(next)}`);
+  if (watch) parts.push(`${watch}을 지켜봐요`);
+  return parts.join(" · ");
+}
+
+/** A promise in the thread: made (with 취소 while it is kept), come due, changed, or ended. */
+function PromiseMessage({ message, kept, onCancel }: { message: PromiseItem; kept: boolean; onCancel: () => void }) {
+  const [confirm, setConfirm] = useState(false);
+  const when = promiseWhen(message.next, message.every, message.watch);
+  if (message.action === "made") {
+    return (
+      <div className={`k-promise ${kept ? "" : "is-past"}`} aria-label="약속">
+        <Icon name="clock" size={16} />
+        <div className="k-promise-main">
+          <p className="k-kind">약속했어요</p>
+          <p className="k-promise-what">{message.what}</p>
+          {when && <p className="k-meta num">{when}</p>}
+        </div>
+        {kept ? (
+          confirm ? (
+            <span className="k-promise-acts">
+              <button type="button" className="k-btn is-quiet" onClick={onCancel}>
+                정말 취소
+              </button>
+              <button type="button" className="k-link" onClick={() => setConfirm(false)}>
+                두기
+              </button>
+            </span>
+          ) : (
+            <button type="button" className="k-link" onClick={() => setConfirm(true)}>
+              취소
+            </button>
+          )
+        ) : (
+          <span className="k-meta">끝난 약속이에요</span>
+        )}
+        <time className="num">{clock(message.at)}</time>
+      </div>
+    );
+  }
+  if (message.action === "due" || message.action === "changed") {
+    const head =
+      message.action === "changed"
+        ? "지켜보던 곳에 새 것이 있어요"
+        : message.missed && message.setFor !== null
+          ? `${dayLabel(message.setFor)} ${clock(message.setFor)} 약속이었는데, 그때 앱이 꺼져 있었어요`
+          : `약속한 시간이에요${message.setFor !== null ? ` · ${clock(message.setFor)}` : ""}`;
+    return (
+      <div className="k-note is-promise" role="note">
+        <Icon name="bell" size={16} />
+        <div>
+          <strong>{head}</strong>
+          <p>
+            {message.change ? `${message.change} · ` : ""}‘{message.what}’
+          </p>
+        </div>
+        <time className="num">{clock(message.at)}</time>
+      </div>
+    );
+  }
+  const line: Record<string, string> = {
+    edited: "약속을 고치셨어요",
+    snoozed: "약속을 미루셨어요",
+    cancelled: "약속을 취소하셨어요",
+    kept: "약속한 기간이 끝났어요",
+  };
+  return (
+    <p className="k-jobline">
+      <Icon name="clock" size={14} />
+      <span>
+        {line[message.action] ?? "약속이 바뀌었어요"}: ‘{message.what}’
+        {message.action !== "cancelled" && message.action !== "kept" && when ? ` · ${when}` : ""}
+      </span>
+      <time className="num">{clock(message.at)}</time>
+    </p>
+  );
+}
+
+/** Why Kairos speaks first when he comes back: the causes, counted. */
+function ReturnedLine({ message }: { message: Extract<Message, { kind: "returned" }> }) {
+  const causes: string[] = [];
+  if (message.ended > 0) causes.push(`끝난 일 ${message.ended}`);
+  if (message.waiting > 0) causes.push(`확인 ${message.waiting}`);
+  if (message.due > 0) causes.push(`오늘 약속 ${message.due}`);
+  if (message.held > 0) causes.push(`보관한 지 30일 넘은 것 ${message.held}`);
+  if (message.kept > 0) causes.push(`기다린 소식 ${message.kept}`);
+  return (
+    <p className="k-returned" role="note">
+      <Icon name="today" size={14} />
+      <span>
+        다시 오셨어요 · <span className="num">{causes.join(" · ")}</span>
+      </span>
+      <time className="num">{clock(message.at)}</time>
+    </p>
   );
 }
 
