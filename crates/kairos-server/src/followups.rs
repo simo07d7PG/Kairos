@@ -284,6 +284,7 @@ impl TaskManager {
                     && let Some(done) = store.get(item.id)
                 {
                     self.thread().append(Speaker::Host, None, promise_event(&done, "kept"));
+                    self.journal_promise(&done, "kept");
                     self.state_changed();
                 }
                 continue;
@@ -316,6 +317,7 @@ impl TaskManager {
                 store.get(item.id).and_then(|after| after.next_due()).map(|t| rfc3339_in(t, &tz));
         }
         self.thread().append(Speaker::Host, None, event);
+        self.journal_promise(item, "due");
         self.wakes().push(WakeKind::FollowUp {
             followup: item.label(),
             what: item.what.clone(),
@@ -452,6 +454,7 @@ impl TaskManager {
         let zone = store.get(id).map_or_else(|| self.toolbox().clock.zone(), |f| f.zone());
         let after = change(&store, &zone, now)?;
         self.thread().append(Speaker::Owner, None, promise_event(&after, action));
+        self.journal_promise(&after, action);
         self.state_changed();
         Ok(after)
     }

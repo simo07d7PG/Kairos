@@ -19,7 +19,10 @@ pub use effects::Effect;
 pub use plan::{PlanStatus, PlanStep};
 pub use report::{Mismatch, MismatchKind, ReportStatus, WorkReport, edited_paths};
 pub use screens::{DIR as SCREENS_DIR, MAX_KEPT as MAX_SCREENS};
-pub use tools::{ApprovedRun, START_JOB_TOOL, TELL_JOB_TOOL, builtin_tool_names, run_approved};
+pub use tools::{
+    ApprovedRun, RECALL_TOOL, REMEMBER_TOOL, START_JOB_TOOL, TELL_JOB_TOOL, builtin_tool_names,
+    run_approved,
+};
 
 use std::{
     collections::BTreeMap,
@@ -263,6 +266,12 @@ pub enum AgentEvent<'a> {
     Promise {
         id: u64,
     },
+    /// A line was kept with `remember` (`added` or `replaced`): the owner is shown it with a way
+    /// to take it back.
+    Remembered {
+        id: &'a str,
+        action: &'a str,
+    },
     /// A file that grants power (rules, schedules, config, skills, memory) changed during a
     /// call without Kairos or the owner having written it. Kairos stops trusting it until
     /// the owner decides.
@@ -329,6 +338,17 @@ pub trait Host: Sync {
 
     /// An outward act that grant `grant` covered has run; the host keeps a record of it.
     fn granted(&self, _request: &ApprovalRequest, _grant: &str, _ok: bool, _output: &str) {}
+
+    /// The thread entry this run answers (the owner's message of the wake), for the provenance
+    /// of what it keeps with `remember`.
+    fn thread_seq(&self) -> Option<u64> {
+        None
+    }
+
+    /// The thread as records for `recall`; the journal and the notes are read by the tool.
+    fn thread_docs(&self) -> Vec<crate::recall::Doc> {
+        Vec::new()
+    }
 
     /// Asked at the top of every turn of a job: the owner paused it. The run then ends at this
     /// safe point, between turns, and can be continued from its transcript.
@@ -962,8 +982,10 @@ pub async fn run<H: Host>(
         });
         save(&messages, turn, cost_usd, None);
         if let Some(path) = &task.session
-            && let Err(error) =
-                session::append(path, &[session::request_line(&usage, &system_sha256)])
+            && let Err(error) = session::append(
+                path,
+                &[session::request_line(&usage, &system_sha256, &toolbox.clock.now().to_rfc3339())],
+            )
         {
             tracing::warn!(%error, "cannot record the request in the session");
         }

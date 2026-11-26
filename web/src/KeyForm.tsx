@@ -54,7 +54,7 @@ export function KeyForm({ info, onChanged, compact = false }: Props) {
   if (!info.can_save_key) {
     return (
       <p className="banner warn" role="alert">
-        이 PC에서는 앱에서 키를 저장할 수 없습니다. <code>ANTHROPIC_API_KEY</code> 환경 변수를 설정한 뒤 Kairos를 다시 시작하세요.
+        이 PC에서는 앱에서 키를 저장할 수 없어요. <code>ANTHROPIC_API_KEY</code> 환경 변수를 설정한 뒤 Kairos를 다시 시작해 주세요.
       </p>
     );
   }
@@ -66,7 +66,7 @@ export function KeyForm({ info, onChanged, compact = false }: Props) {
     <form className="key-form" onSubmit={save}>
       {envWins && (
         <p className="banner warn">
-          환경 변수 <code>ANTHROPIC_API_KEY</code>가 설정되어 있어 그 키를 먼저 씁니다. 여기에 저장한 키는 환경 변수를 지운 뒤에 쓰입니다.
+          환경 변수 <code>ANTHROPIC_API_KEY</code>가 설정되어 있어서 그 키를 먼저 써요. 여기에 저장한 키는 환경 변수를 지운 뒤에 쓰여요.
         </p>
       )}
       <label className="field">
@@ -89,11 +89,11 @@ export function KeyForm({ info, onChanged, compact = false }: Props) {
       )}
       {saved && compact && (
         <p className="banner good" role="status">
-          키를 저장했습니다.
+          키를 저장했어요.
         </p>
       )}
       <div className="actions">
-        <span className="hint">Windows 자격 증명 관리자에 저장하며 파일에는 쓰지 않습니다.</span>
+        <span className="hint">Windows 자격 증명 관리자에 저장하고 파일에는 쓰지 않아요.</span>
         <span className="button-row">
           {compact && stored && (
             <button type="button" className="danger" onClick={() => void remove()} disabled={busy}>
@@ -115,8 +115,8 @@ export function KeyGate({ info, onChanged }: Omit<Props, "compact">) {
     <div className="key-gate">
       <h1>API 키를 입력하세요</h1>
       <p className="hint">
-        Kairos는 Claude API로 일합니다. <a href={CONSOLE_URL} target="_blank" rel="noreferrer">Anthropic 콘솔</a>(console.anthropic.com)에서 API 키(<code>sk-ant-</code>로 시작)를 만들어 {info.can_save_key ? "아래에 붙여 넣으세요." : "환경 변수로 설정하세요."}
-        {info.can_save_key && " 키는 이 PC의 Windows 자격 증명 관리자에만 저장되고, 설정 파일이나 로그에는 남지 않습니다."}
+        저는 Claude API로 일해요. <a href={CONSOLE_URL} target="_blank" rel="noreferrer">Anthropic 콘솔</a>(console.anthropic.com)에서 API 키(<code>sk-ant-</code>로 시작)를 만들어 {info.can_save_key ? "아래에 붙여 넣어 주세요." : "환경 변수로 설정해 주세요."}
+        {info.can_save_key && " 키는 이 PC의 Windows 자격 증명 관리자에만 저장되고, 설정 파일이나 로그에는 남지 않아요."}
       </p>
       <KeyForm info={info} onChanged={onChanged} />
     </div>

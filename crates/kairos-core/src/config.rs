@@ -9,7 +9,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use directories::BaseDirs;
+use directories::{BaseDirs, UserDirs};
 use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result};
@@ -32,6 +32,7 @@ pub struct Config {
     pub app: AppConfig,
     pub notifications: NotificationsConfig,
     pub voice: VoiceConfig,
+    pub telegram: TelegramConfig,
     /// The heartbeat of earlier versions; removed.
     #[serde(skip_serializing)]
     pub proactive: Retired,
@@ -114,6 +115,15 @@ impl Default for AppConfig {
             update_url: Retired,
         }
     }
+}
+
+/// Telegram, the channel for when the owner is away. Off unless he turns it on: with it off
+/// there is no polling, no token is read or asked for, and nothing is sent; what would have
+/// gone there waits for his return.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct TelegramConfig {
+    pub enabled: bool,
 }
 
 /// When Kairos tells the user something with a toast (or a browser
@@ -846,6 +856,26 @@ pub fn default_data_dir() -> PathBuf {
     app_dirs().map_or_else(|| PathBuf::from(".kairos"), |(_, data_dir)| data_dir)
 }
 
+/// His own folders: Desktop, Documents and Downloads, where the system says they are (on
+/// Windows the known folders, which follow a move to OneDrive). Missing ones are left out.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct UserFolders {
+    pub desktop: Option<PathBuf>,
+    pub documents: Option<PathBuf>,
+    pub downloads: Option<PathBuf>,
+}
+
+impl UserFolders {
+    pub fn system() -> Self {
+        let Some(dirs) = UserDirs::new() else { return Self::default() };
+        Self {
+            desktop: dirs.desktop_dir().map(Path::to_path_buf),
+            documents: dirs.document_dir().map(Path::to_path_buf),
+            downloads: dirs.download_dir().map(Path::to_path_buf),
+        }
+    }
+}
+
 fn app_dirs() -> Option<(PathBuf, PathBuf)> {
     let base = BaseDirs::new()?;
     if cfg!(windows) {
@@ -949,6 +979,14 @@ hosts = ["pc.tailnet.example"]
         }
         // Unknown keys are still refused inside a live section.
         assert!(parse("[llm]\nmodle = \"x\"").is_err());
+    }
+
+    #[test]
+    fn telegram_is_off_unless_the_file_turns_it_on() {
+        assert!(!Config::default().telegram.enabled);
+        assert!(!parse(BEFORE_WP3).expect("old file").telegram.enabled);
+        assert!(parse("[telegram]\nenabled = true").expect("on").telegram.enabled);
+        assert!(parse("[telegram]\ntoken = \"x\"").is_err(), "no token in the file");
     }
 
     #[test]

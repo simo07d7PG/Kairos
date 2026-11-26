@@ -47,7 +47,7 @@ pub const ENTRIES: &[Entry] = &[
     Entry {
         id: "browser",
         title: "브라우저 제어 (Playwright)",
-        description: "웹 브라우저를 열어 페이지를 읽고 클릭하고 입력합니다. Microsoft가 만든 공식 Playwright MCP 서버입니다.",
+        description: "웹 브라우저를 열어 페이지를 읽고 클릭하고 입력해요. Microsoft가 만든 공식 Playwright MCP 서버예요.",
         kind: Kind::Local { command: "npx", args: &["-y", "@playwright/mcp@latest"] },
         needs: Needs::Node(20),
         approval: "ask",
@@ -55,7 +55,7 @@ pub const ENTRIES: &[Entry] = &[
     Entry {
         id: "deepwiki",
         title: "DeepWiki",
-        description: "GitHub 저장소의 구조와 문서를 질문으로 찾아봅니다. 로그인이 필요 없습니다.",
+        description: "GitHub 저장소의 구조와 문서를 질문으로 찾아봐요. 로그인이 필요 없어요.",
         kind: Kind::Remote { url: "https://mcp.deepwiki.com/mcp", oauth: false },
         needs: Needs::Nothing,
         approval: "read_only",
@@ -63,7 +63,7 @@ pub const ENTRIES: &[Entry] = &[
     Entry {
         id: "notion",
         title: "Notion",
-        description: "Notion 페이지와 데이터베이스를 읽고 씁니다. 추가한 뒤 로그인이 필요합니다.",
+        description: "Notion 페이지와 데이터베이스를 읽고 써요. 추가한 뒤 로그인이 필요해요.",
         kind: Kind::Remote { url: "https://mcp.notion.com/mcp", oauth: true },
         needs: Needs::Nothing,
         approval: "ask",
@@ -71,7 +71,7 @@ pub const ENTRIES: &[Entry] = &[
     Entry {
         id: "linear",
         title: "Linear",
-        description: "Linear 이슈와 프로젝트를 찾고 만듭니다. 추가한 뒤 로그인이 필요합니다.",
+        description: "Linear 이슈와 프로젝트를 찾고 만들어요. 추가한 뒤 로그인이 필요해요.",
         kind: Kind::Remote { url: "https://mcp.linear.app/mcp", oauth: true },
         needs: Needs::Nothing,
         approval: "ask",
@@ -130,14 +130,14 @@ pub fn check(needs: Needs, checker: &dyn Checker) -> Result<(), String> {
         Needs::Nothing => Ok(()),
         Needs::Node(minimum) => match checker.node_version() {
             None => Err(format!(
-                "Node.js {minimum} 이상이 필요합니다. 설치되어 있지 않습니다 (nodejs.org)."
+                "Node.js {minimum} 이상이 필요해요. 설치되어 있지 않아요 (nodejs.org)."
             )),
             Some(text) => match node_major(&text) {
                 Some(major) if major >= minimum => Ok(()),
                 Some(major) => Err(format!(
-                    "Node.js {minimum} 이상이 필요합니다. 설치된 버전은 {major}입니다 (nodejs.org)."
+                    "Node.js {minimum} 이상이 필요한데 설치된 것은 {major} 버전이에요 (nodejs.org)."
                 )),
-                None => Err("Node.js 버전을 확인할 수 없습니다.".to_owned()),
+                None => Err("Node.js 버전을 확인할 수 없어요.".to_owned()),
             },
         },
     }
@@ -169,7 +169,7 @@ mod tests {
         assert_eq!(check(needs, &Fake(Some("v22.1.0"))), Ok(()));
         assert_eq!(check(needs, &Fake(Some("v20.0.0"))), Ok(()));
         assert!(check(needs, &Fake(Some("v18.19.0"))).expect_err("old").contains("18"));
-        assert!(check(needs, &Fake(None)).expect_err("none").contains("설치되어 있지 않습니다"));
+        assert!(check(needs, &Fake(None)).expect_err("none").contains("설치되어 있지 않아요"));
         assert!(check(needs, &Fake(Some("???"))).is_err());
         assert_eq!(check(Needs::Nothing, &Fake(None)), Ok(()));
     }

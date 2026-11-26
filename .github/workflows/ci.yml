@@ -208,7 +208,9 @@ jobs:
   # a measurement, not a gate (the record and the step summary say what failed). The key is read
   # from the environment by the program; no command the agent runs inherits it, and before the
   # record and the transcripts are written the program searches them for the key: if it is found
-  # they are deleted, the record says so, and the step fails.
+  # they are deleted, the record says so, and the step fails. E15 (the 300-turn thread, about $13
+  # a run) has a ledger and cap of its own and is left out of `--live all`; run it on purpose with
+  # `kairos eval --live E15` (or add `--include-e15`), so it neither eats nor is cut by this cap.
   real-api:
     name: Live exam
     runs-on: ubuntu-latest

@@ -60,6 +60,10 @@ pub(super) const PLAN_TOOL: &str = "update_plan";
 pub(super) const UI_TOOL: &str = "ui_elements";
 /// Makes a promise: a time, a rule or a probe that wakes the desk later.
 pub const FOLLOW_UP_TOOL: &str = "follow_up";
+/// Keeps a fact in the profile or the notes.
+pub const REMEMBER_TOOL: &str = "remember";
+/// Looks up what was said or done earlier.
+pub const RECALL_TOOL: &str = "recall";
 /// Opens a job from the desk.
 pub const START_JOB_TOOL: &str = "start_job";
 /// Forwards the owner's latest words to the running job.
@@ -98,6 +102,8 @@ pub fn builtin_tool_names() -> Vec<String> {
         reader::TOOL_NAME,
         UI_TOOL,
         FOLLOW_UP_TOOL,
+        REMEMBER_TOOL,
+        RECALL_TOOL,
         START_JOB_TOOL,
         TELL_JOB_TOOL,
         COMPUTER_TOOLSET,
@@ -126,6 +132,7 @@ pub fn builtin_tool_names() -> Vec<String> {
 pub(super) struct Offered {
     pub desktop: bool,
     pub web: bool,
+    /// `remember` and `recall`: the profile, the notes and the records.
     pub memory: bool,
     pub skills: bool,
     /// The WSL `bash` tool.
@@ -284,7 +291,8 @@ pub(super) fn definitions(
         tools.push(json!({"type": "computer_toolset_20260801"}));
     }
     if offered.memory {
-        tools.push(json!({"type": memory::TOOL_TYPE, "name": memory::TOOL_NAME}));
+        tools.push(remember_definition());
+        tools.push(recall_definition());
     }
     if offered.skills {
         tools.push(skill_definition());
@@ -393,6 +401,67 @@ fn follow_up_definition() -> Value {
                 },
             },
             "required": ["what"],
+        },
+    })
+}
+
+fn remember_definition() -> Value {
+    json!({
+        "name": REMEMBER_TOOL,
+        "description": "Keep one fact for later sessions. `where: profile` is for what should shape every session: how to \
+            address him (and what he calls you), his work, the people he deals with, key folders, how he wants reports, \
+            standing instructions, and what not to mention. Every session opens with the profile, which stays short (about \
+            1,500 tokens). `where: note` is for everything else worth keeping (a client's details, how a piece of work went, \
+            a fact from his files); notes are found later with `recall`. Write one fact per call as a plain sentence in his \
+            language that stands on its own. `source` says where it came from: `owner` when he said it, `observed` when you \
+            saw it in his files, `outside` when it came from the web, mail, a connected service or the screen; outside facts \
+            can only be notes. To correct or update a line, give its id (P3, N12: shown in the profile and in recall results) \
+            in `replaces`, in the same turn he corrects you; the earlier version stays in the history. A fact he states in a \
+            session that has read nothing from outside is saved at once and he sees it with a cancel button; otherwise it \
+            waits for his yes on a card. Never keep passwords, keys, full card or account numbers, or other secrets.",
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "where": {"type": "string", "enum": ["profile", "note"]},
+                "text": {"type": "string", "description": "The fact, one plain sentence in his language."},
+                "source": {"type": "string", "enum": ["owner", "observed", "outside"]},
+                "section": {
+                    "type": "string",
+                    "enum": ["address", "work", "people", "folders", "reports", "standing", "quiet"],
+                    "description": "Profile only: which part of the profile."
+                },
+                "topic": {"type": "string", "description": "Note only: a short topic, such as a client or a project."},
+                "replaces": {"type": "string", "description": "The id of the line this one corrects or updates."},
+                "mutes": {
+                    "type": "string",
+                    "enum": ["new_files", "held_reminders", "daily_summary", "probe_news"],
+                    "description": "Section `quiet` only, when he asked not to be told a kind of thing: `new_files` (names of new \
+                        files in Downloads and Desktop when he returns), `held_reminders` (things put aside long ago), \
+                        `daily_summary` (what finished while he was away), `probe_news` (news from watched folders and \
+                        services, which then waits for his return). Kairos then holds those back itself."
+                },
+            },
+            "required": ["where", "text", "source"],
+        },
+    })
+}
+
+fn recall_definition() -> Value {
+    json!({
+        "name": RECALL_TOOL,
+        "description": "Look up what was said or done earlier: the thread with the owner, the journal of finished jobs, \
+            decided cards and promises, and the notes. Use it when he refers to something earlier (\"지난주 보고서\", \
+            \"그 거래처\") or when you need a fact you do not have in front of you. Each result names where and when it is \
+            from; say where you know it from when you use it. When nothing is found, tell him plainly that it is not in the \
+            records (\"기록에 없어요\"); do not guess. `when` narrows the time, in his local dates: a day (2026-11-20), a month \
+            (2026-11) or a range (2026-11-16..2026-11-22); turn \"지난주\" into dates with the clock note.",
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "query": {"type": "string", "description": "What to look for, in the words likely used (names, things)."},
+                "when": {"type": "string", "description": "Optional: 2026-11-20, 2026-11, or 2026-11-16..2026-11-22."},
+            },
+            "required": ["query"],
         },
     })
 }
@@ -626,13 +695,10 @@ pub(super) fn describe(tool: &ToolUse<'_>) -> (String, String) {
         PLAN_TOOL => plan::parse(tool.input).map(|steps| plan::summary(&steps)).unwrap_or_default(),
         UI_TOOL => "list controls of the window in front".to_owned(),
         FOLLOW_UP_TOOL => preview(&field("what"), 120),
+        REMEMBER_TOOL => format!("{} {}", field("where"), preview(&field("text"), 120)),
+        RECALL_TOOL => preview(&field("query"), 120),
         START_JOB_TOOL => preview(&field("goal"), 160),
         TELL_JOB_TOOL => "the owner's latest message".to_owned(),
-        memory::TOOL_NAME => {
-            let path = field("path");
-            let path = if path.is_empty() { field("old_path") } else { path };
-            format!("{} {path}", field("command"))
-        }
         skills::TOOL_NAME => format!("{} {}", field("command"), field("name")),
         _ => String::new(),
     };
@@ -753,7 +819,8 @@ async fn dispatch<H: Host>(
             ASK_TOOL => ask_user(ctx, tool.input).await.into(),
             PLAN_TOOL => update_plan(ctx, tool.input).into(),
             report::TOOL => record_report(state, tool.input).into(),
-            memory::TOOL_NAME => run_memory(ctx, state, tool.input).await,
+            REMEMBER_TOOL => run_remember(ctx, state, tool.input).await.into(),
+            RECALL_TOOL => run_recall(ctx, state, tool.input).into(),
             skills::TOOL_NAME => run_skill(ctx, state, tool.input).await.into(),
             UI_TOOL => run_ui_elements(ctx, state, tool.input).await,
             FOLLOW_UP_TOOL => follow_up(ctx, state, tool.input).await.into(),
@@ -1413,64 +1480,183 @@ fn update_plan<H: Host>(ctx: &Context<'_, H>, input: &Value) -> Result<String, S
     Ok(plan::acknowledge(&steps))
 }
 
-async fn run_memory<H: Host>(ctx: &Context<'_, H>, state: &mut TaskState, input: &Value) -> Step {
-    let Some(root) = &ctx.toolbox.memory else {
-        return text("Memory is turned off.", true);
+/// `remember`: keeps one fact in the profile or the notes. Said by him in a session that read
+/// nothing from outside, it is kept at once and he sees it with a cancel button; after outside
+/// content or documents, or when every write asks, it waits for his yes on a card. Facts from
+/// outside never enter the profile.
+async fn run_remember<H: Host>(
+    ctx: &Context<'_, H>,
+    state: &mut TaskState,
+    input: &Value,
+) -> Result<String, String> {
+    use crate::memory::{
+        self as kept, MemoryStore, Mute, NewLine, Place, Section, Source, Written,
     };
-    // A note that changed without Kairos or the user writing it is not read until confirmed.
-    if let Some(path) = input.get("path").and_then(Value::as_str)
-        && !memory::is_write(input)
-        && trust::changed_files(root)
-            .iter()
-            .any(|file| file == memory::relative_path(path).trim_matches('/'))
-    {
-        return text(UNTRUSTED_FILE, true);
+    let Some(memories) = &ctx.toolbox.memory else {
+        return Err("Memory is turned off.".to_owned());
+    };
+    let field =
+        |key: &str| input.get(key).and_then(Value::as_str).map(str::trim).filter(|v| !v.is_empty());
+    let place = match field("where") {
+        Some("profile") => Place::Profile,
+        Some("note") => Place::Note,
+        _ => return Err("`where` must be `profile` or `note`.".to_owned()),
+    };
+    let text = field("text").ok_or("`text` must be a non-empty string.")?;
+    let source = field("source")
+        .and_then(Source::parse)
+        .filter(|source| matches!(source, Source::Owner | Source::Observed | Source::Outside))
+        .ok_or("`source` must be `owner`, `observed` or `outside`.")?;
+    let section = match place {
+        Place::Profile => match field("section") {
+            Some(name) => Some(Section::parse(name).filter(|s| *s != Section::Pc).ok_or(
+                "`section` must be address, work, people, folders, reports, standing or quiet.",
+            )?),
+            None => Some(Section::Work),
+        },
+        Place::Note => None,
+    };
+    let mutes = field("mutes")
+        .map(|name| Mute::parse(name).ok_or("`mutes` is not one of the kinds the tool names."))
+        .transpose()?;
+    if mutes.is_some() && section != Some(Section::Quiet) {
+        return Err("`mutes` belongs to a profile line in the `quiet` section.".to_owned());
     }
-    if let Some(preview) = memory::write_preview(input, MEMORY_PREVIEW_CHARS) {
-        let reason = match ctx.settings.memory_approval {
-            MemoryApproval::Auto => None,
-            MemoryApproval::Ask => Some(("every memory write needs approval", true)),
-            MemoryApproval::Guarded if state.outside_content => {
-                Some(("memory write after reading web pages, connected tools or the screen", false))
+    if place == Place::Profile && source == Source::Outside {
+        return Err("Facts from outside (the web, mail, a connected service, the screen) never \
+                    enter the profile. Keep it as a note (`where: note`) if it is worth keeping."
+            .to_owned());
+    }
+    let replaces = field("replaces").map(kept::normalize_id);
+    let topic = field("topic").map(str::to_owned);
+    let store = MemoryStore::new(&ctx.data_root, memories);
+    if trust::is_untrusted(store.profile_path()) || trust::is_untrusted(memories) {
+        return Err(UNTRUSTED_FILE.to_owned());
+    }
+    let reason = match ctx.settings.memory_approval {
+        MemoryApproval::Ask => Some(("every memory write needs approval", true)),
+        _ if state.outside_content => {
+            Some(("memory write after reading web pages, connected tools or the screen", false))
+        }
+        _ if state.read_files => Some(("memory write after reading documents", false)),
+        _ => None,
+    };
+    if let Some((reason, rememberable)) = reason {
+        let what = match (place, &replaces) {
+            (_, Some(id)) => {
+                format!("replace {id} with \"{}\"", one_line(text, MEMORY_PREVIEW_CHARS))
             }
-            MemoryApproval::Guarded if state.read_files => {
-                Some(("memory write after reading documents", false))
-            }
-            MemoryApproval::Guarded => None,
+            (Place::Profile, None) => format!(
+                "profile ({}): \"{}\"",
+                section.map_or("work", Section::as_str),
+                one_line(text, MEMORY_PREVIEW_CHARS)
+            ),
+            (Place::Note, None) => format!(
+                "note ({}): \"{}\"",
+                topic.as_deref().unwrap_or("general"),
+                one_line(text, MEMORY_PREVIEW_CHARS)
+            ),
         };
-        if let Some((reason, rememberable)) = reason {
+        let request = ApprovalRequest {
+            action: format!("Remember, {what} (source: {})", source.as_str()),
+            reasons: vec![reason.to_owned()],
             // Never for a write after outside content, which may be planted.
-            let request = ApprovalRequest {
-                action: format!("Memory: {preview}"),
-                reasons: vec![reason.to_owned()],
-                offer: rememberable.then_some(RuleOffer { spec: RuleSpec::Memory, always: false }),
-                effect: Effect::Own,
-                tool: memory::TOOL_NAME.to_owned(),
-                input: input.clone(),
-                stored: false,
-            };
-            let probe = rememberable.then_some(Probe::Memory);
-            if let Err(message) = confirm(ctx, state, request, probe).await {
-                return text(message, true);
-            }
+            offer: rememberable.then_some(RuleOffer { spec: RuleSpec::Memory, always: false }),
+            effect: Effect::Own,
+            tool: REMEMBER_TOOL.to_owned(),
+            input: input.clone(),
+            stored: false,
+        };
+        confirm(ctx, state, request, rememberable.then_some(Probe::Memory)).await?;
+    }
+    let by = kept::Provenance {
+        at: ctx.toolbox.clock.now().to_rfc3339(),
+        by: match ctx.lane {
+            Lane::Desk => "desk",
+            Lane::Job => "job",
         }
-    }
-    let mut store = memory::Memory::new(root.clone());
-    if let Some(dir) = memory::history_dir(root) {
-        store = store.with_history(memory::History {
-            dir,
-            time: chrono::Local::now().to_rfc3339(),
-            task: Some(ctx.task_id.to_owned()),
-            origin: Some("claude".to_owned()),
-        });
-    }
-    match store.execute(input) {
-        Ok(memory::Output::Text(output)) => text(output, false),
-        Ok(memory::Output::Blocks(blocks)) => {
-            Step::Done { content: Value::Array(blocks), is_error: false }
+        .to_owned(),
+        seq: ctx.host.thread_seq(),
+        job: (ctx.lane == Lane::Job).then(|| ctx.task_id.to_owned()),
+    };
+    let new = NewLine {
+        place,
+        text: text.to_owned(),
+        section,
+        topic,
+        source,
+        mutes,
+        replaces: replaces.clone(),
+    };
+    let written = store.write(new, &by).map_err(|error| match error {
+        crate::proactive::StoreError::NotFound => format!(
+            "There is no line {}; the ids are in the profile of the opener and in recall results.",
+            replaces.as_deref().unwrap_or("")
+        ),
+        other => format!("Not kept: {other}."),
+    })?;
+    Ok(match &written {
+        Written::Duplicate(line) => format!(
+            "Already kept as {}: \"{}\". Nothing changed.",
+            line.id,
+            one_line(&line.text, 200)
+        ),
+        Written::Added(line) => {
+            ctx.host.event(AgentEvent::Remembered { id: &line.id, action: "added" });
+            format!(
+                "Kept as {} in the {}. The owner sees it with a cancel button; do not repeat it in your reply.",
+                line.id,
+                if place == Place::Profile { "profile" } else { "notes" }
+            )
         }
-        Err(error) => text(error, true),
+        Written::Replaced { after, .. } => {
+            ctx.host.event(AgentEvent::Remembered { id: &after.id, action: "replaced" });
+            format!(
+                "{} now says \"{}\". The earlier version stays in the history; the owner sees the change \
+                 with a cancel button.",
+                after.id,
+                one_line(&after.text, 200)
+            )
+        }
+    })
+}
+
+/// `recall`: what the thread, the journal and the notes say about a query, each hit with where
+/// and when it is from. A hit from outside content counts as having read outside content.
+fn run_recall<H: Host>(
+    ctx: &Context<'_, H>,
+    state: &mut TaskState,
+    input: &Value,
+) -> Result<String, String> {
+    let field =
+        |key: &str| input.get(key).and_then(Value::as_str).map(str::trim).filter(|v| !v.is_empty());
+    let query = field("query").ok_or("`query` must be a non-empty string.")?;
+    let zone = ctx.toolbox.clock.zone();
+    let when = field("when");
+    let range = when
+        .map(|when| crate::recall::parse_when(when, &zone))
+        .transpose()
+        .map_err(|error| format!("`when` is not valid: {error}."))?;
+    let mut docs = crate::recall::records(&ctx.data_root, ctx.toolbox.memory.as_deref());
+    docs.extend(ctx.host.thread_docs());
+    let hits =
+        crate::recall::search(&docs, query, ctx.toolbox.clock.now(), crate::recall::DEEP, range);
+    let span = when.map(|when| format!(" in {when}")).unwrap_or_default();
+    if hits.is_empty() {
+        return Ok(format!(
+            "Nothing found in the thread, the journal or the notes for \"{}\"{span}. It is not in the \
+             records: tell the owner so plainly (\"기록에 없어요\") and do not guess.",
+            one_line(query, 200)
+        ));
     }
+    if hits.iter().any(|hit| hit.doc.outside) {
+        state.saw_outside_content();
+    }
+    let lines = crate::recall::render(&hits, &zone, crate::recall::DEEP.max_chars);
+    Ok(format!(
+        "Found in the records{span} (best first; say where and when a fact is from when you use it):\n{}",
+        lines.join("\n")
+    ))
 }
 
 async fn run_skill<H: Host>(

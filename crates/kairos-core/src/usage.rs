@@ -54,6 +54,21 @@ impl Ledger {
         read(&self.file()).cost_usd
     }
 
+    /// Everything this ledger holds, every day added up. An exam keeps a ledger of its own, so
+    /// its cap does not depend on when the local day changes.
+    pub fn total(&self) -> f64 {
+        let Ok(entries) = fs::read_dir(&self.dir) else { return 0.0 };
+        entries
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|path| {
+                path.extension().is_some_and(|e| e == "json")
+                    && path.file_stem().is_some_and(|s| s.to_string_lossy().len() == 10)
+            })
+            .map(|path| read(&path).cost_usd)
+            .sum()
+    }
+
     /// The last `days` days, oldest first, ending today. Days without a file
     /// have no spend.
     pub fn days(&self, days: usize) -> Vec<Day> {
@@ -143,6 +158,11 @@ mod tests {
         ledger.add(0.25).expect("add");
         ledger.add(0.5).expect("add");
         ledger.add(0.0).expect("no-op");
+        assert!((ledger.today() - 0.75).abs() < 1e-9);
+        // An earlier day counts in the total, not in today's.
+        fs::write(dir.path().join("usage").join("2000-01-02.json"), "{\"cost_usd\":2.0}")
+            .expect("old day");
+        assert!((ledger.total() - 2.75).abs() < 1e-9);
         assert!((ledger.today() - 0.75).abs() < 1e-9);
     }
 

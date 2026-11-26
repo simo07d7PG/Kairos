@@ -59,6 +59,14 @@ export interface ThreadActions {
   openScreen: (taskId: string, file: string, all: string[]) => void;
   /** He takes a promise back. */
   cancelPromise: (id: number) => void;
+  /** He takes back what Kairos just kept (취소 on "기억해 둘게요"). */
+  cancelRemembered: (id: string) => void;
+  /** His word on a line the daily consolidation proposed. */
+  answerProposal: (id: number, accept: boolean) => void;
+  /** Opens the 기억 tab, to correct a line. */
+  openMemory: () => void;
+  /** Opens 서랍 › 연결. */
+  openConnections: () => void;
 }
 
 interface Props {
@@ -276,6 +284,34 @@ export function Thread({ messages, state, hasMore, loadingOlder, onLoadOlder, da
       case "returned":
         nodes.push(<ReturnedLine key={message.key} message={message} />);
         break;
+      case "remembered":
+        nodes.push(
+          <Slot key={message.key}>
+            <RememberedMessage message={message} onCancel={() => actions.cancelRemembered(message.id)} />
+          </Slot>,
+        );
+        break;
+      case "proposal":
+        nodes.push(
+          <Slot key={message.key}>
+            <ProposalCard message={message} onAnswer={(accept) => actions.answerProposal(message.id, accept)} />
+          </Slot>,
+        );
+        break;
+      case "review":
+        nodes.push(
+          <Slot key={message.key}>
+            <ReviewCard message={message} onCorrect={actions.openMemory} />
+          </Slot>,
+        );
+        break;
+      case "offer":
+        nodes.push(
+          <Slot key={message.key}>
+            <OfferCard message={message} onConnect={actions.openConnections} />
+          </Slot>,
+        );
+        break;
     }
   }
   if (deskBusy && !deskOpen) {
@@ -453,6 +489,7 @@ function ReturnedLine({ message }: { message: Extract<Message, { kind: "returned
   if (message.due > 0) causes.push(`오늘 약속 ${message.due}`);
   if (message.held > 0) causes.push(`보관한 지 30일 넘은 것 ${message.held}`);
   if (message.kept > 0) causes.push(`기다린 소식 ${message.kept}`);
+  if (message.newFiles > 0) causes.push(`새 파일 ${message.newFiles}`);
   return (
     <p className="k-returned" role="note">
       <Icon name="today" size={14} />
@@ -461,6 +498,190 @@ function ReturnedLine({ message }: { message: Extract<Message, { kind: "returned
       </span>
       <time className="num">{clock(message.at)}</time>
     </p>
+  );
+}
+
+const SECTION_WORD: Record<string, string> = {
+  address: "부르는 말",
+  work: "하시는 일",
+  people: "사람",
+  folders: "폴더",
+  reports: "보고 방식",
+  standing: "늘 하는 일",
+  quiet: "알리지 않을 것",
+  pc: "이 PC",
+};
+
+type Remembered = Extract<Message, { kind: "remembered" }>;
+
+/** "기억해 둘게요": a line Kairos kept, with 취소 while it stands; his own changes in one line. */
+function RememberedMessage({ message, onCancel }: { message: Remembered; onCancel: () => void }) {
+  const [confirm, setConfirm] = useState(false);
+  const where = message.id.startsWith("P") ? `프로필 · ${SECTION_WORD[message.section ?? ""] ?? "하시는 일"}` : `메모 · ${message.topic ?? "그 밖의 메모"}`;
+  if (message.by === "owner") {
+    const line: Record<string, string> = { cancelled: "기억을 취소하셨어요", edited: "기억을 고치셨어요", forgotten: "기억에서 지우셨어요" };
+    return (
+      <p className="k-jobline">
+        <Icon name="bookmark" size={14} />
+        <span>
+          {line[message.action] ?? "기억이 바뀌었어요"}: ‘{message.text}’
+        </span>
+        <time className="num">{clock(message.at)}</time>
+      </p>
+    );
+  }
+  const replaced = message.action === "replaced";
+  return (
+    <div className={`k-promise is-memory ${message.cancelled ? "is-past" : ""}`} aria-label="기억">
+      <Icon name="bookmark" size={16} />
+      <div className="k-promise-main">
+        <p className="k-kind">
+          {replaced ? "고쳐 적어 둘게요" : "기억해 둘게요"}
+          <span className="k-kind-sub">{where}</span>
+        </p>
+        <p className="k-promise-what">{message.text}</p>
+        {replaced && message.before && <p className="k-meta">전에는: {message.before}</p>}
+      </div>
+      {message.cancelled ? (
+        <span className="k-meta">취소하셨어요</span>
+      ) : confirm ? (
+        <span className="k-promise-acts">
+          <button type="button" className="k-btn is-quiet" onClick={onCancel}>
+            {replaced ? "전 내용으로" : "적지 않기"}
+          </button>
+          <button type="button" className="k-link" onClick={() => setConfirm(false)}>
+            두기
+          </button>
+        </span>
+      ) : (
+        <button type="button" className="k-link" onClick={() => setConfirm(true)}>
+          취소
+        </button>
+      )}
+      <time className="num">{clock(message.at)}</time>
+    </div>
+  );
+}
+
+/** A line the daily consolidation proposes: nothing is kept until he says it is right. */
+function ProposalCard({ message, onAnswer }: { message: Extract<Message, { kind: "proposal" }>; onAnswer: (accept: boolean) => void }) {
+  if (message.answer) {
+    return (
+      <p className="k-jobline">
+        <Icon name="bookmark" size={14} />
+        <span>
+          {message.answer.accepted ? "맞다고 하셔서 적어 뒀어요" : "틀렸다고 하셔서 적지 않았어요"}: ‘{message.text}’
+        </span>
+        <time className="num">{clock(message.at)}</time>
+      </p>
+    );
+  }
+  return (
+    <div className="k-ask is-open is-proposal" role="group" aria-label="맞는지 봐 주세요">
+      <p className="k-kind">
+        <Icon name="bookmark" size={16} />
+        이렇게 이해했는데 맞나요?
+        <span className="k-kind-sub">{SECTION_WORD[message.section] ?? message.section}</span>
+        <time className="num">{clock(message.at)}</time>
+      </p>
+      <p className="k-ask-text">{message.text}</p>
+      {message.why && <p className="k-meta">{message.why}</p>}
+      <div className="k-acts">
+        <button type="button" className="k-btn is-primary" onClick={() => onAnswer(true)}>
+          맞아요
+        </button>
+        <button type="button" className="k-btn" onClick={() => onAnswer(false)}>
+          틀렸어
+        </button>
+      </div>
+    </div>
+  );
+}
+
+/** Onboarding: "제가 이해한 대표님", each line to confirm, and what Kairos cannot see yet. */
+function ReviewCard({ message, onCorrect }: { message: Extract<Message, { kind: "review" }>; onCorrect: () => void }) {
+  const [right, setRight] = useState<ReadonlySet<string>>(new Set());
+  return (
+    <div className="k-ask is-open is-review" role="group" aria-label="제가 이해한 대표님">
+      <p className="k-kind">
+        <Icon name="bookmark" size={16} />
+        제가 이해한 대표님
+        <time className="num">{clock(message.at)}</time>
+      </p>
+      {message.lines.length === 0 ? (
+        <p className="k-ask-q">아직 적어 둔 게 없어요.</p>
+      ) : (
+        <ul className="k-review">
+          {message.lines.map((line) => (
+            <li key={line.id}>
+              <span>{line.text}</span>
+              {right.has(line.id) ? (
+                <span className="k-meta">맞음</span>
+              ) : (
+                <span className="k-review-acts">
+                  <button type="button" className="k-link" onClick={() => setRight(new Set([...right, line.id]))}>
+                    맞음
+                  </button>
+                  <button type="button" className="k-link" onClick={onCorrect}>
+                    아님
+                  </button>
+                </span>
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
+      {message.cannotSee.length > 0 && (
+        <ul className="k-review-blind">
+          {message.cannotSee.map((line) => (
+            <li key={line}>{line}</li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+}
+
+const OFFER_TEXT: Record<string, { title: string; body: string }> = {
+  mail: {
+    title: "메일과 일정",
+    body: "메일과 일정을 연결하면 그 내용도 보면서 일할 수 있어요. 보내거나 바꾸는 일은 늘 먼저 여쭤봐요.",
+  },
+  telegram: {
+    title: "텔레그램",
+    body: "자리를 비우셨을 때 확인할 일과 약속을 텔레그램으로 보내 드릴 수 있어요. 오가는 글은 이 PC를 떠나요.",
+  },
+};
+
+/** Onboarding: a connection Kairos offers, one card each. */
+function OfferCard({ message, onConnect }: { message: Extract<Message, { kind: "offer" }>; onConnect: () => void }) {
+  const [later, setLater] = useState(false);
+  const text = OFFER_TEXT[message.offer] ?? { title: message.offer, body: "" };
+  if (later) {
+    return (
+      <p className="k-jobline">
+        <Icon name="plug" size={14} />
+        <span>{text.title} 연결은 나중에 서랍 › 연결에서 할 수 있어요.</span>
+      </p>
+    );
+  }
+  return (
+    <div className="k-ask is-open is-offer" role="group" aria-label={`${text.title} 연결`}>
+      <p className="k-kind">
+        <Icon name="plug" size={16} />
+        {text.title} 연결
+        <time className="num">{clock(message.at)}</time>
+      </p>
+      <p className="k-ask-q">{text.body}</p>
+      <div className="k-acts">
+        <button type="button" className="k-btn is-primary" onClick={onConnect}>
+          연결하러 가기
+        </button>
+        <button type="button" className="k-btn" onClick={() => setLater(true)}>
+          나중에
+        </button>
+      </div>
+    </div>
   );
 }
 

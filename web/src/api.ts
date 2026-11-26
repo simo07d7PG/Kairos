@@ -17,8 +17,11 @@ import type {
   HeldView,
   HistoryItem,
   Info,
-  MemoryList,
+  JournalEntryView,
+  LineView,
+  MemoryView,
   Notable,
+  OnboardingView,
   OpenBody,
   Posted,
   PresenceBody,
@@ -49,6 +52,7 @@ import type {
   Upload,
   Usage,
   VersionText,
+  VersionView,
 } from "./types";
 
 // The token and the guard secret are kept for this window only (session storage), never in
@@ -230,21 +234,19 @@ export const api = {
   cancelLogin: (name: string) =>
     request<ConnectionsView>("POST", `/api/connections/${encodeURIComponent(name)}/login/cancel`),
   logout: (name: string) => request<ConnectionsView>("POST", `/api/connections/${encodeURIComponent(name)}/logout`),
-  memory: () => request<MemoryList>("GET", "/api/memory"),
-  memoryFile: (path: string) => request<FileText>("GET", `/api/memory/file?path=${encodeURIComponent(path)}`),
-  writeMemory: (path: string, text: string, create: boolean) =>
-    request<void>("PUT", "/api/memory/file", { path, text, create }),
-  deleteMemory: (path: string) => request<void>("DELETE", `/api/memory/file?path=${encodeURIComponent(path)}`),
-  renameMemory: (from: string, to: string) => request<void>("POST", "/api/memory/rename", { from, to }),
-  memoryHistory: (path: string) =>
-    request<HistoryItem[]>("GET", `/api/memory/history?path=${encodeURIComponent(path)}`),
-  memoryVersion: (path: string, version: string) =>
-    request<VersionText>(
-      "GET",
-      `/api/memory/version?path=${encodeURIComponent(path)}&version=${encodeURIComponent(version)}`,
-    ),
-  restoreMemory: (path: string, version: string) =>
-    request<void>("POST", "/api/memory/restore", { path, version }),
+  /** 기억: the profile and notes with where each line came from, proposals, journal days. */
+  memory: () => request<MemoryView>("GET", "/api/memory"),
+  editLine: (id: string, text: string) => request<LineView>("PATCH", `/api/memory/lines/${encodeURIComponent(id)}`, { text }),
+  forgetLine: (id: string) => request<void>("DELETE", `/api/memory/lines/${encodeURIComponent(id)}`),
+  cancelLine: (id: string) => request<void>("POST", `/api/memory/lines/${encodeURIComponent(id)}/cancel`),
+  lineHistory: (id: string) => request<VersionView[]>("GET", `/api/memory/lines/${encodeURIComponent(id)}/history`),
+  restoreLine: (id: string, version: number) =>
+    request<LineView>("POST", `/api/memory/lines/${encodeURIComponent(id)}/restore`, { version }),
+  answerProposal: (id: number, accept: boolean) => request<void>("POST", `/api/memory/proposals/${id}`, { accept }),
+  journal: (day: string) => request<JournalEntryView[]>("GET", `/api/journal?day=${encodeURIComponent(day)}`),
+  /** The first run on a fresh data directory. */
+  onboarding: () => request<OnboardingView>("GET", "/api/onboarding"),
+  startOnboarding: () => request<OnboardingView>("POST", "/api/onboarding/start"),
   skill: (name: string) => request<SkillDetail>("GET", `/api/skills/${encodeURIComponent(name)}`),
   writeSkill: (name: string, description: string, content: string, create: boolean) =>
     request<void>("PUT", `/api/skills/${encodeURIComponent(name)}`, { description, content, create }),

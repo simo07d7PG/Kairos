@@ -10,10 +10,17 @@
 //! His text becomes an owner message in the one thread; a reply to a question card answers it.
 //! Anything from another chat is ignored and logged. The pairing file is watched like a grant:
 //! changed outside Kairos, Telegram stops until he looks at it under 보안.
+//!
+//! It is off unless the config turns it on (`[telegram] enabled = true`, the owner's choice).
+//! Off, nothing here runs: no poll, no token is read or asked for, nothing is sent, the API
+//! says it is off and refuses changes, and what would have gone out waits for his return.
 
 use std::{
     path::PathBuf,
-    sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock},
+    sync::{
+        Arc, Mutex, MutexGuard, PoisonError, RwLock,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 
@@ -96,6 +103,8 @@ struct Status {
 }
 
 pub struct Telegram {
+    /// `[telegram] enabled`; off by default.
+    enabled: AtomicBool,
     api: RwLock<String>,
     vault: RwLock<Arc<dyn Vault>>,
     http: reqwest::Client,
@@ -136,6 +145,7 @@ fn korean(error: &str) -> String {
 impl Telegram {
     pub fn new(root: &std::path::Path) -> Self {
         Self {
+            enabled: AtomicBool::new(false),
             api: RwLock::new(DEFAULT_API.to_owned()),
             vault: RwLock::new(Arc::new(kairos_tools::mcp::vault::NoVault)),
             http: reqwest::Client::new(),
@@ -155,12 +165,34 @@ impl Telegram {
         self.changed.notify_one();
     }
 
+    /// Turns Telegram on or off (the config's `[telegram] enabled`).
+    pub fn set_enabled(&self, on: bool) {
+        if self.enabled.swap(on, Ordering::AcqRel) != on {
+            tracing::info!(on, "telegram switched");
+            self.changed.notify_one();
+        }
+    }
+
+    pub fn enabled(&self) -> bool {
+        self.enabled.load(Ordering::Acquire)
+    }
+
     fn vault(&self) -> Arc<dyn Vault> {
         self.vault.read().unwrap_or_else(PoisonError::into_inner).clone()
     }
 
     fn token(&self) -> Option<String> {
         self.vault().get(TOKEN_KEY).ok().flatten().filter(|token| !token.is_empty())
+    }
+
+    /// Whether Telegram is on and a chat is paired: whether Kairos can reach him there.
+    pub fn is_paired(&self) -> bool {
+        self.enabled() && self.paired().is_some()
+    }
+
+    /// Whether a message can go out now.
+    pub fn can_send(&self) -> bool {
+        self.ready().is_some()
     }
 
     fn paired(&self) -> Option<Pairing> {
@@ -174,9 +206,9 @@ impl Telegram {
         trust::is_untrusted(&self.pairing)
     }
 
-    /// Ready to send: a token, a paired chat, and a pairing file Kairos trusts.
+    /// Ready to send: switched on, a token, a paired chat, and a pairing file Kairos trusts.
     fn ready(&self) -> Option<(String, i64)> {
-        if self.untrusted() {
+        if !self.enabled() || self.untrusted() {
             return None;
         }
         Some((self.token()?, self.paired()?.chat_id))
@@ -380,9 +412,26 @@ impl Telegram {
     }
 
     fn view(&self, away: bool, now: DateTime<Utc>) -> TelegramView {
+        if !self.enabled() {
+            // Off: the credential store is not even asked whether a token is there.
+            return TelegramView {
+                enabled: false,
+                supported: false,
+                token: false,
+                bot: None,
+                paired: None,
+                pairing: None,
+                untrusted: false,
+                polling: false,
+                error: None,
+                ignored: 0,
+                away,
+            };
+        }
         let status = lock(&self.status);
         let vault = self.vault();
         TelegramView {
+            enabled: true,
             supported: vault.supported(),
             token: self.token().is_some(),
             bot: status.bot.clone(),
@@ -533,6 +582,13 @@ impl TaskManager {
         tokio::pin!(closed);
         loop {
             let telegram = self.telegram();
+            if !telegram.enabled() {
+                lock(&telegram.status).polling = false;
+                tokio::select! {
+                    () = &mut closed => break,
+                    () = telegram.changed.notified() => continue,
+                }
+            }
             let Some(token) = telegram.token() else {
                 lock(&telegram.status).polling = false;
                 tokio::select! {
@@ -773,6 +829,9 @@ impl TaskManager {
 
     /// Parks a test card and sends it to Telegram at once: approving it runs nothing.
     pub fn telegram_test_card(&self) -> Result<u64, String> {
+        if !self.telegram().enabled() {
+            return Err(DISABLED.to_owned());
+        }
         if self.telegram().ready().is_none() {
             return Err("텔레그램이 아직 연결되지 않았어요.".to_owned());
         }
@@ -813,6 +872,8 @@ impl TaskManager {
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, Serialize)]
 pub struct TelegramView {
+    /// Switched on in the config (`[telegram] enabled`). Off, nothing else here is filled in.
+    pub enabled: bool,
     /// This PC has a credential store to keep the token in.
     pub supported: bool,
     /// A token is saved.
@@ -833,7 +894,8 @@ pub struct TelegramView {
     /// Messages from other chats ignored.
     #[cfg_attr(test, ts(type = "number"))]
     pub ignored: u32,
-    /// He counts as away now, so `now` messages go to Telegram.
+    /// He counts as away now, so `now` messages go to Telegram (or, with it off, wait for his
+    /// return).
     pub away: bool,
 }
 
@@ -877,6 +939,14 @@ pub struct TestCard {
     id: u64,
 }
 
+/// Why a change is refused while Telegram is off.
+const DISABLED: &str = "텔레그램은 꺼져 있어요. 켜려면 설정 파일에 [telegram] enabled = true를 적고 Kairos를 다시 시작해 주세요.";
+
+/// Refuses a change while Telegram is off.
+fn refuse_when_off(state: &AppState) -> Option<Response> {
+    (!state.tasks().telegram().enabled()).then(|| error(StatusCode::CONFLICT, DISABLED))
+}
+
 fn view_of(state: &AppState) -> TelegramView {
     let tasks = state.tasks();
     tasks.telegram().view(tasks.owner_away(), tasks.toolbox().clock.now_utc())
@@ -888,6 +958,9 @@ pub async fn view(State(state): State<AppState>) -> Json<TelegramView> {
 
 // The token is never logged or echoed, here or in errors.
 pub async fn save_token(State(state): State<AppState>, Json(body): Json<TokenBody>) -> Response {
+    if let Some(refused) = refuse_when_off(&state) {
+        return refused;
+    }
     match state.tasks().telegram().save_token(&body.token).await {
         Ok(_) => Json(view_of(&state)).into_response(),
         Err(message) => error(StatusCode::BAD_REQUEST, &message),
@@ -895,6 +968,9 @@ pub async fn save_token(State(state): State<AppState>, Json(body): Json<TokenBod
 }
 
 pub async fn forget(State(state): State<AppState>) -> Response {
+    if let Some(refused) = refuse_when_off(&state) {
+        return refused;
+    }
     match state.tasks().telegram().forget() {
         Ok(()) => Json(view_of(&state)).into_response(),
         Err(message) => error(StatusCode::INTERNAL_SERVER_ERROR, &message),
@@ -902,6 +978,9 @@ pub async fn forget(State(state): State<AppState>) -> Response {
 }
 
 pub async fn pair(State(state): State<AppState>, Json(body): Json<PairBody>) -> Response {
+    if let Some(refused) = refuse_when_off(&state) {
+        return refused;
+    }
     if !body.acknowledged {
         return error(
             StatusCode::BAD_REQUEST,
@@ -916,12 +995,18 @@ pub async fn pair(State(state): State<AppState>, Json(body): Json<PairBody>) -> 
 }
 
 pub async fn unpair(State(state): State<AppState>) -> Response {
+    if let Some(refused) = refuse_when_off(&state) {
+        return refused;
+    }
     state.tasks().telegram().unpair();
     state.tasks().state_changed();
     Json(view_of(&state)).into_response()
 }
 
 pub async fn test_card(State(state): State<AppState>) -> Response {
+    if let Some(refused) = refuse_when_off(&state) {
+        return refused;
+    }
     match state.tasks().telegram_test_card() {
         Ok(id) => (StatusCode::CREATED, Json(TestCard { id })).into_response(),
         Err(message) => error(StatusCode::CONFLICT, &message),

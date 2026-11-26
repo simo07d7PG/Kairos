@@ -12,6 +12,7 @@ import type {
   PendingView,
   Remember,
   ReportView,
+  ReviewLine,
   RuleOffer,
   Status,
   TaskEvent,
@@ -146,7 +147,26 @@ export type Message =
       missed: boolean;
       change: string | null;
     })
-  | (Base & { kind: "returned"; ended: number; waiting: number; due: number; held: number; kept: number })
+  | (Base & { kind: "returned"; ended: number; waiting: number; due: number; held: number; kept: number; newFiles: number })
+  | (Base &
+      FromJob & {
+        kind: "remembered";
+        /** `P3` or `N12`. */
+        id: string;
+        /** `added` or `replaced` by Kairos; `cancelled`, `edited` or `forgotten` by him. */
+        action: string;
+        by: "owner" | "kairos";
+        text: string;
+        before: string | null;
+        source: string;
+        section: string | null;
+        topic: string | null;
+        /** He took it back afterwards. */
+        cancelled: boolean;
+      })
+  | (Base & { kind: "proposal"; id: number; section: string; text: string; why: string; answer: { accepted: boolean; line: string | null } | null })
+  | (Base & { kind: "review"; lines: ReviewLine[]; cannotSee: string[] })
+  | (Base & { kind: "offer"; offer: string })
   | (Base & FromJob & { kind: "tamper"; id: number; fileKind: string; files: string[]; canRestore: boolean; outcome: "kept" | "restored" | null });
 
 /** Events of the desk that belong to its turn (its words and steps). */
@@ -177,6 +197,9 @@ export function messagesOf(entries: readonly ThreadEntry[]): Message[] {
   const tampers = new Map<number, "kept" | "restored">();
   const undone = new Map<string, { view: UndoView; at: number }>();
   const reviewed = new Set<string>();
+  const proposals = new Map<number, { accepted: boolean; line: string | null }>();
+  // The newest change he made to a line, by its seq: a 취소 after Kairos kept it takes it back.
+  const cancelledAfter = new Map<string, number>();
   for (const entry of entries) {
     const event = entry.event;
     const at = atMs(entry.at);
@@ -196,6 +219,8 @@ export function messagesOf(entries: readonly ThreadEntry[]): Message[] {
     else if (event.type === "tamper_resolved") tampers.set(event.id, event.outcome === "restored" ? "restored" : "kept");
     else if (event.type === "undone") undone.set(event.key, { view: event.report, at });
     else if (event.type === "reviewed") reviewed.add(event.job);
+    else if (event.type === "proposal_resolved") proposals.set(event.id, { accepted: event.accepted, line: event.line ?? null });
+    else if (event.type === "remembered" && entry.from === "owner" && event.action === "cancelled") cancelledAfter.set(event.id, entry.seq);
   }
   const undoOf = (ref: UndoRef | null | undefined): UndoInfo | null => (ref ? { ref, done: undone.get(ref.key) ?? null } : null);
 
@@ -290,7 +315,42 @@ export function messagesOf(entries: readonly ThreadEntry[]): Message[] {
         });
         break;
       case "returned":
-        out.push({ ...base, kind: "returned", ended: event.ended, waiting: event.waiting, due: event.due, held: event.held, kept: event.kept });
+        out.push({
+          ...base,
+          kind: "returned",
+          ended: event.ended,
+          waiting: event.waiting,
+          due: event.due,
+          held: event.held,
+          kept: event.kept,
+          newFiles: event.new_files ?? 0,
+        });
+        break;
+      case "remembered":
+        out.push({
+          ...base,
+          kind: "remembered",
+          job,
+          jobTitle,
+          id: event.id,
+          action: event.action,
+          by: entry.from === "owner" ? "owner" : "kairos",
+          text: event.text,
+          before: event.before ?? null,
+          source: event.source,
+          section: event.section ?? null,
+          topic: event.topic ?? null,
+          cancelled: (cancelledAfter.get(event.id) ?? 0) > entry.seq,
+        });
+        break;
+      case "proposal":
+        out.push({ ...base, kind: "proposal", id: event.id, section: event.section, text: event.text, why: event.why, answer: proposals.get(event.id) ?? null });
+        break;
+      case "review":
+        out.push({ ...base, kind: "review", lines: event.lines, cannotSee: event.cannot_see });
+        break;
+      case "offer":
+        out.push({ ...base, kind: "offer", offer: event.kind });
         break;
       case "tamper":
         out.push({

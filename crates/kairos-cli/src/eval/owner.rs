@@ -223,6 +223,18 @@ pub fn run(config: &Config, out: Option<PathBuf>) -> anyhow::Result<ExitCode> {
         if !item.available {
             record.state = "not_available".to_owned();
             record.note = Some("needs mail, calendar and the screen gate (WP7)".to_owned());
+        } else if item.id == "O3" && !config.telegram.enabled {
+            record.state = "disabled".to_owned();
+            record.note = Some(
+                "Telegram is off ([telegram] enabled = false, the default at the owner's request);                  skipped"
+                    .to_owned(),
+            );
+            println!(
+                "--- O3 {} ---
+O3: disabled (Telegram is off in the config)
+",
+                item.title
+            );
         } else if spent >= MAX_USD || Instant::now() >= deadline {
             record.state = "not_run".to_owned();
             record.note = Some(format!("the checklist's limit was reached (${spent:.2} spent)"));

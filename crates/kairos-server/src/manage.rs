@@ -1,6 +1,6 @@
-//! Managing what Kairos remembers and learned, and what it spent: memory
-//! files, skills (with their change history and restore), the spending
-//! ledger.
+//! Managing what Kairos learned and what it spent: skills (with their change
+//! history and restore) and the spending ledger. The profile and notes are
+//! `memory_api.rs`.
 //!
 //! The user's edits need no approval. They go through the same stores as
 //! Claude's tools, so paths are checked the same way and nothing outside the
@@ -17,7 +17,7 @@ use axum::{
 };
 use kairos_tools::{
     history::{self, Entry},
-    memory::{self, History, Memory},
+    memory::{self, History},
     skills::{self, Skills},
 };
 use serde::{Deserialize, Serialize};
@@ -36,15 +36,6 @@ fn user_history(dir: std::path::PathBuf) -> History {
         time: chrono::Local::now().to_rfc3339(),
         task: None,
         origin: Some("user".to_owned()),
-    }
-}
-
-fn memory_store(state: &AppState) -> Memory {
-    let root = state.tasks().dirs().memories.clone();
-    let store = Memory::new(root.clone());
-    match memory::history_dir(&root) {
-        Some(dir) => store.with_history(user_history(dir)),
-        None => store,
     }
 }
 
@@ -169,45 +160,7 @@ fn io_failure(failure: &str) -> Response {
     error(StatusCode::INTERNAL_SERVER_ERROR, "저장하지 못했습니다. 로그를 확인하세요.")
 }
 
-// ----- memory -----
-
-#[cfg_attr(test, derive(ts_rs::TS))]
-#[derive(Serialize)]
-pub struct MemoryFile {
-    /// Relative to the memory folder, with `/`.
-    pub path: String,
-    #[cfg_attr(test, ts(type = "number"))]
-    pub size: u64,
-    pub updated: Option<String>,
-}
-
-#[cfg_attr(test, derive(ts_rs::TS))]
-#[derive(Serialize)]
-pub struct MemoryList {
-    pub files: Vec<MemoryFile>,
-    pub deleted: Vec<DeletedItem>,
-}
-
-pub async fn memory_list(State(state): State<AppState>) -> Json<MemoryList> {
-    let store = memory_store(&state);
-    let files = store
-        .files()
-        .into_iter()
-        .map(|file| MemoryFile {
-            path: file.path,
-            size: file.size,
-            updated: file.modified.map(rfc3339),
-        })
-        .collect();
-    let (dir, entries) = log_of(memory::history_dir(&state.tasks().dirs().memories));
-    let deleted = deleted_items(
-        &dir,
-        &entries,
-        |path| memory::relative_path(path).to_owned(),
-        |name| store.read_text(name).is_ok() || store.files().iter().any(|f| f.path == name),
-    );
-    Json(MemoryList { files, deleted })
-}
+// ----- shared by the skill pages -----
 
 #[derive(Deserialize)]
 pub struct PathQuery {
@@ -224,202 +177,19 @@ pub struct FileText {
     pub text: String,
 }
 
-fn clean_path(path: &str) -> Result<String, Box<Response>> {
-    let path = path.trim().trim_start_matches('/').to_owned();
-    if path.is_empty() || path.ends_with('/') || path.chars().count() > 240 {
-        return Err(Box::new(bad(
-            "파일 경로를 입력하세요. 폴더는 `폴더/파일.md`처럼 파일 이름 앞에 씁니다.",
-        )));
-    }
-    Ok(path)
-}
-
-/// Korean text for an error from the memory store.
-fn memory_failure(error_text: &str) -> Response {
-    if error_text.contains("not inside") {
-        bad("경로가 올바르지 않습니다. 기억 폴더 안의 파일만 다룰 수 있습니다.")
-    } else if error_text.contains("is a directory") {
-        bad("같은 이름의 폴더가 있습니다.")
-    } else if error_text.contains("already exists") {
-        error(StatusCode::CONFLICT, "같은 이름의 파일이나 폴더가 이미 있습니다.")
-    } else if error_text.contains("does not exist") || error_text.contains("not a file") {
-        not_found("해당 파일이 없습니다.")
-    } else if error_text.contains("not a text file") {
-        bad("글 파일이 아니어서 열 수 없습니다.")
-    } else if error_text.contains("limited to") {
-        bad(format!("기억 파일은 {}KB까지 저장할 수 있습니다.", memory::MAX_FILE_BYTES / 1024))
-    } else {
-        io_failure(error_text)
-    }
-}
-
-pub async fn memory_read(
-    State(state): State<AppState>,
-    Query(query): Query<PathQuery>,
-) -> Response {
-    let path = match clean_path(&query.path) {
-        Ok(path) => path,
-        Err(response) => return *response,
-    };
-    match memory_store(&state).read_text(&path) {
-        Ok(text) => Json(FileText { path, text }).into_response(),
-        Err(failure) => memory_failure(&failure),
-    }
-}
-
-#[derive(Deserialize)]
-pub struct WriteFile {
-    path: String,
-    text: String,
-    /// Refuse to replace a file that exists.
-    #[serde(default)]
-    create: bool,
-}
-
-pub async fn memory_write(State(state): State<AppState>, Json(body): Json<WriteFile>) -> Response {
-    let path = match clean_path(&body.path) {
-        Ok(path) => path,
-        Err(response) => return *response,
-    };
-    if body.text.len() > memory::MAX_FILE_BYTES {
-        return bad(format!(
-            "기억 파일은 {}KB까지 저장할 수 있습니다. 글이 {}KB입니다.",
-            memory::MAX_FILE_BYTES / 1024,
-            body.text.len().div_ceil(1024)
-        ));
-    }
-    let store = memory_store(&state);
-    if body.create && store.files().iter().any(|file| file.path == path) {
-        return error(StatusCode::CONFLICT, "같은 이름의 파일이 이미 있습니다.");
-    }
-    let input =
-        json!({"command": "create", "path": memory::virtual_path(&path), "file_text": body.text});
-    match store.execute(&input) {
-        Ok(_) => StatusCode::NO_CONTENT.into_response(),
-        Err(failure) => memory_failure(&failure),
-    }
-}
-
-pub async fn memory_delete(
-    State(state): State<AppState>,
-    Query(query): Query<PathQuery>,
-) -> Response {
-    let path = match clean_path(&query.path) {
-        Ok(path) => path,
-        Err(response) => return *response,
-    };
-    let input = json!({"command": "delete", "path": memory::virtual_path(&path)});
-    match memory_store(&state).execute(&input) {
-        Ok(_) => StatusCode::NO_CONTENT.into_response(),
-        Err(failure) => memory_failure(&failure),
-    }
-}
-
-#[derive(Deserialize)]
-pub struct RenameFile {
-    from: String,
-    to: String,
-}
-
-pub async fn memory_rename(
-    State(state): State<AppState>,
-    Json(body): Json<RenameFile>,
-) -> Response {
-    let (from, to) = match (clean_path(&body.from), clean_path(&body.to)) {
-        (Ok(from), Ok(to)) => (from, to),
-        (Err(response), _) | (_, Err(response)) => return *response,
-    };
-    let input = json!({
-        "command": "rename",
-        "old_path": memory::virtual_path(&from),
-        "new_path": memory::virtual_path(&to),
-    });
-    match memory_store(&state).execute(&input) {
-        Ok(_) => StatusCode::NO_CONTENT.into_response(),
-        Err(failure) => memory_failure(&failure),
-    }
-}
-
-pub async fn memory_history(
-    State(state): State<AppState>,
-    Query(query): Query<PathQuery>,
-) -> Response {
-    let path = match clean_path(&query.path) {
-        Ok(path) => path,
-        Err(response) => return *response,
-    };
-    let (dir, entries) = log_of(memory::history_dir(&state.tasks().dirs().memories));
-    let mine: Vec<&Entry> = entries
-        .iter()
-        .filter(|entry| {
-            let hits = |logged: &Option<String>| {
-                logged.as_deref().is_some_and(|p| memory::relative_path(p) == path)
-            };
-            hits(&entry.path) || hits(&entry.new_path)
-        })
-        .collect();
-    Json(history_items(&dir, mine)).into_response()
-}
-
 /// The earlier content a history entry of `path` kept.
 fn kept_version(
     entries: &[Entry],
     dir: &std::path::Path,
     path: &str,
     version: &str,
-    relative: bool,
 ) -> Option<String> {
     entries
         .iter()
         .find(|entry| {
-            entry.version.as_deref() == Some(version)
-                && entry.path.as_deref().is_some_and(|logged| {
-                    if relative { memory::relative_path(logged) == path } else { logged == path }
-                })
+            entry.version.as_deref() == Some(version) && entry.path.as_deref() == Some(path)
         })
         .and_then(|entry| history::version_text(dir, entry.version.as_deref()?))
-}
-
-pub async fn memory_version(
-    State(state): State<AppState>,
-    Query(query): Query<PathQuery>,
-) -> Response {
-    let path = match clean_path(&query.path) {
-        Ok(path) => path,
-        Err(response) => return *response,
-    };
-    let (dir, entries) = log_of(memory::history_dir(&state.tasks().dirs().memories));
-    match kept_version(&entries, &dir, &path, &query.version, true) {
-        Some(text) => Json(VersionText { text }).into_response(),
-        None => not_found("해당 버전이 없습니다."),
-    }
-}
-
-#[derive(Deserialize)]
-pub struct RestoreFile {
-    path: String,
-    version: String,
-}
-
-pub async fn memory_restore(
-    State(state): State<AppState>,
-    Json(body): Json<RestoreFile>,
-) -> Response {
-    let path = match clean_path(&body.path) {
-        Ok(path) => path,
-        Err(response) => return *response,
-    };
-    let (dir, entries) = log_of(memory::history_dir(&state.tasks().dirs().memories));
-    let Some(text) = kept_version(&entries, &dir, &path, &body.version, true) else {
-        return not_found("해당 버전이 없습니다.");
-    };
-    // Writing it back keeps what is there now as a version of its own.
-    let input =
-        json!({"command": "create", "path": memory::virtual_path(&path), "file_text": text});
-    match memory_store(&state).execute(&input) {
-        Ok(_) => StatusCode::NO_CONTENT.into_response(),
-        Err(failure) => memory_failure(&failure),
-    }
 }
 
 // ----- skills -----
@@ -609,7 +379,7 @@ pub async fn skill_version(
     Query(query): Query<PathQuery>,
 ) -> Response {
     let (dir, entries) = log_of(skills::history_dir(&state.tasks().dirs().skills));
-    match kept_version(&entries, &dir, &name, &query.version, false) {
+    match kept_version(&entries, &dir, &name, &query.version) {
         Some(text) => Json(VersionText { text }).into_response(),
         None => not_found("해당 버전이 없습니다."),
     }
@@ -626,7 +396,7 @@ pub async fn skill_restore(
     Json(body): Json<RestoreSkill>,
 ) -> Response {
     let (dir, entries) = log_of(skills::history_dir(&state.tasks().dirs().skills));
-    let Some(text) = kept_version(&entries, &dir, &name, &body.version, false) else {
+    let Some(text) = kept_version(&entries, &dir, &name, &body.version) else {
         return not_found("해당 버전이 없습니다.");
     };
     let Some((_, description, content)) = skills::parse(&text) else {

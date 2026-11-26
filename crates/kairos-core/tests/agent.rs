@@ -509,7 +509,7 @@ async fn compaction_can_be_turned_off() {
 }
 
 #[tokio::test]
-async fn memory_notes_persist_and_compaction_blocks_are_replayed() {
+async fn a_remembered_fact_is_kept_with_its_source_and_compaction_blocks_are_replayed() {
     let mut fixture = fixture();
     let memories = fixture.dirs.memories.clone();
     fixture.toolbox.memory = Some(memories.clone());
@@ -519,8 +519,8 @@ async fn memory_notes_persist_and_compaction_blocks_are_replayed() {
                 json!({"type": "compaction", "content": "Earlier: the user wants Korean reports."}),
                 tool_use(
                     "toolu_mem",
-                    "memory",
-                    json!({"command": "create", "path": "/memories/preferences.md", "file_text": "- 보고서는 한국어\n"}),
+                    "remember",
+                    json!({"where": "profile", "section": "reports", "text": "보고서는 한국어로 써요.", "source": "owner"}),
                 ),
             ],
             "tool_use",
@@ -531,13 +531,19 @@ async fn memory_notes_persist_and_compaction_blocks_are_replayed() {
     let host = TestHost::allowing();
     run(&fixture, &server, &host, "Remember that I want reports in Korean").await;
 
-    assert_eq!(
-        fs::read_to_string(memories.join("preferences.md")).expect("note"),
-        "- 보고서는 한국어\n"
-    );
+    let store = kairos_core::memory::MemoryStore::new(&fixture.dirs.root, &memories);
+    let profile = store.profile();
+    assert_eq!(profile.len(), 1);
+    assert_eq!(profile[0].text, "보고서는 한국어로 써요.");
+    assert_eq!(profile[0].source, kairos_core::memory::Source::Owner);
+    assert_eq!(profile[0].at, kairos_core::testing::MOMENT, "written at the run's clock");
     let requests = server.requests();
     let tools = requests[0].body["tools"].as_array().expect("tools").clone();
-    assert!(tools.iter().any(|t| t["type"] == "memory_20250818" && t["name"] == "memory"));
+    assert!(
+        tools.iter().any(|t| t["name"] == "remember")
+            && tools.iter().any(|t| t["name"] == "recall")
+    );
+    assert!(!tools.iter().any(|t| t["type"] == "memory_20250818"), "the stock memory tool is gone");
     assert!(requests[0].body["system"][0]["text"].as_str().expect("system").contains("# Memory"));
     let second = &requests[1].body;
     assert_eq!(
@@ -546,10 +552,14 @@ async fn memory_notes_persist_and_compaction_blocks_are_replayed() {
         "the summary goes back unchanged"
     );
     let results = tool_results(second);
-    assert_eq!(results[0]["content"], "File created successfully at: /memories/preferences.md");
-    assert!(host.events().iter().any(|e| e.contains(
-        "ToolStarted { name: \"memory\", summary: \"create /memories/preferences.md\" }"
-    )));
+    assert!(
+        results[0]["content"].as_str().expect("result").starts_with("Kept as P1 in the profile"),
+        "{}",
+        results[0]["content"]
+    );
+    assert!(
+        host.events().iter().any(|e| e.contains("Remembered { id: \"P1\", action: \"added\" }"))
+    );
 }
 
 #[tokio::test]

@@ -1,7 +1,8 @@
 //! What each tool call does to the world: the one registry authority follows.
 //!
 //! - **Read**: changes nothing outside the conversation. Runs alone.
-//! - **Own**: Kairos's own records that later work trusts (memory notes, skills, promises).
+//! - **Own**: Kairos's own records that later work trusts (the profile and notes, skills,
+//!   promises).
 //!   Their approval policy decides when they ask, and they keep a history.
 //! - **Reversible**: the file tools and the editor's writes. Run alone and are recorded in the
 //!   run's undo record, so the owner can take a report's changes back.
@@ -20,7 +21,7 @@ use kairos_llm::ToolUse;
 use kairos_tools::{editor, files, mcp, mcp::McpSnapshot, memory, skills};
 use serde::{Deserialize, Serialize};
 
-use super::tools::{COMPUTER_TOOLSET, FOLLOW_UP_TOOL, SHELL_TOOL, WSL_TOOL};
+use super::tools::{COMPUTER_TOOLSET, FOLLOW_UP_TOOL, REMEMBER_TOOL, SHELL_TOOL, WSL_TOOL};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -91,7 +92,7 @@ pub fn of(mcp: Option<&McpSnapshot>, tool: &ToolUse<'_>) -> Effect {
                 Effect::Read
             }
         }
-        FOLLOW_UP_TOOL => Effect::Own,
+        FOLLOW_UP_TOOL | REMEMBER_TOOL => Effect::Own,
         // Reading, asking, planning, notifying, reporting, handing work to a job, searching
         // tools: nothing outside the conversation changes.
         _ => Effect::Read,
@@ -124,6 +125,8 @@ mod tests {
             "unknown is outward"
         );
         assert_eq!(of(None, &call(FOLLOW_UP_TOOL, &empty)), Effect::Own);
+        assert_eq!(of(None, &call(REMEMBER_TOOL, &empty)), Effect::Own);
+        assert_eq!(of(None, &call("recall", &empty)), Effect::Read);
         assert!(!Effect::Own.needs_report() && Effect::Reversible.needs_report());
         assert_eq!(serde_json::to_value(Effect::Irreversible).expect("json"), "irreversible");
     }

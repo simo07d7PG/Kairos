@@ -145,6 +145,10 @@ impl Host for TerminalHost {
                 self.switch_to(Last::Tool);
                 print!("  {DIM}promise F-{id} saved; the app keeps it{DIM:#}\n");
             }
+            AgentEvent::Remembered { id, action } => {
+                self.switch_to(Last::Tool);
+                print!("  {DIM}memory {id} {action}; see the 기억 tab{DIM:#}\n");
+            }
             AgentEvent::Tamper { kind, files, can_restore, .. } => {
                 self.switch_to(Last::Tool);
                 let what = if files.is_empty() {

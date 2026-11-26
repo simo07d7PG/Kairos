@@ -21,6 +21,7 @@ mod attachments;
 mod changes;
 mod config_api;
 mod connections_api;
+mod consolidate;
 mod decisions;
 mod desk;
 mod events;
@@ -30,7 +31,9 @@ mod host;
 mod jobs;
 mod keys;
 mod manage;
+mod memory_api;
 mod native;
+mod onboarding;
 mod preview;
 mod reach;
 mod rules_api;
@@ -281,15 +284,18 @@ pub fn router(state: AppState) -> Router {
         .route("/skills/{name}/version", get(manage::skill_version))
         .route("/skills/{name}/restore", post(manage::skill_restore))
         .route("/deleted-skills", get(manage::skills_deleted))
-        .route("/memory", get(manage::memory_list))
+        .route("/memory", get(memory_api::overview))
         .route(
-            "/memory/file",
-            get(manage::memory_read).put(manage::memory_write).delete(manage::memory_delete),
+            "/memory/lines/{id}",
+            axum::routing::patch(memory_api::edit_line).delete(memory_api::forget_line),
         )
-        .route("/memory/rename", post(manage::memory_rename))
-        .route("/memory/history", get(manage::memory_history))
-        .route("/memory/version", get(manage::memory_version))
-        .route("/memory/restore", post(manage::memory_restore))
+        .route("/memory/lines/{id}/cancel", post(memory_api::cancel_line))
+        .route("/memory/lines/{id}/history", get(memory_api::line_history))
+        .route("/memory/lines/{id}/restore", post(memory_api::restore_line))
+        .route("/memory/proposals/{id}", post(consolidate::answer))
+        .route("/journal", get(memory_api::journal_day))
+        .route("/onboarding", get(onboarding::view))
+        .route("/onboarding/start", post(onboarding::start))
         .route("/usage", get(manage::usage))
         .route("/grants", get(hands_api::grants))
         .route("/grants/{id}", axum::routing::delete(hands_api::revoke))

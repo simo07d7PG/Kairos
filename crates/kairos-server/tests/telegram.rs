@@ -33,7 +33,10 @@ use kairos_llm::{
 };
 use kairos_server::{AppState, TaskManager, router};
 use kairos_tools::{
-    mcp::{ServerSpec, vault::MemoryVault},
+    mcp::{
+        ServerSpec,
+        vault::{MemoryVault, Vault},
+    },
     testing::{MailFixture, sent_mail, serve_mail},
 };
 use serde_json::{Value, json};
@@ -201,6 +204,11 @@ impl Drop for Fixture {
 
 impl Fixture {
     async fn new() -> Self {
+        Self::with(true).await
+    }
+
+    /// With Telegram switched on (`[telegram] enabled`) or off.
+    async fn with(enabled: bool) -> Self {
         let lanes = Arc::new(Lanes::default());
         let script = lanes.clone();
         let server = MockServer::start_with(move |body, _| {
@@ -217,7 +225,8 @@ impl Fixture {
         let temp = tempfile::tempdir().expect("temp dir");
         let (bot_url, bot) = start_bot().await;
         let vault = Arc::new(MemoryVault::new());
-        let (app, state, loops) = start(temp.path(), &server, &bot_url, vault.clone()).await;
+        let (app, state, loops) =
+            start(temp.path(), &server, &bot_url, vault.clone(), enabled).await;
         Self { temp, server, lanes, app, state, loops, bot, bot_url, vault }
     }
 
@@ -227,7 +236,7 @@ impl Fixture {
             task.abort();
         }
         let (app, state, loops) =
-            start(self.temp.path(), &self.server, &self.bot_url, self.vault.clone()).await;
+            start(self.temp.path(), &self.server, &self.bot_url, self.vault.clone(), true).await;
         self.app = app;
         self.state = state;
         self.loops = loops;
@@ -296,6 +305,7 @@ async fn start(
     server: &MockServer,
     bot: &str,
     vault: Arc<MemoryVault>,
+    enabled: bool,
 ) -> (Router, AppState, Vec<JoinHandle<()>>) {
     let base_url = server.base_url.clone();
     let dirs = DataDirs::new(root.join("data"));
@@ -304,6 +314,8 @@ async fn start(
     fs::create_dir_all(&workdir).expect("workdir");
     let mut config = Config::default();
     config.mcp.windows_registry = false;
+    // Telegram is off unless the config turns it on; these tests turn it on.
+    config.telegram.enabled = enabled;
     let connections = Connections::new(&config, Arc::new(MemoryVault::new()));
     let (near, far) = tokio::io::duplex(64 * 1024);
     let fixture = MailFixture { sent_log: root.join("mail.jsonl"), page: "x".to_owned() };
@@ -326,6 +338,7 @@ async fn start(
         }),
     )
     .with_telegram(vault, bot)
+    .with_config(config, root.join("cfg").join("config.toml"))
     // The PC cannot tell idle time here, and nobody looks at the page: he is away.
     .with_idle_probe(Arc::new(|| None));
     let state = AppState::new(manager, TOKEN.to_owned());
@@ -387,7 +400,6 @@ async fn the_token_stays_in_the_store_and_one_private_chat_pairs_with_the_code()
     assert_eq!(status, StatusCode::OK, "{view}");
     assert_eq!(view["bot"], "kairos_test_bot");
     assert!(!view.to_string().contains(BOT_TOKEN), "never echoed");
-    use kairos_tools::mcp::vault::Vault;
     assert_eq!(fixture.vault.get("telegram-bot-token").expect("vault").as_deref(), Some(BOT_TOKEN));
     // Pairing needs his acknowledgement that the text leaves the PC.
     let (status, _) =
@@ -677,4 +689,51 @@ async fn the_long_poll_ends_promptly_at_shutdown() {
         "the scheduler and Telegram ended"
     );
     assert!(started.elapsed() < Duration::from_secs(2), "{:?}", started.elapsed());
+}
+
+#[tokio::test]
+async fn with_the_switch_off_nothing_reaches_telegram_and_the_api_refuses() {
+    let fixture = Fixture::with(false).await;
+    // A token and a pairing from when it was on are left alone, and not used.
+    fixture
+        .vault
+        .set("telegram-bot-token", "123456789:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw")
+        .expect("token");
+    fs::write(
+        fixture.temp.path().join("data").join("telegram.json"),
+        json!({"chat_id": 4242, "name": "대표", "at": "2026-11-20T09:00:00+09:00"}).to_string(),
+    )
+    .expect("pairing");
+    fixture.state.tasks().telegram().set_enabled(false);
+    let (status, view) = api(&fixture.app, "GET", "/api/telegram", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!((view["enabled"].as_bool(), view["token"].as_bool()), (Some(false), Some(false)));
+    for (method, path, body) in [
+        (
+            "PUT",
+            "/api/telegram/token",
+            Some(json!({"token": "123456789:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw"})),
+        ),
+        ("DELETE", "/api/telegram/token", None),
+        ("POST", "/api/telegram/pair", Some(json!({"acknowledged": true}))),
+        ("DELETE", "/api/telegram/pair", None),
+        ("POST", "/api/telegram/test-card", None),
+    ] {
+        let (status, refused) = api(&fixture.app, method, path, body).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{method} {path}");
+        assert!(refused["error"].as_str().unwrap_or("").contains("꺼져 있어요"), "{refused}");
+    }
+    // A card while he is away: it waits in the app, nothing goes out.
+    fixture.desk(vec![send_mail("toolu_send"), done("보내도 될지 여쭤볼게요.")]);
+    fixture
+        .api("POST", "/api/thread/messages", Some(json!({"text": "세무사님께 자료 보내줘"})))
+        .await;
+    fixture
+        .until("the card", |e| e.iter().any(|x| x["event"]["type"] == "approval_requested"))
+        .await;
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    for method in ["getUpdates", "getMe", "sendMessage"] {
+        assert!(fixture.bot.calls(method).is_empty(), "{method} was called");
+    }
+    assert!(fixture.vault.get("telegram-bot-token").expect("vault").is_some(), "left alone");
 }

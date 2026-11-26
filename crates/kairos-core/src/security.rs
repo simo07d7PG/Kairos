@@ -39,6 +39,7 @@ pub fn watched(dirs: &DataDirs, config_file: Option<&Path>) -> Vec<(Kind, PathBu
         (Kind::Schedules, dirs.root.join(followups::FILE)),
         (Kind::Skills, dirs.skills.clone()),
         (Kind::Memory, dirs.memories.clone()),
+        (Kind::Memory, dirs.root.join(crate::memory::PROFILE_FILE)),
     ];
     if let Some(file) = config_file {
         list.push((Kind::Config, file.to_path_buf()));
@@ -151,10 +152,19 @@ mod tests {
         let kinds: Vec<Kind> = list.iter().map(|(k, _)| *k).collect();
         assert_eq!(
             kinds,
-            [Kind::Rules, Kind::Rules, Kind::Schedules, Kind::Skills, Kind::Memory, Kind::Config]
+            [
+                Kind::Rules,
+                Kind::Rules,
+                Kind::Schedules,
+                Kind::Skills,
+                Kind::Memory,
+                Kind::Memory,
+                Kind::Config
+            ]
         );
         assert!(list.iter().any(|(_, path)| path.ends_with(TELEGRAM_FILE)));
         assert!(list.iter().any(|(_, path)| path.ends_with(followups::FILE)));
-        assert_eq!(watched(&dirs, None).len(), 5);
+        assert!(list.iter().any(|(_, path)| path.ends_with(crate::memory::PROFILE_FILE)));
+        assert_eq!(watched(&dirs, None).len(), 6);
     }
 }

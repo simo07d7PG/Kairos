@@ -46,8 +46,8 @@ pub(crate) fn task_event(event: AgentEvent<'_>) -> Option<TaskEvent> {
         AgentEvent::Waiting { reason } => TaskEvent::Waiting { reason: reason.to_owned() },
         AgentEvent::Screenshot { .. } => return None,
         AgentEvent::Plan { steps } => TaskEvent::Plan { steps: plan_of(steps) },
-        // Drawn by the host from the stored promise.
-        AgentEvent::Promise { .. } => return None,
+        // Drawn by the host from the stored promise or line.
+        AgentEvent::Promise { .. } | AgentEvent::Remembered { .. } => return None,
         AgentEvent::Tamper { id, kind, files, can_restore } => {
             TaskEvent::Tamper { id, kind: kind.to_owned(), files: files.to_vec(), can_restore }
         }
@@ -259,8 +259,13 @@ impl Host for JobHost {
                     Some(&self.job_id()),
                     crate::followups::promise_event(&item, "made"),
                 );
+                self.manager.journal_promise(&item, "made");
                 self.manager.state_changed();
             }
+            return;
+        }
+        if let AgentEvent::Remembered { id, action } = event {
+            self.manager.draw_remembered(Speaker::Job, Some(&self.job_id()), id, action, None);
             return;
         }
         if let AgentEvent::Screenshot { file, dropped, .. } = event {
@@ -303,6 +308,14 @@ impl Host for JobHost {
 
     fn pause_requested(&self) -> bool {
         self.entry.lock().pause
+    }
+
+    fn thread_seq(&self) -> Option<u64> {
+        self.manager.thread().last_owner_seq()
+    }
+
+    fn thread_docs(&self) -> Vec<kairos_core::recall::Doc> {
+        self.manager.thread().docs(None)
     }
 
     fn task_rules(&self) -> Vec<RuleSpec> {
@@ -385,6 +398,10 @@ pub(crate) struct DeskHost {
     pub wake: u64,
     /// What the owner said last in this wake (with its attachments), for `tell_job`.
     pub latest: Mutex<Option<(String, Vec<AttachmentInfo>)>>,
+    /// The thread entry of his newest message in this wake.
+    pub seq: Mutex<Option<u64>>,
+    /// What the records hold about his message, for the now-block.
+    pub recall: Vec<String>,
 }
 
 impl DeskHost {
@@ -398,8 +415,13 @@ impl Host for DeskHost {
         if let AgentEvent::Promise { id } = event {
             if let Some(item) = self.manager.followups().get(id) {
                 self.record(crate::followups::promise_event(&item, "made"));
+                self.manager.journal_promise(&item, "made");
                 self.manager.state_changed();
             }
+            return;
+        }
+        if let AgentEvent::Remembered { id, action } = event {
+            self.manager.draw_remembered(Speaker::Desk, None, id, action, None);
             return;
         }
         if let Some(event) = task_event(event) {
@@ -456,9 +478,10 @@ impl Host for DeskHost {
             .take_owner_messages(self.wake)
             .into_iter()
             .filter_map(|wake| match wake.kind {
-                crate::wake::WakeKind::Owner { text, attachments, .. } => {
+                crate::wake::WakeKind::Owner { seq, text, attachments, .. } => {
                     *self.latest.lock().unwrap_or_else(PoisonError::into_inner) =
                         Some((text.clone(), attachments.clone()));
+                    *self.seq.lock().unwrap_or_else(PoisonError::into_inner) = Some(seq);
                     let files = attachments::describe(self.manager.thread().dir(), &attachments);
                     let mut content = vec![Block::text(&text)];
                     content.extend(attachments::claude_content(&files));
@@ -474,7 +497,18 @@ impl Host for DeskHost {
     }
 
     fn situation(&self) -> Vec<String> {
-        self.manager.situation()
+        let mut lines = self.manager.situation();
+        lines.extend(self.manager.onboarding_lines());
+        lines.extend(self.recall.iter().cloned());
+        lines
+    }
+
+    fn thread_seq(&self) -> Option<u64> {
+        *self.seq.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn thread_docs(&self) -> Vec<kairos_core::recall::Doc> {
+        self.manager.thread().docs(None)
     }
 
     fn start_job(&self, goal: &str, done_when: &str) -> Result<String, String> {

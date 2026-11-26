@@ -519,7 +519,7 @@ async fn recommended_entries_check_their_prerequisites() {
         .clone();
     assert_eq!(browser["ready"], false);
     assert_eq!(browser["needs"], "Node.js 20 이상");
-    assert!(browser["problem"].as_str().expect("problem").contains("설치되어 있지 않습니다"));
+    assert!(browser["problem"].as_str().expect("problem").contains("설치되어 있지 않아요"));
     assert_eq!(browser["command"], "npx");
     assert_eq!(browser["args"], json!(["-y", "@playwright/mcp@latest"]));
     // Remote entries need nothing.

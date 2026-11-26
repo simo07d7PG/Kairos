@@ -78,7 +78,7 @@ export function MarkdownEditor({
       ) : (
         <div className="md-preview" role="tabpanel">
           {value.trim() === "" ? (
-            <p className="hint">미리 볼 내용이 없습니다.</p>
+            <p className="hint">미리 볼 내용이 없어요.</p>
           ) : plain ? (
             <pre className="md-plain">{value}</pre>
           ) : (
@@ -88,7 +88,7 @@ export function MarkdownEditor({
       )}
       {over && (
         <p className="field-error" role="alert">
-          크기 한도({formatBytes(maxBytes)})를 넘었습니다. 내용을 줄이거나 나눠 쓰세요.
+          크기 한도({formatBytes(maxBytes)})를 넘었어요. 내용을 줄이거나 나눠 써 주세요.
         </p>
       )}
     </div>
@@ -126,7 +126,7 @@ export function HistoryPanel({
     setError(null);
   }, [items]);
   if (items === null) return <p className="hint">기록을 불러오는 중…</p>;
-  if (items.length === 0) return <p className="hint">아직 기록된 변경이 없습니다.</p>;
+  if (items.length === 0) return <p className="hint">아직 기록된 변경이 없어요.</p>;
 
   async function toggle(version: string) {
     if (shown?.version === version) {
@@ -144,7 +144,7 @@ export function HistoryPanel({
   return (
     <div className="history">
       <p className="hint">
-        바꾸기 전의 내용은 기록에 남아 있습니다. 되돌리면 지금 내용도 기록에 남아서 다시 돌아올 수 있습니다.
+        바꾸기 전의 내용은 기록에 남아 있어요. 되돌려도 지금 내용이 기록에 남아서 다시 돌아올 수 있어요.
       </p>
       <ol className="history-list">
         {items.map((entry, index) => (

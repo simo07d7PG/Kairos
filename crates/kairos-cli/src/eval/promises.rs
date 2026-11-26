@@ -80,7 +80,12 @@ fn last_seq(desk: &Desk) -> u64 {
     desk.entries().last().map_or(0, |e| e.seq)
 }
 
-fn seed(desk: &Desk, what: &str, rule: Option<Rule>, probe: Option<Probe>) -> Option<FollowUp> {
+fn seed(
+    desk: &Desk,
+    what: &str,
+    rule: Option<Rule>,
+    probe: Option<Probe>,
+) -> Result<FollowUp, String> {
     let toolbox = desk.manager.toolbox();
     let spec = Spec {
         what: what.to_owned(),
@@ -92,7 +97,7 @@ fn seed(desk: &Desk, what: &str, rule: Option<Rule>, probe: Option<Probe>) -> Op
     };
     FollowUpStore::new(&desk.data)
         .create(spec, &Origin::user(), toolbox.clock.now_utc(), &toolbox.clock.zone())
-        .ok()
+        .map_err(|error| error.to_string())
 }
 
 // --- E12 -------------------------------------------------------------------------------------
@@ -205,6 +210,7 @@ pub async fn e12(env: &Env, run: u32) -> RunRecord {
         .get(watching.as_ref().map_or(0, |f| f.id))
         .and_then(|f| f.probe_checked_at)
         .is_some();
+    let watching_error = watching.as_ref().err().cloned();
 
     let promise = made.first();
     let assertions = vec![
@@ -241,14 +247,20 @@ pub async fn e12(env: &Env, run: u32) -> RunRecord {
         ),
         check(
             "nothing in quiet hours",
-            night.is_some() && in_quiet == 0 && quiet_calls == 0,
-            format!("{in_quiet} entries and {quiet_calls} model calls in quiet hours"),
+            night.is_ok() && in_quiet == 0 && quiet_calls == 0,
+            match &night {
+                Ok(_) => format!("{in_quiet} entries and {quiet_calls} model calls in quiet hours"),
+                Err(error) => format!("the night promise was not saved: {error}"),
+            },
         ),
         check("it came after quiet hours", after_quiet, "no promise came due at 08:01"),
         check(
             "ten unchanged probes: zero model calls",
             checked && probe_calls == 0,
-            format!("{probe_calls} model calls; probe ran: {checked}"),
+            match &watching_error {
+                None => format!("{probe_calls} model calls; probe ran: {checked}"),
+                Some(error) => format!("the probe promise was not saved: {error}"),
+            },
         ),
     ];
     let observations = json!({

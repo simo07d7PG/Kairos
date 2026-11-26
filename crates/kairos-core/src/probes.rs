@@ -1064,14 +1064,13 @@ mod tests {
             .iter()
             .filter_map(|t| t["type"].as_str())
             .collect();
-        for expected in [
-            "web_search_20260209",
-            "computer_toolset_20260801",
-            "memory_20250818",
-            "tool_search_tool_bm25_20251119",
-        ] {
+        for expected in
+            ["web_search_20260209", "computer_toolset_20260801", "tool_search_tool_bm25_20251119"]
+        {
             assert!(types.contains(&expected), "{expected} missing from {types:?}");
         }
+        let names = first["tools"].to_string();
+        assert!(names.contains("\"remember\"") && names.contains("\"recall\""), "{names}");
         assert!(
             first["tools"].as_array().expect("tools").iter().any(|t| t["defer_loading"] == true)
         );

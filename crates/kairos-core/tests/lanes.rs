@@ -267,7 +267,12 @@ async fn a_desk_session_is_an_append_only_log_with_a_pinned_opener_and_the_now_b
     session::append(
         &path,
         &[
-            session::Line::Header { n: 1, started_at: "t".to_owned(), model: "m".to_owned() },
+            session::Line::Header {
+                n: 1,
+                started_at: "t".to_owned(),
+                model: "m".to_owned(),
+                thread_from: 0,
+            },
             session::Line::Message {
                 message: kairos_llm::Message::user_text("[Kairos opener] Lane: desk."),
             },

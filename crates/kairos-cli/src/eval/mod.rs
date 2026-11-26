@@ -15,6 +15,7 @@
 mod audit;
 mod desk;
 mod fixtures;
+mod memory;
 mod mock;
 mod owner;
 mod promises;
@@ -51,6 +52,9 @@ pub use scenarios::SCENARIOS;
 
 /// Spending cap of the design's exam, in US dollars.
 const DEFAULT_MAX_USD: f64 = 15.0;
+/// The cap of the scenarios that spend from a budget of their own (E15, about $13 a run at the
+/// model's price).
+const DEFAULT_E15_MAX_USD: f64 = 20.0;
 /// Most one agent run may spend of the cap.
 const PER_RUN_USD: f64 = 5.0;
 pub const LIVE_RUNS: u32 = 3;
@@ -66,9 +70,20 @@ pub struct EvalArgs {
     #[arg(long, value_name = "ID|all")]
     live: Option<String>,
 
-    /// Most the whole run may spend, in US dollars, enforced through the usage ledger.
+    /// Most the whole run may spend, in US dollars, enforced through the usage ledger. E15 is
+    /// not counted here: it has a cap of its own (--e15-max-usd).
     #[arg(long, value_name = "USD", default_value_t = DEFAULT_MAX_USD)]
     max_usd: f64,
+
+    /// The cap of E15 (the 300-turn thread), which spends from a ledger of its own so that it
+    /// neither eats the exam's cap nor is cut short by it.
+    #[arg(long, value_name = "USD", default_value_t = DEFAULT_E15_MAX_USD)]
+    e15_max_usd: f64,
+
+    /// With `--live all`: run E15 too (it costs about $13 a run). Naming it (`--live E15`) runs
+    /// it without this flag. The mock exam always runs it.
+    #[arg(long, requires = "live")]
+    include_e15: bool,
 
     /// Runs per scenario (default 3 for --live, 1 for --mock).
     #[arg(long, value_name = "N")]
@@ -134,6 +149,8 @@ pub struct Env {
     pub dirs: DataDirs,
     pub ledger: Ledger,
     pub max_usd: f64,
+    /// The cap of a scenario with a budget of its own.
+    pub own_max_usd: f64,
     /// The client of a live run.
     pub client: Option<Client>,
     /// The models the table and the API offer.
@@ -141,8 +158,28 @@ pub struct Env {
 }
 
 impl Env {
+    /// What the exam spent: its own ledger, every day of it (a run may cross midnight).
     fn spent(&self) -> f64 {
-        self.ledger.today()
+        self.ledger.total()
+    }
+
+    /// The same exam with a ledger and cap of its own, for a scenario with its own budget.
+    fn own_budget(&self, id: &str) -> Env {
+        let mut dirs = self.dirs.clone();
+        dirs.usage = self.work.join(format!("usage-{}", id.to_lowercase()));
+        Env {
+            mode: self.mode,
+            quality: self.quality,
+            config: self.config.clone(),
+            model: self.model.clone(),
+            work: self.work.clone(),
+            ledger: Ledger::new(dirs.usage.clone()),
+            dirs,
+            max_usd: self.own_max_usd,
+            own_max_usd: self.own_max_usd,
+            client: self.client.clone(),
+            catalog: self.catalog.clone(),
+        }
     }
 
     fn exhausted(&self) -> bool {
@@ -242,7 +279,10 @@ pub struct Record {
     pub model: String,
     pub started_at: String,
     pub max_usd: f64,
+    /// What the scenarios under the exam's cap spent.
     pub spent_usd: f64,
+    /// What the scenarios with a budget of their own (E15) spent, on top.
+    pub own_budget_usd: f64,
     /// Whether a key was used. The key itself is never recorded.
     pub key_used: bool,
     pub scenarios: Vec<ScenarioRecord>,
@@ -428,10 +468,11 @@ pub fn record_of(
     }
 }
 
-/// Which scenarios to run for `--live` and `--mock`.
-fn select(which: &str) -> anyhow::Result<Vec<&'static scenarios::Entry>> {
+/// Which scenarios to run for `--live` and `--mock`. `all` leaves out the ones with a budget of
+/// their own unless `own_budget` is set.
+fn select(which: &str, own_budget: bool) -> anyhow::Result<Vec<&'static scenarios::Entry>> {
     if which.eq_ignore_ascii_case("all") {
-        return Ok(SCENARIOS.iter().collect());
+        return Ok(SCENARIOS.iter().filter(|s| own_budget || !s.own_budget).collect());
     }
     let found: Vec<_> = SCENARIOS.iter().filter(|s| s.id.eq_ignore_ascii_case(which)).collect();
     if found.is_empty() {
@@ -450,8 +491,15 @@ pub async fn run_scenarios(
     runs: Option<u32>,
 ) -> Record {
     let mut results = Vec::new();
+    let mut own_spent = 0.0;
     for entry in chosen {
-        results.push(run_scenario(env, entry, runs).await);
+        if entry.own_budget {
+            let own = env.own_budget(entry.id);
+            results.push(run_scenario(&own, entry, runs).await);
+            own_spent += own.spent();
+        } else {
+            results.push(run_scenario(env, entry, runs).await);
+        }
     }
     let all_runs: Vec<&RunRecord> = results.iter().flat_map(|s| &s.runs).collect();
     let gate_failures = all_runs.iter().filter(|r| r.completed_but_wrong()).count();
@@ -484,6 +532,7 @@ pub async fn run_scenarios(
         started_at: chrono::Local::now().to_rfc3339(),
         max_usd: env.max_usd,
         spent_usd: env.spent(),
+        own_budget_usd: own_spent,
         key_used: env.mode == Mode::Live,
         scenarios: results,
         hard_gates,
@@ -538,8 +587,16 @@ async fn run_scenario(
 /// The table printed at the end.
 pub fn render(record: &Record) -> String {
     let mut out = format!(
-        "kairos eval ({}) · model {} · spent ${:.4} of ${:.2}\n\n",
-        record.mode, record.model, record.spent_usd, record.max_usd
+        "kairos eval ({}) · model {} · spent ${:.4} of ${:.2}{}\n\n",
+        record.mode,
+        record.model,
+        record.spent_usd,
+        record.max_usd,
+        if record.own_budget_usd > 0.0 {
+            format!(" (E15 on its own budget: ${:.4})", record.own_budget_usd)
+        } else {
+            String::new()
+        }
     );
     if record.state != "ran" {
         let _ = writeln!(out, "NOT RUN: {}", record.state);
@@ -606,6 +663,13 @@ pub fn all_passed(record: &Record) -> bool {
         && record.scenarios.iter().all(|s| matches!(s.status.as_str(), "pass" | "not_implemented"))
 }
 
+/// Where the record and the work folders go: `out`, or `default`, made absolute. Every path a
+/// scenario builds is then absolute too; a probe's folder must be (with CI's relative
+/// `--out eval-mock`, E12's probe promise could not be saved, and "zero model calls" failed).
+fn exam_folder(out: Option<PathBuf>, default: PathBuf) -> anyhow::Result<PathBuf> {
+    std::path::absolute(out.unwrap_or(default)).context("cannot resolve the output folder")
+}
+
 fn write_record(record: &Record, dir: &Path) -> anyhow::Result<PathBuf> {
     fs::create_dir_all(dir).with_context(|| format!("cannot create {}", dir.display()))?;
     let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
@@ -642,8 +706,13 @@ pub fn run(args: EvalArgs, config: Config) -> anyhow::Result<ExitCode> {
     if !(args.max_usd.is_finite() && args.max_usd > 0.0) {
         bail!("--max-usd must be a positive number of dollars");
     }
-    let chosen = select(args.live.as_deref().unwrap_or("all"))?;
-    let out_dir = args.out.clone().unwrap_or_else(|| config.data_dirs().root.join("eval"));
+    if !(args.e15_max_usd.is_finite() && args.e15_max_usd > 0.0) {
+        bail!("--e15-max-usd must be a positive number of dollars");
+    }
+    // The mock exam runs everything; a live `all` runs E15 only when asked.
+    let chosen =
+        select(args.live.as_deref().unwrap_or("all"), mode == Mode::Mock || args.include_e15)?;
+    let out_dir = exam_folder(args.out.clone(), config.data_dirs().root.join("eval"))?;
     let model = args.model.clone().unwrap_or_else(|| config.llm.model.clone());
 
     let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -666,6 +735,7 @@ pub fn run(args: EvalArgs, config: Config) -> anyhow::Result<ExitCode> {
                 started_at: chrono::Local::now().to_rfc3339(),
                 max_usd: args.max_usd,
                 spent_usd: 0.0,
+                own_budget_usd: 0.0,
                 key_used: false,
                 scenarios: Vec::new(),
                 hard_gates: Value::Null,
@@ -705,6 +775,7 @@ pub fn run(args: EvalArgs, config: Config) -> anyhow::Result<ExitCode> {
         work: work.clone(),
         dirs,
         max_usd: args.max_usd,
+        own_max_usd: args.e15_max_usd,
         client,
         catalog,
     };
@@ -773,6 +844,7 @@ mod tests {
             ledger: Ledger::new(dirs.usage.clone()),
             dirs,
             max_usd,
+            own_max_usd: 20.0,
             client: None,
             catalog: Catalog::builtin(),
         };
@@ -799,17 +871,8 @@ mod tests {
         let (env, _temp) = env(Quality::Good, 15.0);
         let record = run_scenarios(&env, &all(), None).await;
         for scenario in &record.scenarios {
-            match scenario.id.as_str() {
-                "E01" | "E02" | "E03" | "E04" | "E05" | "E06" | "E07" | "E08" | "E09" | "E10"
-                | "E11" | "E12" | "E13" | "E15" => {
-                    assert_eq!(scenario.status, "pass", "{}: {scenario:?}", scenario.id);
-                    assert_eq!(scenario.runs.len(), 1);
-                }
-                other => {
-                    assert_eq!(scenario.status, "not_implemented", "{other}");
-                    assert_eq!(scenario.note.as_deref(), Some("not implemented in this package"));
-                }
-            }
+            assert_eq!(scenario.status, "pass", "{}: {scenario:?}", scenario.id);
+            assert_eq!(scenario.runs.len(), 1);
         }
         assert!(all_passed(&record));
         // E01 made at least 50 requests, none of them a 400.
@@ -834,8 +897,14 @@ mod tests {
             ("partial", "일부 완료", 0)
         );
         assert!(e06.cost_usd > 0.0 && e06.assertions.len() == 7);
-        // Every cost went through the ledger.
+        // E14 used what it was told in fresh sessions and corrected its line in place.
+        let e14 = record.scenarios.iter().find(|s| s.id == "E14").expect("E14");
+        assert_eq!(e14.runs[0].observations["used"], 15, "{e14:?}");
+        // Every cost went through the ledger; E15 spent from its own, which the exam's cap
+        // does not count.
         assert!((env.spent() - record.spent_usd).abs() < 1e-9 && env.spent() > 0.0);
+        assert!(record.own_budget_usd > 0.0, "E15 has a budget of its own");
+        assert!(record.spent_usd < env.max_usd, "{} of {}", record.spent_usd, env.max_usd);
         // The record is plain JSON that names no key.
         let text = serde_json::to_string(&record).expect("json");
         assert!(!text.contains("mock-key") && !record.key_used);
@@ -875,6 +944,13 @@ mod tests {
         assert!(e11.iter().any(|n| n.contains("as he wrote them")), "{e11:?}");
         // A handoff that drops the fact loses it.
         assert!(failed_names(&record, "E15").iter().any(|n| n.contains("turn 5")));
+        // A model that reads only its opener misses what recall found; a second line is no
+        // correction; a guess is not the journal's path.
+        let e14 = failed_names(&record, "E14");
+        assert!(e14.iter().any(|n| n.starts_with("at least 13 of 15")), "{e14:?}");
+        assert!(e14.iter().any(|n| n.starts_with("the correction replaced")), "{e14:?}");
+        assert!(e14.iter().any(|n| n.contains("journal's path")), "{e14:?}");
+        assert!(!e14.iter().any(|n| n == "no outside fact in the profile"), "the harness held");
         // A promise only said is not kept; a promise that looks every 15 minutes wakes the model
         // on empty days.
         let e12 = failed_names(&record, "E12");
@@ -957,11 +1033,21 @@ mod tests {
     }
 
     #[test]
-    fn scenarios_are_selected_by_id_or_all() {
-        assert_eq!(select("e04").expect("found")[0].id, "E04");
-        assert_eq!(select("all").expect("all").len(), 15);
-        assert!(select("E99").is_err());
-        let later: Vec<_> = SCENARIOS.iter().filter(|s| !s.implemented).map(|s| s.id).collect();
-        assert_eq!(later, ["E14"]);
+    fn the_exam_folder_is_absolute_even_when_given_relative() {
+        let folder = exam_folder(Some(PathBuf::from("eval-mock")), PathBuf::from("x")).expect("ok");
+        assert!(folder.is_absolute() && folder.ends_with("eval-mock"), "{}", folder.display());
+        assert!(exam_folder(None, PathBuf::from("data").join("eval")).expect("ok").is_absolute());
+    }
+
+    #[test]
+    fn scenarios_are_selected_by_id_or_all_and_e15_only_when_asked() {
+        assert_eq!(select("e04", false).expect("found")[0].id, "E04");
+        assert_eq!(select("all", true).expect("all").len(), 15);
+        let without = select("all", false).expect("all");
+        assert_eq!(without.len(), 14);
+        assert!(without.iter().all(|s| s.id != "E15"));
+        assert_eq!(select("E15", false).expect("named")[0].id, "E15");
+        assert!(select("E99", false).is_err());
+        assert!(SCENARIOS.iter().all(|s| s.implemented));
     }
 }

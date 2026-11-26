@@ -1,7 +1,7 @@
 //! What wakes the desk: `wake.jsonl` in the data directory, one consumer.
 //!
 //! An owner's message, a job's report, an answered card, a promise that came due, a change a
-//! promise's probe saw, his first presence of the day. Each is written before anything acts on it and marked done only after
+//! promise's probe saw, his first presence of the day, a step of the first run, a note. Each is written before anything acts on it and marked done only after
 //! the desk has handled it, so a wake survives a restart and is handled once.
 
 use std::{
@@ -55,6 +55,10 @@ pub enum WakeKind {
     Probe { followup: String, what: String, change: String },
     /// He is at the PC for the first time today; `text` says what happened since.
     FirstPresence { text: String },
+    /// A step of the first run (`onboarding.rs`): the desk speaks.
+    Onboarding { text: String },
+    /// Something the desk should know, without a turn (his change on the 기억 screen).
+    Noted { text: String },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

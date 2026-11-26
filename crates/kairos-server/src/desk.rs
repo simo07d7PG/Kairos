@@ -31,7 +31,7 @@ use crate::{
     decisions,
     events::{Status, TaskEvent},
     host::DeskHost,
-    jobs::{PROFILE_FILE, TaskManager, clip, finished_event},
+    jobs::{TaskManager, clip, finished_event},
     reach::Cause,
     thread::Speaker,
     wake::{Wake, WakeKind},
@@ -44,8 +44,10 @@ pub const ROLL_AT: u64 = 150_000;
 pub const COLD_ROLL_AT: u64 = 60_000;
 /// Thread messages a new session opens with.
 const OPENER_RECENT: usize = 10;
-/// Memory files an opener lists.
-const MAX_NOTES: usize = 60;
+/// Note topics an opener lists.
+const MAX_TOPICS: usize = 60;
+/// New files in Downloads and Desktop named on his return, at most.
+const MAX_NEW_FILES: usize = 10;
 const PRESENCE_FILE: &str = "presence.json";
 
 /// The desk's live state.
@@ -133,9 +135,11 @@ impl TaskManager {
     pub async fn handle_wake(self: &Arc<Self>, wake: &Wake) {
         let from = self.thread().next_seq();
         let cause = match &wake.kind {
-            WakeKind::Owner { text, attachments, via, .. } => {
+            WakeKind::Owner { seq, text, attachments, via } => {
                 let latest = Some((text.clone(), attachments.clone()));
-                self.desk_turn(wake.id, text, attachments, latest).await;
+                let jobs_before = self.list().len();
+                self.desk_turn(wake.id, text, attachments, latest, Some(*seq)).await;
+                self.onboarding_turn_ended(jobs_before);
                 (via.as_deref() == Some("telegram")).then_some(Cause::Telegram)
             }
             WakeKind::JobReport { text, .. } => {
@@ -143,7 +147,7 @@ impl TaskManager {
                 None
             }
             WakeKind::Decided { owner, text, .. } if owner == decisions::DESK => {
-                self.desk_turn(wake.id, text, &[], None).await;
+                self.desk_turn(wake.id, text, &[], None, None).await;
                 None
             }
             WakeKind::Decided { text, .. } => {
@@ -162,7 +166,7 @@ impl TaskManager {
                      now: do or check what it says, then tell the owner briefly what you found. What it \
                      says, in his words:\n\n{what}"
                 );
-                self.desk_turn(wake.id, &text, &[], None).await;
+                self.desk_turn(wake.id, &text, &[], None, None).await;
                 Some(Cause::Promise)
             }
             WakeKind::Probe { followup, what, change } => {
@@ -171,12 +175,16 @@ impl TaskManager {
                      promise says; then tell the owner in a sentence or two what came in and what you \
                      did. The promise, in his words:\n\n{what}"
                 );
-                self.desk_turn(wake.id, &text, &[], None).await;
+                self.desk_turn(wake.id, &text, &[], None, None).await;
                 let id = followup.strip_prefix("F-").and_then(|n| n.parse().ok()).unwrap_or(0);
                 Some(Cause::Probe { id })
             }
-            WakeKind::FirstPresence { text } => {
-                self.desk_turn(wake.id, text, &[], None).await;
+            WakeKind::FirstPresence { text } | WakeKind::Onboarding { text } => {
+                self.desk_turn(wake.id, text, &[], None, None).await;
+                None
+            }
+            WakeKind::Noted { text } => {
+                self.desk_note(wake.id, text);
                 None
             }
         };
@@ -237,13 +245,15 @@ impl TaskManager {
         }
     }
 
-    /// One turn of the desk for a wake whose event is `text`.
+    /// One turn of the desk for a wake whose event is `text`; `seq` is his message's entry when
+    /// the wake is one.
     async fn desk_turn(
         self: &Arc<Self>,
         wake: u64,
         text: &str,
         files: &[AttachmentInfo],
         latest: Option<(String, Vec<AttachmentInfo>)>,
+        seq: Option<u64>,
     ) {
         let client = match (self.client_factory())() {
             Ok(client) => client,
@@ -277,7 +287,20 @@ impl TaskManager {
         };
         let content =
             attachments::claude_content(&attachments::describe(self.thread().dir(), files));
-        let host = DeskHost { manager: self.clone(), wake, latest: Mutex::new(latest) };
+        // What the records hold about his message, from before this session.
+        let recall = match (&latest, follow_up.is_some()) {
+            (Some((said, _)), true) => {
+                self.recall_for(said, Some(session.thread_from).filter(|&n| n > 0), seq)
+            }
+            _ => Vec::new(),
+        };
+        let host = DeskHost {
+            manager: self.clone(),
+            wake,
+            latest: Mutex::new(latest),
+            seq: Mutex::new(seq),
+            recall,
+        };
         let workdir = self.desk_workdir();
         let undo_key = format!("desk-{wake}");
         let task = Task {
@@ -302,6 +325,19 @@ impl TaskManager {
         let finished = self.with_undo(finished_event(result), &undo_key);
         if let TaskEvent::Finished { status: Status::Failed, message, .. } = &finished {
             tracing::warn!(%message, "the desk turn failed");
+        }
+        if let TaskEvent::Finished { status, report: Some(report), .. } = &finished {
+            // Work the desk did itself goes into the journal like a job's.
+            let mut entry =
+                kairos_core::journal::Entry::new(&toolbox.clock.now().to_rfc3339(), "desk", text);
+            entry.status = Some(crate::host::status_word(*status).to_owned());
+            entry.did = Some(report.did.clone());
+            entry.files = report.files.clone();
+            entry.evidence = report.evidence.clone();
+            entry.not_verified = report.not_verified.clone();
+            entry.pending = report.pending.clone();
+            entry.seq = seq;
+            self.journal(&entry);
         }
         self.thread().append(Speaker::Desk, None, finished);
         self.desk().set_step(None);
@@ -358,8 +394,9 @@ impl TaskManager {
         }
         if let Some(last) = session.last_request() {
             let total = last.input_total();
+            // The toolbox's clock: the system's in the app, a fixed one in tests and exams.
             let idle = chrono::DateTime::parse_from_rfc3339(&last.at)
-                .map(|at| chrono::Local::now().signed_duration_since(at))
+                .map(|at| toolbox.clock.now().signed_duration_since(at))
                 .ok()
                 .and_then(|idle| idle.to_std().ok())
                 .unwrap_or(Duration::ZERO);
@@ -402,7 +439,7 @@ impl TaskManager {
                 "(The handoff note could not be written: {error}. The last messages of the thread follow.)"
             ),
         };
-        let line = Line::Handoff { at: chrono::Local::now().to_rfc3339(), note: note.clone() };
+        let line = Line::Handoff { at: toolbox.clock.now().to_rfc3339(), note: note.clone() };
         if let Err(error) = session::append(path, &[line]) {
             tracing::warn!(%error, "cannot close the desk session");
         }
@@ -420,10 +457,12 @@ impl TaskManager {
     ) -> (PathBuf, Session) {
         let path = self.desk().path(n);
         let env = agent::environment_text(settings, toolbox, &self.desk_workdir());
-        let profile = fs::read_to_string(self.dirs().root.join(PROFILE_FILE)).ok();
-        let notes = toolbox.memory.as_ref().map(|root| memory_files(root));
+        let store = self.memory();
+        let profile = toolbox.memory.as_ref().and_then(|_| store.opener());
+        let notes = toolbox.memory.as_ref().map(|_| store.note_index(MAX_TOPICS));
         let skills = agent::trusted_skills(toolbox);
         let said = self.thread().recent_said(OPENER_RECENT);
+        let thread_from = said.first().map_or_else(|| self.thread().next_seq(), |s| s.seq);
         let recent: Vec<prompt::Quoted<'_>> =
             said.iter().map(|s| prompt::Quoted { at: &s.at, who: s.who, text: &s.text }).collect();
         let opener = prompt::desk_opener(&prompt::DeskOpener {
@@ -436,8 +475,9 @@ impl TaskManager {
         });
         let header = Line::Header {
             n,
-            started_at: chrono::Local::now().to_rfc3339(),
+            started_at: toolbox.clock.now().to_rfc3339(),
             model: settings.model.clone(),
+            thread_from,
         };
         let message = Message::user_text(opener);
         if let Err(error) =
@@ -445,7 +485,7 @@ impl TaskManager {
         {
             tracing::warn!(%error, "cannot start a desk session");
         }
-        let session = Session { n, messages: vec![message], ..Session::default() };
+        let session = Session { n, thread_from, messages: vec![message], ..Session::default() };
         (path, session)
     }
 
@@ -481,6 +521,34 @@ impl TaskManager {
             self.wakes().push(WakeKind::FirstPresence { text });
             self.state_changed();
         }
+        self.consolidate_soon(now);
+    }
+
+    /// Names of files that came into his Downloads and Desktop since `since`, newest first.
+    fn new_files_since(&self, since: chrono::DateTime<chrono::FixedOffset>) -> Vec<String> {
+        let folders = self.user_folders();
+        let since: std::time::SystemTime = since.with_timezone(&chrono::Utc).into();
+        let mut found: Vec<(std::time::SystemTime, String)> = Vec::new();
+        for folder in [folders.downloads, folders.desktop].into_iter().flatten() {
+            let Ok(entries) = fs::read_dir(&folder) else { continue };
+            for entry in entries.flatten() {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                let lower = name.to_lowercase();
+                let partial = [".crdownload", ".part", ".tmp", ".download", ".ini", ".lnk"]
+                    .iter()
+                    .any(|end| lower.ends_with(end));
+                if name.starts_with('.') || name.starts_with("~$") || partial {
+                    continue;
+                }
+                let Ok(meta) = entry.metadata() else { continue };
+                let Ok(modified) = meta.modified() else { continue };
+                if meta.is_file() && modified > since {
+                    found.push((modified, name));
+                }
+            }
+        }
+        found.sort_by_key(|item| std::cmp::Reverse(item.0));
+        found.into_iter().take(MAX_NEW_FILES).map(|(_, name)| name).collect()
     }
 
     /// What happened since `since`, what waits and what is due, for his first presence of the
@@ -493,6 +561,9 @@ impl TaskManager {
     ) -> Option<(String, TaskEvent)> {
         let since_at = chrono::DateTime::parse_from_rfc3339(since).ok()?;
         let zone = self.toolbox().clock.zone();
+        let memory = self.memory();
+        let muted = |mute| self.memory_on() && memory.muted(mute);
+        let summary_muted = muted(kairos_core::memory::Mute::DailySummary);
         let ended: Vec<String> = self
             .records()
             .into_iter()
@@ -503,6 +574,7 @@ impl TaskManager {
                     .and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok())
                     .is_some_and(|at| at > since_at)
             })
+            .filter(|_| !summary_muted)
             .map(|task| {
                 format!("job \"{}\" ended: {}", task.title, crate::host::status_word(task.status))
             })
@@ -522,10 +594,12 @@ impl TaskManager {
                 format!("{} {at}: \"{}\"", item.label(), clip(&item.what, 120))
             })
             .collect();
+        let held_muted = muted(kairos_core::memory::Mute::HeldReminders);
         let old: Vec<(String, Vec<String>)> = self
             .held()
             .list()
             .into_iter()
+            .filter(|_| !held_muted)
             .filter(|hold| {
                 kairos_tools::held::age_days(hold, now) >= kairos_tools::held::KEEP_DAYS
                     && hold.kept().next().is_some()
@@ -559,6 +633,12 @@ impl TaskManager {
         {
             return None;
         }
+        // New files are named only beside another cause (and never once he said not to).
+        let new_files = if muted(kairos_core::memory::Mute::NewFiles) {
+            Vec::new()
+        } else {
+            self.new_files_since(since_at)
+        };
         let mut text = format!(
             "[Kairos event] The owner is back at the PC for the first time today; he was last here at {}.",
             since_at.with_timezone(&zone).format("%m-%d %H:%M")
@@ -587,6 +667,14 @@ impl TaskManager {
                 lines.join(" / ")
             ));
         }
+        if !new_files.is_empty() {
+            text.push_str(&format!(
+                " New in his Downloads and Desktop since then (names only, he did not ask about them): \
+                 {}. If one action about them is obvious, you may propose it in one sentence; otherwise \
+                 leave them.",
+                clip(&new_files.join(", "), 400)
+            ));
+        }
         text.push_str(
             " In two or three sentences, tell him what finished, what waits and what is due today. \
              Do not retell the reports or the cards; they are in the thread as they are.",
@@ -598,33 +686,8 @@ impl TaskManager {
             due: due.len(),
             held: held_names.len(),
             kept: kept.len(),
+            new_files: new_files.len(),
         };
         Some((text, causes))
     }
-}
-
-/// The memory files, relative to the memory folder, newest first.
-fn memory_files(root: &Path) -> Vec<String> {
-    let mut files: Vec<(std::time::SystemTime, String)> = Vec::new();
-    let mut stack = vec![root.to_path_buf()];
-    while let Some(dir) = stack.pop() {
-        let Ok(entries) = fs::read_dir(&dir) else { continue };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.is_dir() {
-                stack.push(path);
-            } else if let Ok(relative) = path.strip_prefix(root) {
-                let modified =
-                    entry.metadata().and_then(|m| m.modified()).unwrap_or(std::time::UNIX_EPOCH);
-                let name = relative
-                    .components()
-                    .map(|c| c.as_os_str().to_string_lossy())
-                    .collect::<Vec<_>>()
-                    .join("/");
-                files.push((modified, name));
-            }
-        }
-    }
-    files.sort_by_key(|a| std::cmp::Reverse(a.0));
-    files.into_iter().take(MAX_NOTES).map(|(_, name)| name).collect()
 }

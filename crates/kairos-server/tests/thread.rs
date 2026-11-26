@@ -278,8 +278,10 @@ async fn a_message_gets_a_reply_with_its_time_and_the_desk_keeps_its_own_session
     }
     let seqs: Vec<u64> = entries.iter().map(|e| e["seq"].as_u64().expect("seq")).collect();
     assert!(seqs.windows(2).all(|w| w[0] < w[1]), "{seqs:?}");
-    // The thread is a file per month; the desk's conversation is a session of its own.
-    let month = chrono::Local::now().format("%Y-%m").to_string();
+    // Entries carry the toolbox's clock (fixed here), and the thread is a file per month of it;
+    // the desk's conversation is a session of its own.
+    assert!(entries.iter().all(|e| e["at"] == testing::MOMENT), "{entries:?}");
+    let month = testing::clock().now().format("%Y-%m").to_string();
     assert!(fixture.data().join("thread").join(format!("{month}.jsonl")).exists());
     let session = Session::load(&fixture.data().join("sessions").join("1.jsonl")).expect("session");
     let opener = session.messages[0].content[0].as_text().expect("opener");
@@ -716,6 +718,8 @@ fn promise(fixture: &Fixture, what: &str, at: &str) -> u64 {
 #[tokio::test]
 async fn a_promise_that_comes_due_wakes_the_desk_in_the_thread() {
     let fixture = Fixture::new().await;
+    // He is at the PC (input a moment ago), so a due promise interrupts with a toast.
+    fixture.state.tasks().set_idle_probe(Arc::new(|| Some(Duration::ZERO)));
     // The clock stands at Wednesday 14:32 in Seoul.
     let id = promise(&fixture, "세무사님 답장이 왔는지 봐줘", "2026-11-25T14:40");
     let (_, listed) = api(&fixture.app, "GET", "/api/followups", None).await;
@@ -760,6 +764,35 @@ async fn a_promise_that_comes_due_wakes_the_desk_in_the_thread() {
         !fixture.data().join("workspaces").read_dir().is_ok_and(|mut d| d.next().is_some()),
         "no separate conversation"
     );
+}
+
+#[tokio::test]
+async fn away_with_no_channel_a_due_promise_waits_for_his_return() {
+    let fixture = Fixture::new().await;
+    // Telegram is off (the default) and the PC cannot tell idle time: he counts as away.
+    let id = promise(&fixture, "세무사님 답장이 왔는지 봐줘", "2026-11-25T14:40");
+    let mut notable = fixture.state.tasks().activity().subscribe();
+    fixture.desk(vec![
+        done("세무사님 답이 아직 없어요."),
+        done("다시 오셨네요. 세무사님 답은 아직이에요."),
+    ]);
+    let now = testing::clock().now_utc();
+    fixture.state.tasks().followup_tick(now + chrono::Duration::minutes(9)).await;
+    fixture.until("the desk's word", |e| has_text(e, "desk", "세무사님 답이 아직 없어요.")).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let mut interrupted = false;
+    while let Ok(event) = notable.try_recv() {
+        interrupted |= event.kind == "proactive";
+    }
+    assert!(!interrupted, "no toast and nothing sent while he is away with no channel");
+    assert!(of(&fixture.entries().await, "host", "promise").iter().any(|e| e["event"]["id"] == id));
+    // His next first presence names the message that waited.
+    yesterday_presence(&fixture);
+    api(&fixture.app, "PUT", "/api/presence", Some(json!({"focused": true}))).await;
+    let entries = fixture
+        .until("the return", |e| has_text(e, "desk", "다시 오셨네요. 세무사님 답은 아직이에요."))
+        .await;
+    assert_eq!(of(&entries, "host", "returned")[0]["event"]["kept"], 1);
 }
 
 #[tokio::test]
@@ -1079,7 +1112,8 @@ async fn the_desk_session_rolls_over_with_a_handoff_note_at_the_bound() {
 async fn a_session_past_the_cold_bound_rolls_over_when_its_cache_has_gone() {
     let fixture = Fixture::new().await;
     let path = fixture.data().join("sessions").join("1.jsonl");
-    let old = (chrono::Local::now() - chrono::Duration::hours(3)).to_rfc3339();
+    // Three hours before the fixed clock: the cache has gone cold, whatever the real time.
+    let old = (testing::clock().now() - chrono::Duration::hours(3)).to_rfc3339();
     session::append(
         &path,
         &[
@@ -1087,6 +1121,7 @@ async fn a_session_past_the_cold_bound_rolls_over_when_its_cache_has_gone() {
                 n: 1,
                 started_at: old.clone(),
                 model: "claude-opus-5-5".to_owned(),
+                thread_from: 0,
             },
             session::Line::Message {
                 message: kairos_llm::Message::user_text(

@@ -20,8 +20,15 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Line {
-    /// The first line: which session, since when, on which model.
-    Header { n: u64, started_at: String, model: String },
+    /// The first line: which session, since when, on which model, and the first thread entry
+    /// its opener quotes (entries from there on are in the session; recall looks before it).
+    Header {
+        n: u64,
+        started_at: String,
+        model: String,
+        #[serde(default)]
+        thread_from: u64,
+    },
     /// A message added to the conversation.
     Message { message: Message },
     /// An earlier message changed.
@@ -67,6 +74,8 @@ pub struct Session {
     pub n: u64,
     pub started_at: String,
     pub model: String,
+    /// The first thread entry the session holds (0 in sessions of earlier versions).
+    pub thread_from: u64,
     pub messages: Vec<Message>,
     pub requests: Vec<Request>,
     pub wakes: Vec<u64>,
@@ -85,10 +94,11 @@ impl Session {
                 continue;
             };
             match line {
-                Line::Header { n, started_at, model } => {
+                Line::Header { n, started_at, model, thread_from } => {
                     session.n = n;
                     session.started_at = started_at;
                     session.model = model;
+                    session.thread_from = thread_from;
                 }
                 Line::Message { message } => session.messages.push(message),
                 Line::Replace { index, message } => {
@@ -159,10 +169,10 @@ pub fn record(path: &Path, saved: &mut Vec<Message>, now: &[Message]) -> io::Res
     Ok(())
 }
 
-/// The request line for `usage`.
-pub fn request_line(usage: &Usage, system_sha256: &str) -> Line {
+/// The request line for `usage`, made at `at` (RFC 3339, the run's clock).
+pub fn request_line(usage: &Usage, system_sha256: &str, at: &str) -> Line {
     Line::Request {
-        at: chrono::Local::now().to_rfc3339(),
+        at: at.to_owned(),
         input_tokens: usage.input_tokens,
         output_tokens: usage.output_tokens,
         cache_read_input_tokens: usage.cache_read_input_tokens,
@@ -181,8 +191,13 @@ mod tests {
     fn a_log_reads_back_its_messages_replacements_requests_and_handoff() {
         let dir = tempfile::tempdir().expect("temp dir");
         let path = dir.path().join("sessions").join("1.jsonl");
-        append(&path, &[Line::Header { n: 1, started_at: "t".to_owned(), model: "m".to_owned() }])
-            .expect("header");
+        let header = Line::Header {
+            n: 1,
+            started_at: "t".to_owned(),
+            model: "m".to_owned(),
+            thread_from: 4,
+        };
+        append(&path, &[header]).expect("header");
         let mut saved = Vec::new();
         let first = vec![Message::user_text("opener"), Message::assistant(vec![Block::text("a")])];
         record(&path, &mut saved, &first).expect("first");
@@ -195,7 +210,11 @@ mod tests {
         record(&path, &mut saved, &changed).expect("same");
         assert_eq!(fs::read_to_string(&path).expect("read"), before);
         let usage = Usage { input_tokens: 10, cache_read_input_tokens: 90, ..Usage::default() };
-        append(&path, &[request_line(&usage, "abc"), Line::Wake { id: 7 }]).expect("request");
+        append(
+            &path,
+            &[request_line(&usage, "abc", "2026-11-25T14:32:10+09:00"), Line::Wake { id: 7 }],
+        )
+        .expect("request");
         append(&path, &[Line::Handoff { at: "t".to_owned(), note: "note".to_owned() }])
             .expect("handoff");
         // A torn last line is skipped.
@@ -203,7 +222,8 @@ mod tests {
         file.write_all(b"{\"kind\":\"mess").expect("torn");
 
         let session = Session::load(&path).expect("loads");
-        assert_eq!(session.n, 1);
+        assert_eq!((session.n, session.thread_from), (1, 4));
+        assert_eq!(session.requests[0].at, "2026-11-25T14:32:10+09:00");
         assert_eq!(session.messages, changed);
         assert_eq!(session.last_request().map(Request::input_total), Some(100));
         assert_eq!(session.requests[0].system_sha256, "abc");

@@ -64,6 +64,8 @@ kind: string, detail: string, };
 
 export type ReportView = { status: ReportState, did: string, evidence: Array<string>, not_verified: Array<string>, pending: Array<string>, files: Array<string>, mismatches: Array<MismatchView>, };
 
+export type ReviewLine = { id: string, section: string, text: string, source: string, };
+
 export type TaskEvent = { "type": "turn_started", turn: number, } | { "type": "block_started", kind: string, } | { "type": "text", text: string, } | { "type": "thinking", text: string, } | { "type": "retrying", attempt: number, } | { "type": "tool_started", name: string, summary: string, } | { "type": "tool_finished", ok: boolean, output: string, } | { "type": "turn_finished", cost_usd: number, } | { "type": "server_tool", name: string, } | { "type": "waiting", reason: string, } | { "type": "approval_requested", id: number, action: string, 
 /**
  * Why it asks; `checkpoint` for the question whether to go on spending.
@@ -169,7 +171,35 @@ held: number,
 /**
  * Messages held back while he was away (quiet hours, the daily limit).
  */
-kept: number, } | { "type": "job", job: string, title: string, state: string, } | { "type": "finished", status: Status, message: string, answer: string | null, transcript: string | null, 
+kept: number, 
+/**
+ * New files in Downloads and Desktop, named beside the other causes.
+ */
+new_files: number, } | { "type": "remembered", 
+/**
+ * `P3` (the profile) or `N12` (the notes).
+ */
+id: string, action: string, 
+/**
+ * The line as it is after the change (or as it was, when forgotten).
+ */
+text: string, 
+/**
+ * What it said before a replacement.
+ */
+before?: string | null, 
+/**
+ * `owner`, `observed`, `outside`, `inferred`, `pc` or `earlier`.
+ */
+source: string, 
+/**
+ * The profile's section, or the note's topic.
+ */
+section?: string | null, topic?: string | null, } | { "type": "proposal", id: number, section: string, text: string, 
+/**
+ * Why Kairos thinks so, in his language.
+ */
+why: string, } | { "type": "proposal_resolved", id: number, accepted: boolean, line?: string | null, } | { "type": "review", lines: Array<ReviewLine>, cannot_see: Array<string>, } | { "type": "offer", kind: string, } | { "type": "job", job: string, title: string, state: string, } | { "type": "finished", status: Status, message: string, answer: string | null, transcript: string | null, 
 /**
  * What the run reported about its work, with what the checks found.
  */
@@ -673,6 +703,10 @@ link?: string | null, };
 
 export type TelegramView = { 
 /**
+ * Switched on in the config (`[telegram] enabled`). Off, nothing else here is filled in.
+ */
+enabled: boolean, 
+/**
  * This PC has a credential store to keep the token in.
  */
 supported: boolean, 
@@ -697,7 +731,8 @@ untrusted: boolean, polling: boolean, error?: string | null,
  */
 ignored: number, 
 /**
- * He counts as away now, so `now` messages go to Telegram.
+ * He counts as away now, so `now` messages go to Telegram (or, with it off, wait for his
+ * return).
  */
 away: boolean, };
 
@@ -914,13 +949,58 @@ version: string | null, restorable: boolean, };
 
 export type VersionText = { text: string, };
 
-export type MemoryFile = { 
-/**
- * Relative to the memory folder, with `/`.
- */
-path: string, size: number, updated: string | null, };
+export type LineView = { id: string, text: string, section?: string | null, topic?: string | null, source: string, at: string, by: string, seq?: number, job?: string | null, mutes?: string | null, };
 
-export type MemoryList = { files: Array<MemoryFile>, deleted: Array<DeletedItem>, };
+export type JournalDay = { day: string, count: number, };
+
+export type ProposalView = { id: number, section: string, text: string, why: string, at: string, };
+
+export type MemoryView = { 
+/**
+ * Runs read and write the profile and notes.
+ */
+on: boolean, profile: Array<LineView>, tokens: number, max_tokens: number, notes: Array<LineView>, 
+/**
+ * Lines the daily consolidation proposed that wait for his word.
+ */
+proposals: Array<ProposalView>, 
+/**
+ * Days with journal entries, newest first.
+ */
+days: Array<JournalDay>, };
+
+export type VersionView = { 
+/**
+ * Its index, for restoring it.
+ */
+version: number, at: string, 
+/**
+ * `earlier` (the text from before the log), `added`, `replaced`, `edited`, `forgotten`,
+ * `restored`, `cancelled` or `imported`.
+ */
+action: string, by: string, 
+/**
+ * The text that version had (none for a line that was forgotten).
+ */
+text?: string | null, source?: string | null, };
+
+export type JournalEntryView = { at: string, kind: string, title: string, status?: string | null, did?: string | null, files: Array<string>, job?: string | null, id?: string | null, };
+
+export type EditLineBody = { text: string, };
+
+export type RestoreLineBody = { version: number, };
+
+export type ProposalBody = { accept: boolean, };
+
+export type OnboardingView = { 
+/**
+ * `not_started`, `interview`, `first_job`, `working`, `promise` or `done`.
+ */
+step: string, question: number, 
+/**
+ * When each step began.
+ */
+times: Array<[string, string]>, };
 
 export type FileText = { path: string, text: string, };
 

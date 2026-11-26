@@ -32,7 +32,7 @@ function Hold({ hold, onRestore, onEmpty }: { hold: HeldView; onRestore: () => P
     <li className={`k-hold ${hold.due ? "is-due" : ""}`}>
       <p className="k-hold-head">
         <Icon name="archive" size={16} />
-        <span>{hold.by_title ? `‘${hold.by_title}’ 일에서` : hold.by === "owner" ? "되돌리기에서" : "Kairos가"} 넣어 뒀어요</span>
+        <span>{hold.by_title ? `‘${hold.by_title}’ 일에서` : hold.by === "owner" ? "되돌리기에서" : "제가"} 넣어 뒀어요</span>
         <time className="num">{formatDateTime(hold.at)}</time>
       </p>
       {hold.why && <p className="k-hold-why">{hold.why}</p>}
@@ -109,7 +109,7 @@ export function Held({ onAuthError }: { onAuthError: () => void }) {
 
   return (
     <section className="k-held">
-      <p className="hint">Kairos는 파일을 지우지 않고 여기에 넣어 둬요. 30일 동안 원래 자리로 되돌릴 수 있어요. 비우기는 영영 지우는 것이라 대표님만 할 수 있어요.</p>
+      <p className="hint">저는 파일을 지우지 않고 여기에 넣어 둬요. 30일 동안 원래 자리로 되돌릴 수 있어요. 비우기는 영영 지우는 것이라 대표님만 할 수 있어요.</p>
       {error && (
         <p className="banner bad" role="alert">
           {error}

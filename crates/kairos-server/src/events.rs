@@ -300,6 +300,61 @@ pub enum TaskEvent {
         /// Messages held back while he was away (quiet hours, the daily limit).
         #[cfg_attr(test, ts(type = "number"))]
         kept: usize,
+        /// New files in Downloads and Desktop, named beside the other causes.
+        #[serde(default)]
+        #[cfg_attr(test, ts(type = "number"))]
+        new_files: usize,
+    },
+    /// Something kept about the owner: `added` or `replaced` by Kairos (shown with a way to take
+    /// it back), `cancelled`, `edited` or `forgotten` by him. Drawn from the stored line.
+    Remembered {
+        /// `P3` (the profile) or `N12` (the notes).
+        id: String,
+        action: String,
+        /// The line as it is after the change (or as it was, when forgotten).
+        text: String,
+        /// What it said before a replacement.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(test, ts(optional = nullable))]
+        before: Option<String>,
+        /// `owner`, `observed`, `outside`, `inferred`, `pc` or `earlier`.
+        source: String,
+        /// The profile's section, or the note's topic.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(test, ts(optional = nullable))]
+        section: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(test, ts(optional = nullable))]
+        topic: Option<String>,
+    },
+    /// The daily consolidation proposes a line for his profile; nothing is kept until he says
+    /// it is right.
+    Proposal {
+        #[cfg_attr(test, ts(type = "number"))]
+        id: u64,
+        section: String,
+        text: String,
+        /// Why Kairos thinks so, in his language.
+        why: String,
+    },
+    /// He answered a proposal; `line` is the profile line it became.
+    ProposalResolved {
+        #[cfg_attr(test, ts(type = "number"))]
+        id: u64,
+        accepted: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(test, ts(optional = nullable))]
+        line: Option<String>,
+    },
+    /// Onboarding: "제가 이해한 대표님", the profile as it stands, each line to confirm or correct,
+    /// and what Kairos cannot see yet.
+    Review {
+        lines: Vec<ReviewLine>,
+        cannot_see: Vec<String>,
+    },
+    /// Onboarding: a connection Kairos offers (`telegram`, `mail`), one card each.
+    Offer {
+        kind: String,
     },
     /// In the thread: a job was opened, started, parked or resumed. `state` is `queued`,
     /// `started`, `waiting`, `resumed` or `told` (his words were passed to it).
@@ -325,6 +380,16 @@ pub enum TaskEvent {
         #[cfg_attr(test, ts(optional = nullable))]
         undo: Option<UndoRef>,
     },
+}
+
+/// A profile line as the onboarding review shows it.
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReviewLine {
+    pub id: String,
+    pub section: String,
+    pub text: String,
+    pub source: String,
 }
 
 /// A report's undo record, as the thread shows it.

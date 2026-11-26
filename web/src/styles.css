@@ -2042,6 +2042,205 @@ button.k-row:hover .k-row-main b {
   color: var(--ink-3);
 }
 
+/* 기억: one line with where it came from, and 고치기, 잊기, 이력 */
+.k-mem + .k-mem {
+  margin-top: 10px;
+}
+
+.k-mem-section > .k-empty {
+  margin-top: 6px;
+}
+
+.k-mem-section > .k-section-head + .k-mem,
+.k-mem-section > .k-label + .k-mem {
+  margin-top: 8px;
+}
+
+.k-mem .k-lines {
+  gap: 0;
+}
+
+.k-mem .k-line {
+  padding: 8px 0;
+  border-top: 1px solid var(--line);
+}
+
+.k-mem .k-line:first-child {
+  border-top: 0;
+}
+
+.k-line-text {
+  margin: 0;
+  font: 400 var(--fs-4) / 1.6 var(--font-ui);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.k-line-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 10px;
+  margin: 2px 0 0;
+  font-size: var(--fs-1);
+  color: var(--ink-3);
+}
+
+.k-line-id {
+  margin-left: auto;
+}
+
+.k-line-acts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  margin: 2px 0 0 -4px;
+}
+
+.k-line-acts .k-link {
+  min-height: 32px;
+}
+
+.k-link.is-armed {
+  color: var(--bad);
+  text-decoration-color: var(--bad);
+}
+
+.k-line-edit textarea {
+  width: 100%;
+  padding: 8px 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-s);
+  background: var(--raised);
+  color: var(--ink);
+  font: 400 var(--fs-4) / 1.6 var(--font-ui);
+  resize: vertical;
+}
+
+.k-line-edit .k-line-acts {
+  margin: 6px 0 0;
+}
+
+.k-history {
+  margin-top: 6px;
+  padding: 8px 12px;
+  border-radius: var(--r-s);
+  background: var(--raised);
+  font-size: var(--fs-2);
+}
+
+.k-history ol {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 6px;
+}
+
+.k-mem .k-history li {
+  font-size: var(--fs-2);
+  color: var(--ink-2);
+}
+
+.k-history q {
+  display: block;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
+.k-history q::before,
+.k-history q::after {
+  content: none;
+}
+
+.k-proposals {
+  list-style: none;
+  margin: 10px 0 0;
+  padding: 0;
+  display: grid;
+  gap: 12px;
+}
+
+.k-proposals .k-line-meta,
+.k-ask.is-proposal .k-meta {
+  margin-top: 6px;
+  font-size: var(--fs-2);
+  color: var(--ink-2);
+}
+
+/* 기억 › 일지: days that open to what was done */
+.k-journal-days {
+  list-style: none;
+  margin: 6px 0 0;
+  padding: 0;
+}
+
+.k-journal-day {
+  border-bottom: 1px solid var(--line);
+}
+
+.k-journal-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 44px;
+  padding: 0 2px;
+  border: 0;
+  background: none;
+  color: var(--ink);
+  font: 500 var(--fs-3) / 1 var(--font-ui);
+  text-align: left;
+}
+
+.k-journal-head small {
+  color: var(--ink-3);
+}
+
+.k-journal-head svg {
+  margin-left: auto;
+  color: var(--ink-3);
+  transition: transform var(--t-fast);
+}
+
+.k-journal-head[aria-expanded="true"] svg {
+  transform: rotate(90deg);
+}
+
+.k-journal {
+  list-style: none;
+  margin: 0 0 12px;
+  padding: 0;
+  display: grid;
+  gap: 10px;
+}
+
+.k-journal p {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.k-journal small {
+  color: var(--ink-3);
+}
+
+.k-journal-kind {
+  display: inline-block;
+  padding: 1px 8px;
+  border-radius: var(--r-full);
+  background: var(--soft);
+  font-size: var(--fs-1);
+  color: var(--ink-2);
+}
+
+.k-journal-files {
+  margin: 4px 0 0;
+  padding-left: 18px;
+  font-size: var(--fs-2);
+  color: var(--ink-2);
+  overflow-wrap: anywhere;
+}
+
 /* The drawer: 권한, 연결, 고급 */
 .k-scrim {
   position: fixed;
@@ -3151,6 +3350,60 @@ button.k-row:hover .k-row-main b {
   display: inline-flex;
   align-items: center;
   gap: 8px;
+}
+
+.k-promise.is-memory .k-meta {
+  overflow-wrap: anywhere;
+}
+
+/* Onboarding in the thread: what Kairos understood, and connections it offers */
+.k-review,
+.k-review-blind {
+  list-style: none;
+  margin: 8px 0 0;
+  padding: 0;
+  display: grid;
+  gap: 4px;
+}
+
+.k-review li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 2px 12px;
+  padding: 4px 0;
+  border-bottom: 1px solid var(--accent-line);
+  font: 400 var(--fs-4) / 1.6 var(--font-voice);
+}
+
+.k-review li:last-child {
+  border-bottom: 0;
+}
+
+.k-review > li > span:first-child {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.k-review-acts {
+  display: inline-flex;
+  gap: 4px;
+  margin-left: auto;
+}
+
+.k-review-acts .k-link {
+  min-height: 32px;
+}
+
+.k-review-blind {
+  margin-top: 12px;
+  font-size: var(--fs-2);
+  color: var(--ink-2);
+}
+
+.k-review-blind li::before {
+  content: "· ";
 }
 
 .k-note.is-promise > svg {

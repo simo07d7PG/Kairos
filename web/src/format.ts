@@ -210,13 +210,13 @@ export function describeRule(rule: RuleSpec): { kind: string; what: string; limi
       return {
         kind: "명령",
         what: rule.words.join(" "),
-        limits: `"${rule.words.join(" ")}"(으)로 시작하는 한 줄짜리 명령이고 승인 이유가 "${reasonLabel(rule.reason)}"일 때만. ;, &&, | 로 이어진 명령과 --force 같은 강제·삭제 옵션은 해당되지 않습니다.`,
+        limits: `"${rule.words.join(" ")}"(으)로 시작하는 한 줄짜리 명령이고 승인 이유가 "${reasonLabel(rule.reason)}"일 때만. ;, &&, | 로 이어진 명령과 --force 같은 강제·삭제 옵션은 해당되지 않아요.`,
       };
     case "wsl_shell":
       return {
         kind: "bash 명령 (WSL)",
         what: rule.words.join(" "),
-        limits: `WSL의 bash에서 "${rule.words.join(" ")}"(으)로 시작하는 한 줄짜리 명령이고 승인 이유가 "${reasonLabel(rule.reason)}"일 때만. PowerShell 명령에는 적용되지 않습니다.`,
+        limits: `WSL의 bash에서 "${rule.words.join(" ")}"(으)로 시작하는 한 줄짜리 명령이고 승인 이유가 "${reasonLabel(rule.reason)}"일 때만. PowerShell 명령에는 적용되지 않아요.`,
       };
     case "mcp":
       return { kind: "연결 도구", what: `${rule.server} › ${rule.tool}`, limits: "이 서버의 이 도구만." };
@@ -224,12 +224,12 @@ export function describeRule(rule: RuleSpec): { kind: string; what: string; limi
       return {
         kind: "파일 쓰기",
         what: rule.path,
-        limits: "이 폴더와 그 아래에 파일을 쓸 때만. 작업 폴더 밖의 다른 폴더는 계속 묻습니다.",
+        limits: "이 폴더와 그 아래에 파일을 쓸 때만. 작업 폴더 밖의 다른 폴더는 계속 여쭤요.",
       };
     case "screen":
-      return { kind: "화면 조작", what: "마우스·키보드 동작", limits: "민감한 창에서는 계속 묻습니다." };
+      return { kind: "화면 조작", what: "마우스·키보드 동작", limits: "민감한 창에서는 계속 여쭤요." };
     case "memory":
-      return { kind: "기억·스킬", what: "기억과 스킬 변경", limits: "외부 내용을 본 뒤의 변경은 계속 묻습니다." };
+      return { kind: "기억·스킬", what: "기억과 스킬 변경", limits: "외부 내용이나 문서를 본 뒤의 변경은 계속 여쭤요." };
   }
 }
 

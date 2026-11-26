@@ -122,19 +122,19 @@ export function ConnectionDialog({ preset, secretsSupported, onSaved, onAuthErro
         onSubmit={(event) => void submit(event)}
       >
         <h2 id="conn-title">{editing ? `${editing.name} 설정` : entry ? `${entry.title} 추가` : "연결 추가"}</h2>
-        {entry && <p className="hint">{entry.description} 내용을 확인하고 &lsquo;추가&rsquo;를 누르면 연결됩니다. 아무것도 자동으로 설치되지 않습니다.</p>}
+        {entry && <p className="hint">{entry.description} 내용을 확인하고 &lsquo;추가&rsquo;를 누르시면 연결돼요. 아무것도 저절로 설치되지 않아요.</p>}
 
         <fieldset className="field conn-kind" disabled={editing !== null}>
           <legend className="label">연결 방식</legend>
           <label className={`kind-choice ${kind === "stdio" ? "on" : ""}`}>
             <input type="radio" name="kind" checked={kind === "stdio"} onChange={() => setKind("stdio")} />
             <span className="kind-name">이 PC의 프로그램</span>
-            <span className="kind-hint">npx나 uvx 같은 명령으로 서버를 실행합니다.</span>
+            <span className="kind-hint">npx나 uvx 같은 명령으로 서버를 실행해요.</span>
           </label>
           <label className={`kind-choice ${kind === "http" ? "on" : ""}`}>
             <input type="radio" name="kind" checked={kind === "http"} onChange={() => setKind("http")} />
             <span className="kind-name">원격 서버</span>
-            <span className="kind-hint">웹 주소로 연결합니다. 로그인이 필요한 서버도 됩니다.</span>
+            <span className="kind-hint">웹 주소로 연결해요. 로그인이 필요한 서버도 돼요.</span>
           </label>
         </fieldset>
 
@@ -149,7 +149,7 @@ export function ConnectionDialog({ preset, secretsSupported, onSaved, onAuthErro
             placeholder="예: notion"
             spellCheck={false}
           />
-          {fields.name ? <span className="field-error">{fields.name}</span> : <span className="hint">도구 이름에 쓰입니다 (mcp__이름__도구). 영문, 숫자, - _ 만 됩니다.</span>}
+          {fields.name ? <span className="field-error">{fields.name}</span> : <span className="hint">도구 이름에 쓰여요 (mcp__이름__도구). 영문, 숫자, - _ 만 돼요.</span>}
         </label>
 
         {kind === "stdio" ? (
@@ -195,7 +195,7 @@ export function ConnectionDialog({ preset, secretsSupported, onSaved, onAuthErro
               <input type="checkbox" role="switch" checked={oauth} onChange={(event) => setOauth(event.target.checked)} />
               <span className="switch-text">
                 <span className="switch-name">로그인이 필요한 서버</span>
-                <span className="switch-hint">추가한 뒤 &lsquo;로그인&rsquo;을 누르면 브라우저가 열립니다. 로그인 정보는 자격 증명 관리자에 저장됩니다.</span>
+                <span className="switch-hint">추가한 뒤 &lsquo;로그인&rsquo;을 누르시면 브라우저가 열려요. 로그인 정보는 자격 증명 관리자에 저장돼요.</span>
               </span>
             </label>
           </>
@@ -203,7 +203,7 @@ export function ConnectionDialog({ preset, secretsSupported, onSaved, onAuthErro
 
         <div className="field">
           <span className="label">{kind === "stdio" ? "환경 변수" : "요청 헤더"} (선택)</span>
-          {rows.length === 0 && <span className="hint">{kind === "stdio" ? "서버 프로그램에 넘길 값이 없습니다." : "고정으로 보낼 헤더가 없습니다."}</span>}
+          {rows.length === 0 && <span className="hint">{kind === "stdio" ? "서버 프로그램에 넘길 값이 없어요." : "늘 보낼 헤더가 없어요."}</span>}
           {rows.map((row, index) => {
             const message = fields[`${prefix}.${index}`];
             return (
@@ -228,7 +228,7 @@ export function ConnectionDialog({ preset, secretsSupported, onSaved, onAuthErro
                   placeholder={row.secret && row.stored ? "저장됨 · 비워 두면 유지" : "값"}
                   spellCheck={false}
                 />
-                <label className="var-secret" title={secretsSupported ? "설정 파일 대신 자격 증명 관리자에 저장합니다" : "이 PC에서는 비밀 값을 저장할 수 없습니다"}>
+                <label className="var-secret" title={secretsSupported ? "설정 파일 대신 자격 증명 관리자에 저장해요" : "이 PC에서는 비밀 값을 저장할 수 없어요"}>
                   <input
                     type="checkbox"
                     checked={row.secret}
@@ -251,8 +251,8 @@ export function ConnectionDialog({ preset, secretsSupported, onSaved, onAuthErro
           </div>
           <span className="hint">
             {secretsSupported
-              ? "토큰이나 키는 ‘비밀’을 켜세요. 설정 파일에는 이름만 적히고 값은 Windows 자격 증명 관리자에 저장되며, 화면에 다시 보이지 않습니다."
-              : "이 PC에는 비밀 값을 안전하게 보관할 곳(Windows 자격 증명 관리자)이 없어 토큰이나 키는 저장하지 않습니다."}
+              ? "토큰이나 키는 ‘비밀’을 켜 주세요. 설정 파일에는 이름만 적히고 값은 Windows 자격 증명 관리자에 저장돼요. 화면에 다시 보이지 않아요."
+              : "이 PC에는 비밀 값을 안전하게 둘 곳(Windows 자격 증명 관리자)이 없어서 토큰이나 키는 저장하지 않아요."}
           </span>
         </div>
 

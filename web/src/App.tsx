@@ -34,7 +34,7 @@ import {
   type Need,
 } from "./threadView";
 import { Today } from "./Today";
-import type { FollowUpsView, Info, SnoozeBody, TaskSummary } from "./types";
+import type { FollowUpsView, Info, OnboardingView, SnoozeBody, TaskSummary } from "./types";
 import { useHashCommands, usePresence, useViewportFit, useWebNotifications } from "./useAppBridge";
 import { useThread } from "./useThread";
 import { approvalTitle } from "./words";
@@ -100,6 +100,9 @@ function Shell({ onAuthError }: { onAuthError: () => void }) {
   const [followups, setFollowups] = useState<FollowUpsView | null>(null);
   const [followupsError, setFollowupsError] = useState<string | null>(null);
   const [theme, setTheme] = useState<Theme>(effectiveTheme);
+  const [onboarding, setOnboarding] = useState<OnboardingView | null>(null);
+  const [starting, setStarting] = useState<"idle" | "busy" | "failed">("idle");
+  const [startError, setStartError] = useState<string | null>(null);
 
   const refresh = useCallback(async () => {
     try {
@@ -156,6 +159,33 @@ function Shell({ onAuthError }: { onAuthError: () => void }) {
 
   const state = thread.state;
   const messages = useMemo(() => messagesOf(thread.entries), [thread.entries]);
+
+  // The first run: once a key works on a fresh data directory, Kairos greets him and asks.
+  useEffect(() => {
+    api
+      .onboarding()
+      .then(setOnboarding)
+      .catch((error: unknown) => error instanceof AuthError && onAuthError());
+  }, [onAuthError]);
+  const startOnboarding = useCallback(() => {
+    setStarting("busy");
+    setStartError(null);
+    api
+      .startOnboarding()
+      .then((view) => {
+        setOnboarding(view);
+        setStarting("idle");
+      })
+      .catch((error: unknown) => {
+        if (error instanceof AuthError) onAuthError();
+        setStartError(error instanceof Error ? error.message : String(error));
+        setStarting("failed");
+      });
+  }, [onAuthError]);
+  const firstRun = onboarding?.step === "not_started" && thread.loaded && thread.entries.length === 0;
+  useEffect(() => {
+    if (firstRun && info?.api_key && starting === "idle") startOnboarding();
+  }, [firstRun, info?.api_key, starting, startOnboarding]);
   const needs: Need[] = useMemo(
     () => needsOf(state, messages, (reasons, action) => approvalTitle({ reasons, action })),
     [state, messages],
@@ -273,6 +303,13 @@ function Shell({ onAuthError }: { onAuthError: () => void }) {
     preview: (taskId, target) => setPreview({ taskId, target }),
     openScreen: (taskId, file, files) => setViewer({ taskId, files, start: file }),
     cancelPromise: (id) => run(() => api.cancelFollowup(id).then(loadFollowups)),
+    cancelRemembered: (id) => run(() => api.cancelLine(id)),
+    answerProposal: (id, accept) => run(() => api.answerProposal(id, accept)),
+    openMemory: () => {
+      setOpen(null);
+      setView("memory");
+    },
+    openConnections: () => openDrawer("connections"),
   };
 
   const promiseActions = {
@@ -294,7 +331,17 @@ function Shell({ onAuthError }: { onAuthError: () => void }) {
     setJump({ anchor: jobAnchor(job), nonce: Date.now() });
   };
 
-  const empty = <Hello info={info} records={records.length} onRecords={() => openDrawer("records")} onChanged={() => void refresh()} />;
+  const empty = (
+    <Hello
+      info={info}
+      records={records.length}
+      starting={firstRun ? starting : "idle"}
+      startError={startError}
+      onRetry={startOnboarding}
+      onRecords={() => openDrawer("records")}
+      onChanged={() => void refresh()}
+    />
+  );
   const talk = open ? (
     <Record
       key={open}
@@ -479,7 +526,7 @@ function Shell({ onAuthError }: { onAuthError: () => void }) {
                 onShowJob={showJob}
               />
             )}
-            {view === "memory" && <Memory info={info} onAuthError={onAuthError} onEdit={(what) => openDrawer(what)} />}
+            {view === "memory" && <Memory info={info} onAuthError={onAuthError} />}
           </div>
           {composer}
           {layout === "phone" && tabs}
@@ -546,17 +593,53 @@ function BottomSheet({ label, onClose, children }: { label: string; onClose: () 
   );
 }
 
-/** The empty thread: a first word, and the API key when there is none. */
-function Hello({ info, records, onRecords, onChanged }: { info: Info | null; records: number; onRecords: () => void; onChanged: () => void }) {
+/** The empty thread: a first word, and the API key when there is none. On a fresh data
+ *  directory the key is the first step of the first run: once it works, Kairos greets him. */
+function Hello({
+  info,
+  records,
+  starting,
+  startError,
+  onRetry,
+  onRecords,
+  onChanged,
+}: {
+  info: Info | null;
+  records: number;
+  starting: "idle" | "busy" | "failed";
+  startError: string | null;
+  onRetry: () => void;
+  onRecords: () => void;
+  onChanged: () => void;
+}) {
   const noKey = info !== null && !info.api_key;
   return (
     <article className="k-turn">
-      <Mark size={32} className="k-turn-mark" />
+      <Mark size={32} className={`k-turn-mark ${starting === "busy" ? "is-live" : ""}`} />
       <div className="k-turn-body">
         <p className="k-by">Kairos</p>
         <div className="k-say">
-          <p>안녕하세요, Kairos예요. 맡기실 일이나 궁금한 걸 아래에 적어 주세요. 파일은 끌어다 놓으시면 돼요.</p>
+          {noKey ? (
+            <p>처음 뵙겠어요, Kairos예요. 이 PC에서 대표님 일을 거들어 드릴게요. 먼저 Claude API 키 하나만 알려 주세요.</p>
+          ) : starting === "busy" ? (
+            <p>키를 확인하고 있어요. 곧 인사드릴게요.</p>
+          ) : starting === "failed" ? (
+            <p>처음 뵙겠어요, Kairos예요. 받은 키로 Claude API에 물어봤는데 답이 오지 않았어요.</p>
+          ) : (
+            <p>안녕하세요, Kairos예요. 맡기실 일이나 궁금한 걸 아래에 적어 주세요. 파일은 끌어다 놓으시면 돼요.</p>
+          )}
         </div>
+        {starting === "failed" && (
+          <div className="k-ask is-open k-key">
+            <p className="k-ask-text">키가 맞는지, 인터넷에 연결돼 있는지 확인하고 다시 눌러 주세요.</p>
+            {startError && <p className="k-meta">{startError}</p>}
+            <div className="k-acts">
+              <button type="button" className="k-btn is-primary" onClick={onRetry}>
+                다시 확인하기
+              </button>
+            </div>
+          </div>
+        )}
         {noKey && info && (
           <div className="k-ask is-open k-key">
             <p className="k-kind">

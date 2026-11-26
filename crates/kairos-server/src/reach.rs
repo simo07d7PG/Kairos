@@ -6,7 +6,9 @@
 //! `now` at most three times a day, and never while an earlier one of the same promise waits for
 //! his reply; a reply to words he wrote in Telegram goes back there; what Kairos says when he
 //! returns is `log`. The notification settings and quiet hours (`notify.rs`) hold the rest back,
-//! and promises and probes wait out quiet hours before they wake the model at all.
+//! and promises and probes wait out quiet hours before they wake the model at all. With no way
+//! to reach him while he is away (Telegram is off unless he turns it on), a `now` message waits
+//! for his return like a `digest`.
 
 use std::{
     fs,
@@ -170,17 +172,39 @@ impl TaskManager {
                     tracing::warn!(%error, "cannot send the reply to Telegram");
                 }
             }
-            Cause::Promise => self.interrupt(text),
+            Cause::Promise => {
+                if self.owner_away() && !self.telegram().can_send() {
+                    // No channel reaches him away from the PC: it waits for his return.
+                    self.reach().hold(&now.to_rfc3339(), text);
+                    tracing::info!("a due promise's message waits for the owner's return");
+                    return;
+                }
+                self.interrupt(text);
+            }
             Cause::Probe { id } => {
                 let store = self.followups();
                 // His last message when it spoke before; the same mark means he has not answered.
                 let mark = self.thread().last_owner_seq().unwrap_or(0);
                 let repeat = store.get(id).is_some_and(|item| item.spoke_after == Some(mark));
                 let day = now.with_timezone(&self.toolbox().clock.zone()).format("%Y-%m-%d");
-                if repeat || !self.reach().take_unsolicited(&day.to_string()) {
+                // "이런 건 알리지 마": his profile holds probe news back for his return.
+                let muted =
+                    self.memory_on() && self.memory().muted(kairos_core::memory::Mute::ProbeNews);
+                let unreachable = self.owner_away() && !self.telegram().can_send();
+                if repeat
+                    || muted
+                    || unreachable
+                    || !self.reach().take_unsolicited(&day.to_string())
+                {
                     // In the thread already; it waits for his return instead of interrupting.
                     self.reach().hold(&now.to_rfc3339(), text);
-                    tracing::info!(id, repeat, "a probe's message is held for the owner's return");
+                    tracing::info!(
+                        id,
+                        repeat,
+                        muted,
+                        unreachable,
+                        "a probe's message is held for the owner's return"
+                    );
                     return;
                 }
                 let _ = store.spoke(id, mark);

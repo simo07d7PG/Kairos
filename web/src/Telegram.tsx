@@ -1,6 +1,7 @@
-// 연결 › 텔레그램: reach for when he is away. The bot token is entered here and kept only in the
-// PC's credential store; one private chat pairs with a code that holds ten minutes. Also how
-// Kairos decides what may interrupt (the message classes) and the quiet hours.
+// 연결 › 먼저 연락하는 때: how Kairos decides what may interrupt (the message classes) and the
+// quiet hours. Telegram, reach for when he is away, shows only when the config switches it on;
+// its bot token is kept only in the PC's credential store and one private chat pairs with a code
+// that holds ten minutes.
 
 import { useCallback, useEffect, useState } from "react";
 import { AuthError, api } from "./api";
@@ -8,7 +9,7 @@ import { Icon } from "./icons";
 import { clock, dayLabel } from "./threadView";
 import type { TelegramView } from "./types";
 
-export function TelegramSection({ onAuthError }: { onAuthError: () => void }) {
+export function ReachSection({ onAuthError }: { onAuthError: () => void }) {
   const [view, setView] = useState<TelegramView | null>(null);
   const [token, setToken] = useState("");
   const [told, setTold] = useState(false);
@@ -82,26 +83,77 @@ export function TelegramSection({ onAuthError }: { onAuthError: () => void }) {
     }
   }
 
+  // With the switch off nothing about Telegram is shown and alerts are Windows only.
+  const telegram = view?.enabled === true;
+
   return (
     <div className="conn-group k-telegram">
-      <div className="conn-head">
-        <h4>텔레그램</h4>
-        {view?.paired && !view.untrusted && <span className="chip good">연결됨</span>}
-        {view?.untrusted && <span className="chip bad">멈춤</span>}
-      </div>
-      <p className="hint">
-        자리에 계실 때는 Windows 알림으로, 자리를 비우셨을 때는 텔레그램으로 확인할 일과 약속을 보내요. 텔레그램에서 보내신 글은 Kairos와의 대화에 그대로 들어가고, 확인 카드는 거기서 허용하거나
-        거절할 수 있어요. 앞으로 묻지 않게 하는 허락은 텔레그램에서 줄 수 없어요.
-      </p>
       {error && (
         <p className="banner bad" role="alert">
           {error}
         </p>
       )}
       {notice && <p className="banner good">{notice}</p>}
-      {view === null ? (
-        <p className="hint">불러오는 중…</p>
-      ) : !view.supported ? (
+      {telegram && view && <TelegramBlock view={view} token={token} setToken={setToken} told={told} setTold={setTold} busy={busy} act={act} />}
+
+      <div className="conn-head">
+        <h4>먼저 연락하는 때</h4>
+      </div>
+      <p className="hint">
+        {telegram
+          ? "확인 카드와 약속한 시간에는 바로 알려요. 지켜보던 곳에 새 것이 생겼을 때는 하루 세 번까지만 알리고, 그 뒤와 답이 없는 같은 소식은 다음에 오실 때 모아서 말씀드려요. 조용한 시간에는 약속도 기다렸다가 끝나면 해요."
+          : "PC 앞에 계실 때 확인 카드와 약속한 시간을 Windows 알림으로 바로 알려요. 지켜보던 곳에 새 것이 생겼을 때는 하루 세 번까지만 알려요. 자리를 비우셨을 때 생긴 일과 그 뒤의 같은 소식은 다음에 오실 때 모아서 말씀드려요. 조용한 시간에는 약속도 기다렸다가 끝나면 해요."}
+      </p>
+      {quiet !== null && (
+        <form
+          className="field"
+          onSubmit={(event) => {
+            event.preventDefault();
+            void saveQuiet();
+          }}
+        >
+          <span className="label">조용한 시간</span>
+          <input value={quietDraft} onChange={(event) => setQuietDraft(event.target.value)} placeholder="예: 22:00-08:00 (비우면 없음)" inputMode="numeric" />
+          <span>
+            <button type="submit" className="secondary compact" disabled={quietDraft.trim() === quiet}>
+              저장
+            </button>
+          </span>
+        </form>
+      )}
+    </div>
+  );
+}
+
+function TelegramBlock({
+  view,
+  token,
+  setToken,
+  told,
+  setTold,
+  busy,
+  act,
+}: {
+  view: TelegramView;
+  token: string;
+  setToken: (value: string) => void;
+  told: boolean;
+  setTold: (value: boolean) => void;
+  busy: boolean;
+  act: (action: () => Promise<TelegramView | void>, done?: string) => Promise<void>;
+}) {
+  return (
+    <>
+      <div className="conn-head">
+        <h4>텔레그램</h4>
+        {view?.paired && !view.untrusted && <span className="chip good">연결됨</span>}
+        {view?.untrusted && <span className="chip bad">멈춤</span>}
+      </div>
+      <p className="hint">
+        자리에 계실 때는 Windows 알림으로, 자리를 비우셨을 때는 텔레그램으로 확인할 일과 약속을 보내요. 텔레그램에서 보내신 글은 저와의 대화에 그대로 들어가고, 확인 카드는 거기서 허용하거나
+        거절할 수 있어요. 앞으로 묻지 않게 하는 허락은 텔레그램에서 줄 수 없어요.
+      </p>
+      {!view.supported ? (
         <p className="banner warn">이 PC에는 봇 토큰을 둘 자격 증명 저장소가 없어요. Windows의 Kairos 앱에서 연결해 주세요.</p>
       ) : view.untrusted ? (
         <p className="banner bad">텔레그램 연결 파일이 Kairos를 거치지 않고 바뀌어서 멈췄어요. 서랍 › 고급 › 보호에서 확인해 주세요.</p>
@@ -192,31 +244,6 @@ export function TelegramSection({ onAuthError }: { onAuthError: () => void }) {
           </div>
         </>
       )}
-
-      <div className="conn-head">
-        <h4>먼저 연락하는 때</h4>
-      </div>
-      <p className="hint">
-        확인 카드와 약속한 시간에는 바로 알려요. 지켜보던 곳에 새 것이 생겼을 때는 하루 세 번까지만 알리고, 그 뒤와 답이 없는 같은 소식은 다음에 오실 때 모아서 말씀드려요. 조용한 시간에는 약속도
-        기다렸다가 끝나면 해요.
-      </p>
-      {quiet !== null && (
-        <form
-          className="field"
-          onSubmit={(event) => {
-            event.preventDefault();
-            void saveQuiet();
-          }}
-        >
-          <span className="label">조용한 시간</span>
-          <input value={quietDraft} onChange={(event) => setQuietDraft(event.target.value)} placeholder="예: 22:00-08:00 (비우면 없음)" inputMode="numeric" />
-          <span>
-            <button type="submit" className="secondary compact" disabled={quietDraft.trim() === quiet}>
-              저장
-            </button>
-          </span>
-        </form>
-      )}
-    </div>
+    </>
   );
 }

@@ -201,6 +201,12 @@ pub struct TaskManager {
     telegram: Telegram,
     /// One job is started at a time.
     lane: Mutex<()>,
+    /// One consolidation at a time.
+    consolidation: tokio::sync::Mutex<()>,
+    /// One step of the first run at a time.
+    onboarding: Mutex<()>,
+    /// His Desktop, Documents and Downloads, when set instead of the system's (tests, exams).
+    folders: RwLock<Option<kairos_core::config::UserFolders>>,
 }
 
 impl TaskManager {
@@ -220,7 +226,10 @@ impl TaskManager {
             Some(kairos_desktop::current())
                 .filter(|d| d.support() == kairos_desktop::Support::Ready)
         });
-        let thread = ThreadStore::load(&dirs.root);
+        let thread = ThreadStore::load(&dirs.root, toolbox.clock.clone());
+        // What an earlier version kept as files becomes profile lines and notes, once.
+        kairos_core::memory::MemoryStore::new(&dirs.root, &dirs.memories)
+            .migrate(&toolbox.clock.now().to_rfc3339());
         let decisions = DecisionStore::load(&dirs.root);
         let wakes = WakeQueue::load(&dirs.root);
         let desk = Desk::new(&dirs.root);
@@ -254,6 +263,9 @@ impl TaskManager {
             reach,
             telegram,
             lane: Mutex::new(()),
+            consolidation: tokio::sync::Mutex::new(()),
+            onboarding: Mutex::new(()),
+            folders: RwLock::new(None),
             dirs,
         };
         manager.load();
@@ -369,6 +381,25 @@ impl TaskManager {
         &self.scheduler
     }
 
+    pub(crate) fn consolidation_lock(&self) -> &tokio::sync::Mutex<()> {
+        &self.consolidation
+    }
+
+    pub(crate) fn onboarding_lock(&self) -> MutexGuard<'_, ()> {
+        self.onboarding.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(crate) fn folders_override(&self) -> Option<kairos_core::config::UserFolders> {
+        self.folders.read().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
+    /// Looks at these folders as his Desktop, Documents and Downloads instead of the system's.
+    #[must_use]
+    pub fn with_user_folders(self, folders: kairos_core::config::UserFolders) -> Self {
+        *self.folders.write().unwrap_or_else(PoisonError::into_inner) = Some(folders);
+        self
+    }
+
     /// Keeps the Telegram bot token in `vault` and talks to the Bot API at `api`. Without it
     /// no token can be saved (tests never touch the real credential store).
     #[must_use]
@@ -382,6 +413,11 @@ impl TaskManager {
     pub fn with_idle_probe(self, probe: IdleProbe) -> Self {
         self.reach.set_idle_probe(probe);
         self
+    }
+
+    /// Like [`TaskManager::with_idle_probe`], on a running manager.
+    pub fn set_idle_probe(&self, probe: IdleProbe) {
+        self.reach.set_idle_probe(probe);
     }
 
     /// Bumps the state the screens follow.
@@ -461,6 +497,7 @@ impl TaskManager {
     #[must_use]
     pub fn with_config(self, config: Config, path: PathBuf) -> Self {
         security::register(&self.dirs, Some(&path));
+        self.telegram.set_enabled(config.telegram.enabled);
         *self.config.lock().unwrap_or_else(PoisonError::into_inner) =
             Some(ConfigState { path, saved: config.clone(), running: config });
         self
@@ -533,6 +570,7 @@ impl TaskManager {
             Arc::new(Settings::from_config(&running));
         self.rebuild_toolbox(&running);
         self.activity.set_settings(running.notifications.clone());
+        self.telegram.set_enabled(running.telegram.enabled);
         state.saved = saved;
         state.running = running;
         Some(Ok(state.clone()))
@@ -1285,7 +1323,7 @@ impl TaskManager {
         }
         let files = attachments::describe(self.thread.dir(), &infos);
         let paths: Vec<String> = files.iter().map(|file| file.path.display().to_string()).collect();
-        let profile = fs::read_to_string(self.dirs.root.join(PROFILE_FILE)).ok();
+        let profile = toolbox.memory.as_ref().and_then(|_| self.memory().opener());
         let skills = agent::trusted_skills(toolbox);
         let opener = prompt::job_opener(&prompt::JobOpener {
             env: &env,
@@ -1446,6 +1484,7 @@ impl TaskManager {
         let finished = self.with_undo(finished, &id);
         let note = wake_note(&id, &title, &finished);
         host::announce_event(&self.activity, &id, &title, &finished);
+        self.journal_job(entry, &finished);
         // The report is in the thread before the job reads as ended, so nobody who sees the
         // job ended can miss its report.
         self.thread.append(Speaker::Job, Some(&id), finished.clone());
@@ -1453,6 +1492,7 @@ impl TaskManager {
         for card in self.decisions.close_for(&id) {
             self.draw_decision(&card);
         }
+        self.onboarding_job_ended(&id);
         self.wakes.push(WakeKind::JobReport { job: id, text: note });
         self.state_changed();
         self.start_next();
@@ -1509,6 +1549,7 @@ impl TaskManager {
             _ => State::Approved,
         };
         let card = self.decisions.resolve(id, state, by, |record| record.remember = remember)?;
+        self.journal_decision(&card, if approved { "approved" } else { "denied" });
         let mut given = None;
         if wants_grant && let Ask::Action { offer: Some(offer), .. } = &card.ask {
             match self.grants.add(offer.spec.clone(), Some(id), grants::DAYS) {
@@ -1661,8 +1702,25 @@ impl TaskManager {
         self.deliver(&card, words, false);
     }
 
+    /// A decided card in the journal.
+    fn journal_decision(&self, card: &Record, status: &str) {
+        let mut entry = kairos_core::journal::Entry::new(
+            &self.toolbox().clock.now().to_rfc3339(),
+            "decision",
+            &action_label(card),
+        );
+        entry.status = Some(status.to_owned());
+        entry.id = Some(card.label());
+        entry.job = owner_job(card);
+        entry.did = card.result.clone();
+        self.journal(&entry);
+    }
+
     /// Draws a decision's new state into the thread (and its job's log).
     fn draw_decision(&self, card: &Record) {
+        if matches!(card.state.as_str(), "done" | "failed" | "expired" | "unknown") {
+            self.journal_decision(card, card.state.as_str());
+        }
         let result = card.result.as_deref().map(|r| clip_lines(r, 1200));
         let event =
             TaskEvent::Decision { id: card.id, state: card.state.as_str().to_owned(), result };
@@ -2022,8 +2080,6 @@ impl TaskManager {
 
 /// The id the routes use for the thread itself (its attachments, its working folder).
 pub const THREAD_ID: &str = "thread";
-/// The owner's profile, written from WP6 on; read into openers when it exists.
-pub const PROFILE_FILE: &str = "profile.md";
 /// The prompt of a fresh job: its opener says what to do.
 const JOB_START: &str = "[Kairos] Begin the job described above.";
 

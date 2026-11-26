@@ -1,6 +1,6 @@
 // 서랍: everything that is not the day's work. 권한 and 연결 up front; 고급 holds the API key,
-// the month's spending in won, 기록 (old conversations and ended jobs), the editors for notes
-// and procedures, the app's own options, protection and version.
+// the month's spending in won, 기록 (old conversations and ended jobs), the held store, the
+// app's own options, protection and version. What Kairos keeps about him is the 기억 tab.
 
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { About } from "./About";
@@ -10,10 +10,8 @@ import { DATE_GROUPS, dateGroup, displayTitle, formatDateTime } from "./format";
 import { Held } from "./Held";
 import { Icon, type IconName } from "./icons";
 import { KeyForm } from "./KeyForm";
-import { NotesEditor } from "./NotesEditor";
 import { Permissions } from "./Permissions";
 import { Protection } from "./Protection";
-import { SkillsEditor } from "./SkillsEditor";
 import { Spend } from "./Spend";
 import { outcomeLabel } from "./threadView";
 import type { Info, TaskSummary } from "./types";
@@ -28,8 +26,6 @@ export type DrawerPage =
   | "usage"
   | "records"
   | "held"
-  | "memory"
-  | "skills"
   | "app"
   | "security"
   | "about";
@@ -48,8 +44,6 @@ const TITLE: Record<DrawerPage, string> = {
   usage: "쓴 돈",
   records: "기록",
   held: "보관함",
-  memory: "메모 고치기",
-  skills: "배운 방법 고치기",
   app: "앱",
   security: "보호",
   about: "정보",
@@ -104,8 +98,6 @@ export function Drawer({ info, records, initial, onClose, onChanged, onAuthError
           {row("usage", "chart")}
           {row("records", "list", `${records.length}개`)}
           {row("held", "archive")}
-          {row("memory", "bookmark")}
-          {row("skills", "book")}
           {row("app", "bell")}
           {row("security", "shield")}
           {row("about", "info")}
@@ -138,10 +130,6 @@ export function Drawer({ info, records, initial, onClose, onChanged, onAuthError
     );
   } else if (page === "usage") {
     body = <Spend info={info} onAuthError={onAuthError} onOpenTask={onOpenRecord} />;
-  } else if (page === "memory") {
-    body = <NotesEditor info={info} onAuthError={onAuthError} />;
-  } else if (page === "skills") {
-    body = <SkillsEditor info={info} onAuthError={onAuthError} />;
   } else if (page === "app") {
     body = <AppOptions info={info} onChanged={onChanged} onAuthError={onAuthError} />;
   } else if (page === "about") {

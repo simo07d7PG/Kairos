@@ -62,7 +62,7 @@ export function SkillsEditor({ info, onAuthError }: Props) {
     : name !== null && (description !== saved.description || content !== saved.content);
 
   function leave(): boolean {
-    return !dirty || window.confirm("저장하지 않은 변경이 있습니다. 버릴까요?");
+    return !dirty || window.confirm("저장하지 않은 변경이 있어요. 버릴까요?");
   }
 
   async function open(next: string) {
@@ -112,7 +112,7 @@ export function SkillsEditor({ info, onAuthError }: Props) {
     try {
       await api.writeSkill(target, description, content, creating);
       setSaved({ description, content });
-      setNotice("저장했습니다.");
+      setNotice("저장했어요.");
       if (creating) {
         setCreating(false);
         setName(target);
@@ -144,7 +144,7 @@ export function SkillsEditor({ info, onAuthError }: Props) {
 
   async function restore(version: string) {
     if (!name || busy) return;
-    if (dirty && !window.confirm("저장하지 않은 변경은 사라집니다. 이 버전으로 되돌릴까요?")) return;
+    if (dirty && !window.confirm("저장하지 않은 변경은 사라져요. 이 버전으로 되돌릴까요?")) return;
     setBusy(true);
     setError(null);
     try {
@@ -153,7 +153,7 @@ export function SkillsEditor({ info, onAuthError }: Props) {
       setDescription(detail.description);
       setContent(detail.content);
       setSaved({ description: detail.description, content: detail.content });
-      setNotice("이전 버전으로 되돌렸습니다.");
+      setNotice("이전 버전으로 되돌렸어요.");
       await loadHistory(name);
       await reload();
     } catch (err) {
@@ -176,7 +176,7 @@ export function SkillsEditor({ info, onAuthError }: Props) {
       await api.renameSkill(name, to);
       setName(to);
       setRenaming(null);
-      setNotice("이름을 바꿨습니다.");
+      setNotice("이름을 바꿨어요.");
       setHistory(null);
       await reload();
     } catch (err) {
@@ -194,7 +194,7 @@ export function SkillsEditor({ info, onAuthError }: Props) {
       await api.deleteSkill(name);
       setName(null);
       setConfirmDelete(false);
-      setNotice("삭제했습니다. 아래 '삭제한 스킬'에서 되살릴 수 있습니다.");
+      setNotice("삭제했어요. 아래 '삭제한 스킬'에서 되살릴 수 있어요.");
       await reload();
     } catch (err) {
       fail(err);
@@ -209,9 +209,9 @@ export function SkillsEditor({ info, onAuthError }: Props) {
     try {
       const entries = await api.skillHistory(item.path);
       const last = entries.find((entry) => entry.command === "delete" && entry.restorable && entry.version);
-      if (!last?.version) throw new Error("되살릴 수 있는 기록이 없습니다.");
+      if (!last?.version) throw new Error("되살릴 수 있는 기록이 없어요.");
       await api.restoreSkill(item.path, last.version);
-      setNotice(`${item.path}을(를) 되살렸습니다.`);
+      setNotice(`${item.path}을(를) 되살렸어요.`);
       await reload();
     } catch (err) {
       fail(err);
@@ -257,9 +257,9 @@ export function SkillsEditor({ info, onAuthError }: Props) {
     <section className="library">
       <h3>배운 절차 (스킬)</h3>
       <p className="hint">
-        어려웠던 업무를 해결하면 Kairos가 절차로 저장해 다음에 다시 씁니다. 여기서 직접 고치거나 지울 수 있고, 모든 변경은 기록에 남아 되돌릴 수
-        있습니다. 파일(.zip 또는 SKILL.md)로 가져오고 내보낼 수도 있습니다. 가져오기는 이 화면에서 직접 할 때만 되며, Claude는 할 수 없습니다.
-        {!info.skills && " 지금은 스킬 기능이 꺼져 있어서 새 대화에서는 쓰지 않습니다."}
+        어려웠던 일을 해낸 뒤 제가 그 절차를 저장해 두고 다음에 다시 써요. 여기서 직접 고치거나 지울 수 있고, 모든 변경은 기록에 남아 되돌릴 수
+        있어요. 파일(.zip 또는 SKILL.md)로 가져오고 내보낼 수도 있어요. 가져오기는 이 화면에서 직접 하실 때만 되고, 저는 할 수 없어요.
+        {!info.skills && " 지금은 스킬 기능이 꺼져 있어서 새 대화에서는 쓰지 않아요."}
       </p>
       {notice && (
         <p className="banner good" role="status">
@@ -279,7 +279,7 @@ export function SkillsEditor({ info, onAuthError }: Props) {
           {skills === null ? (
             <p className="hint">불러오는 중…</p>
           ) : skills.length === 0 ? (
-            <p className="hint">아직 배운 절차가 없습니다.</p>
+            <p className="hint">아직 배운 절차가 없어요.</p>
           ) : (
             <ul>
               {skills.map((skill) => (
@@ -397,7 +397,7 @@ export function SkillsEditor({ info, onAuthError }: Props) {
                   <div className="dialog-actions">
                     {confirmDelete ? (
                       <>
-                        <span className="confirm-text">이 스킬을 삭제할까요? 기록에 남아 되살릴 수 있습니다.</span>
+                        <span className="confirm-text">이 스킬을 삭제할까요? 기록에 남아 되살릴 수 있어요.</span>
                         <button type="button" className="secondary compact" onClick={() => setConfirmDelete(false)}>
                           아니요
                         </button>
@@ -445,7 +445,7 @@ export function SkillsEditor({ info, onAuthError }: Props) {
   );
 }
 
-/** Text files saved with a skill (from an import). Claude reads them with the skill; here they are read-only. */
+/** Text files saved with a skill (from an import). The model reads them with the skill; here they are read-only. */
 function SupportFiles({ name, files }: { name: string; files: SkillFile[] }) {
   const [texts, setTexts] = useState<Record<string, string>>({});
   async function load(path: string) {
@@ -460,7 +460,7 @@ function SupportFiles({ name, files }: { name: string; files: SkillFile[] }) {
   return (
     <div className="support-files">
       <h5>보조 파일 {files.length}개</h5>
-      <p className="hint">스킬과 함께 저장된 글자 파일입니다. Claude가 스킬을 열 때 목록을 보고 필요하면 읽습니다. 여기서는 읽기만 할 수 있습니다.</p>
+      <p className="hint">스킬과 함께 저장된 글자 파일이에요. 제가 스킬을 열 때 목록을 보고 필요하면 읽어요. 여기서는 읽기만 할 수 있어요.</p>
       {files.map((file) => (
         <details key={file.path} onToggle={(event) => event.currentTarget.open && void load(file.path)}>
           <summary>

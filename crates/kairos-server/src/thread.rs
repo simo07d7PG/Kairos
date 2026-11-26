@@ -15,6 +15,7 @@ use std::{
     sync::{Mutex, MutexGuard, PoisonError},
 };
 
+use kairos_core::{clock::Clock, recall};
 use serde::{Deserialize, Serialize};
 use tokio::sync::broadcast;
 
@@ -56,6 +57,7 @@ pub struct ThreadEntry {
 /// One message of the thread in words, for an opener.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Said {
+    pub seq: u64,
     pub at: String,
     pub who: &'static str,
     pub text: String,
@@ -72,12 +74,14 @@ pub struct ThreadStore {
     dir: PathBuf,
     inner: Mutex<Inner>,
     live: broadcast::Sender<ThreadEntry>,
+    /// Where an entry's time comes from: the toolbox's clock, fixed in tests.
+    clock: Clock,
 }
 
 impl ThreadStore {
     /// Reads every month of the thread under `root/thread`. Lines that do not parse (a write
-    /// cut off by a crash) are skipped.
-    pub fn load(root: &Path) -> Self {
+    /// cut off by a crash) are skipped. New entries are stamped with `clock`.
+    pub fn load(root: &Path, clock: Clock) -> Self {
         let dir = root.join(DIR);
         let mut files: Vec<PathBuf> = fs::read_dir(&dir)
             .map(|entries| {
@@ -107,6 +111,7 @@ impl ThreadStore {
             dir,
             inner: Mutex::new(Inner { entries, open: None, next }),
             live: broadcast::channel(LIVE_BUFFER).0,
+            clock,
         }
     }
 
@@ -120,8 +125,9 @@ impl ThreadStore {
 
     fn write(&self, entry: &ThreadEntry) {
         let month = chrono::DateTime::parse_from_rfc3339(&entry.at)
-            .map(|at| at.format("%Y-%m").to_string())
-            .unwrap_or_else(|_| chrono::Local::now().format("%Y-%m").to_string());
+            .unwrap_or_else(|_| self.clock.now())
+            .format("%Y-%m")
+            .to_string();
         let path = self.dir.join(format!("{month}.jsonl"));
         let written = fs::create_dir_all(&self.dir).and_then(|()| {
             let mut line = serde_json::to_string(entry).map_err(std::io::Error::other)?;
@@ -147,7 +153,7 @@ impl ThreadStore {
     /// each piece under its number); the other pieces of a stream are not kept. Returns the
     /// entry's number, when it has one.
     pub fn append(&self, from: Speaker, job: Option<&str>, event: TaskEvent) -> Option<u64> {
-        let now = chrono::Local::now().to_rfc3339();
+        let now = self.clock.now().to_rfc3339();
         let mut inner = self.lock();
         let entry = match &event {
             TaskEvent::Text { text: more } | TaskEvent::Thinking { text: more } => {
@@ -268,6 +274,9 @@ impl ThreadStore {
                 | (_, TaskEvent::Notice { .. })
                 | (Speaker::Host, TaskEvent::Promise { .. })
                 | (_, TaskEvent::Returned { .. })
+                | (_, TaskEvent::Proposal { .. })
+                | (_, TaskEvent::Review { .. })
+                | (_, TaskEvent::Offer { .. })
                 | (_, TaskEvent::Tamper { .. }) => last = Some(None),
                 (Speaker::Desk, TaskEvent::Text { text }) if !text.trim().is_empty() => {
                     last = Some(None)
@@ -289,6 +298,30 @@ impl ThreadStore {
         let skip = said.len().saturating_sub(count);
         said.drain(..skip);
         said
+    }
+
+    /// The thread's messages as records `recall` searches, those before entry `before` only
+    /// (the ones after it are in the session already).
+    pub fn docs(&self, before: Option<u64>) -> Vec<recall::Doc> {
+        self.all()
+            .iter()
+            .filter(|entry| before.is_none_or(|before| entry.seq < before))
+            .filter_map(|entry| {
+                let said = said_of(entry)?;
+                let who = match (&entry.from, said.who) {
+                    (Speaker::Job, _) => "job",
+                    (_, who) => who,
+                };
+                Some(recall::Doc {
+                    kind: recall::Kind::Thread,
+                    cite: format!("thread #{}, {who}", entry.seq),
+                    at: chrono::DateTime::parse_from_rfc3339(&entry.at).ok(),
+                    text: said.text,
+                    outside: false,
+                    seq: Some(entry.seq),
+                })
+            })
+            .collect()
     }
 }
 
@@ -337,7 +370,7 @@ fn said_of(entry: &ThreadEntry) -> Option<Said> {
         }
         _ => return None,
     };
-    Some(Said { at, who, text })
+    Some(Said { seq: entry.seq, at, who, text })
 }
 
 #[cfg(test)]
@@ -356,7 +389,7 @@ mod tests {
     #[test]
     fn entries_are_numbered_streamed_text_is_one_entry_and_a_reload_keeps_everything() {
         let dir = tempfile::tempdir().expect("temp dir");
-        let thread = ThreadStore::load(dir.path());
+        let thread = ThreadStore::load(dir.path(), kairos_core::testing::clock());
         let (_, _, mut live) = thread.follow(10);
         assert_eq!(thread.append(Speaker::Owner, None, said("안녕")), Some(1));
         thread.append(Speaker::Desk, None, TaskEvent::Text { text: "안녕".to_owned() });
@@ -366,9 +399,12 @@ mod tests {
         assert_eq!(pieces[1].seq, 2);
         assert_eq!(pieces[2].seq, 2, "a piece of the open text keeps its number");
         // Not yet on disk: a reload sees the owner's message only.
-        assert_eq!(ThreadStore::load(dir.path()).all().len(), 1);
+        assert_eq!(ThreadStore::load(dir.path(), kairos_core::testing::clock()).all().len(), 1);
         thread.append(Speaker::Owner, None, said("고마워"));
-        let reloaded = ThreadStore::load(dir.path());
+        let reloaded = ThreadStore::load(dir.path(), kairos_core::testing::clock());
+        // Stamped with the clock it was given, and filed under that month.
+        assert_eq!(reloaded.all()[0].at, kairos_core::testing::MOMENT);
+        assert!(dir.path().join(DIR).join("2026-11.jsonl").exists());
         let all = reloaded.all();
         assert_eq!(all.len(), 3);
         assert_eq!(all[1].event, TaskEvent::Text { text: "안녕하세요".to_owned() });
@@ -383,6 +419,11 @@ mod tests {
         assert!(!more);
         let recent = reloaded.recent_said(2);
         assert_eq!(recent.iter().map(|s| s.text.as_str()).collect::<Vec<_>>(), ["고마워", "또"]);
+        let docs = reloaded.docs(Some(4));
+        assert_eq!(
+            docs.iter().map(|d| d.cite.as_str()).collect::<Vec<_>>(),
+            ["thread #1, owner", "thread #2, Kairos", "thread #3, owner"]
+        );
     }
 
     fn card(id: u64) -> TaskEvent {
@@ -416,7 +457,7 @@ mod tests {
     #[test]
     fn the_last_card_is_the_last_thing_said_and_a_desk_card_follows_its_turn() {
         let dir = tempfile::tempdir().expect("temp dir");
-        let thread = ThreadStore::load(dir.path());
+        let thread = ThreadStore::load(dir.path(), kairos_core::testing::clock());
         thread.append(Speaker::Owner, None, said("보내줘"));
         thread.append(Speaker::Desk, None, card(1));
         assert_eq!(thread.last_card(), None, "the desk is still talking");

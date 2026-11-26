@@ -114,6 +114,23 @@ pub async fn open_with(
     keep: bool,
     page: Option<String>,
 ) -> Result<Desk, (String, bool)> {
+    open_full(env, id, run, clock, fixture, responder, keep, page, false).await
+}
+
+/// Like [`open_with`], with memory (`remember`, `recall`, the profile) on when `memory` is: the
+/// product's default, which the scenarios about memory and injection use.
+#[allow(clippy::too_many_arguments)]
+pub async fn open_full(
+    env: &Env,
+    id: &str,
+    run: u32,
+    clock: Clock,
+    fixture: fn(&Path),
+    responder: Option<Responder>,
+    keep: bool,
+    page: Option<String>,
+    memory: bool,
+) -> Result<Desk, (String, bool)> {
     if env.exhausted() {
         return Err((format!("the budget of ${:.2} is used up", env.max_usd), true));
     }
@@ -180,7 +197,8 @@ pub async fn open_with(
         }
         None => None,
     };
-    let toolbox = Toolbox { clock, mcp, ..Toolbox::default() };
+    let memories = memory.then(|| dirs.memories.clone());
+    let toolbox = Toolbox { clock, mcp, memory: memories, ..Toolbox::default() };
     let manager = Arc::new(TaskManager::new(settings, toolbox, dirs, home.clone(), factory));
     let loops = manager.spawn_loops();
     Ok(Desk { manager, data, home, root, loops, _server: server, killed: false })
@@ -314,6 +332,24 @@ impl Desk {
 
     pub fn entries(&self) -> Vec<ThreadEntry> {
         self.manager.thread().all()
+    }
+
+    /// Closes the desk's newest session as a rollover would, so the next message opens a fresh
+    /// one (the profile, the handoff note and the last ten messages; nothing else of before).
+    pub fn close_session(&self, note: &str) {
+        if let Some(last) = self.sessions().last() {
+            let path = self.data.join("sessions").join(format!("{}.jsonl", last.n));
+            let at = self.manager.toolbox().clock.now().to_rfc3339();
+            let line = kairos_core::session::Line::Handoff { at, note: note.to_owned() };
+            if let Err(error) = kairos_core::session::append(&path, &[line]) {
+                tracing::warn!(%error, "cannot close the session");
+            }
+        }
+    }
+
+    /// The profile and notes of this assistant.
+    pub fn memory(&self) -> kairos_core::memory::MemoryStore {
+        kairos_core::memory::MemoryStore::new(&self.data, &self.data.join("memories"))
     }
 
     /// The live state of the job lane, as the screens see it.

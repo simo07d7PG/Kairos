@@ -1,11 +1,12 @@
-// 연결: Telegram, and the services Claude can use (MCP servers). The user adds, changes,
-// switches off, signs in to and removes them here; nothing here is reachable by Claude.
+// 연결: the services Kairos may use (MCP servers), Telegram when it is switched on, and when
+// Kairos speaks first. The owner adds, changes, switches off, signs in to and removes them here;
+// nothing here is reachable by the model.
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ApiError, AuthError, api } from "./api";
 import { APPROVAL_LABEL, ConnectionDialog, type Preset } from "./ConnectionDialog";
 import { Icon } from "./icons";
-import { TelegramSection } from "./Telegram";
+import { ReachSection } from "./Telegram";
 import type { ConnectionView, ConnectionsView, Info, RecommendedView, ToolView } from "./types";
 
 interface Props {
@@ -26,21 +27,21 @@ const STATE_LABEL: Record<string, { text: string; tone: string }> = {
 /** The server's reason is English and technical; known ones are said in Korean, others follow a short lead-in. */
 function reasonText(state: string, reason: string): string {
   const known: [string, string][] = [
-    ["sign-in needed", "아직 로그인하지 않았습니다."],
-    ["signed out", "로그아웃했습니다. 다시 로그인하세요."],
-    ["asks you to sign in", "서버가 로그인을 요구합니다."],
-    ["no longer works", "저장된 로그인이 더 이상 통하지 않습니다. 다시 로그인하세요."],
-    ["cancelled", "로그인을 취소했습니다."],
-    ["not finished in time", "시간 안에 로그인을 마치지 않았습니다. 다시 시도하세요."],
-    ["was refused", "로그인이 거절되었습니다."],
-    ["rejected the configured headers", "서버가 설정한 헤더를 받아들이지 않았습니다 (401). 토큰을 확인하세요."],
-    ["did not answer within", "서버가 제때 응답하지 않았습니다."],
-    ["cannot start", "프로그램을 시작하지 못했습니다."],
+    ["sign-in needed", "아직 로그인하지 않았어요."],
+    ["signed out", "로그아웃했어요. 다시 로그인해 주세요."],
+    ["asks you to sign in", "서버가 로그인을 요구해요."],
+    ["no longer works", "저장된 로그인이 더는 통하지 않아요. 다시 로그인해 주세요."],
+    ["cancelled", "로그인을 취소했어요."],
+    ["not finished in time", "시간 안에 로그인을 마치지 못했어요. 다시 해 주세요."],
+    ["was refused", "로그인이 거절됐어요."],
+    ["rejected the configured headers", "서버가 설정한 헤더를 받아들이지 않았어요 (401). 토큰을 확인해 주세요."],
+    ["did not answer within", "서버가 제때 답하지 않았어요."],
+    ["cannot start", "프로그램을 시작하지 못했어요."],
   ];
   const hit = known.find(([needle]) => reason.includes(needle));
   const detail = hit && state === "failed" ? ` (${reason})` : hit && reason.includes("was refused") ? ` (${reason})` : "";
   if (hit) return hit[1] + detail;
-  return state === "failed" ? `연결하지 못했습니다: ${reason}` : `로그인하지 못했습니다: ${reason}`;
+  return state === "failed" ? `연결하지 못했어요: ${reason}` : `로그인하지 못했어요: ${reason}`;
 }
 
 const BUSY_STATES = new Set(["connecting", "logging_in"]);
@@ -140,17 +141,17 @@ export function Connections({ onChanged, onAuthError }: Props) {
     <section className="connections">
       <h3>연결</h3>
       <p className="hint">
-        Claude가 쓸 수 있는 서비스를 연결합니다. 연결한 서비스의 도구는 새 대화부터 쓰이고, 진행 중인 대화는 시작할 때의 도구를 그대로 씁니다. 설정은 설정 파일에 기록되고
-        토큰 같은 비밀 값은 Windows 자격 증명 관리자에 따로 저장됩니다. 연결은 여기서만 바꿀 수 있고 Claude가 바꿀 수는 없습니다.
+        제가 쓸 수 있게 연결해 두신 서비스예요. 새로 연결한 서비스는 다음 일부터 쓰고, 하고 있는 일은 시작할 때의 도구를 그대로 써요. 설정은 설정 파일에 적히고, 토큰 같은
+        비밀 값은 Windows 자격 증명 관리자에 따로 저장돼요. 연결은 여기서만 바꿀 수 있고 제가 바꿀 수는 없어요.
       </p>
       {error && (
         <p className="banner bad" role="alert">
           {error}
         </p>
       )}
-      {!view.editable && <p className="banner warn">이 실행 방식에서는 설정 파일을 쓸 수 없어 연결을 바꿀 수 없습니다.</p>}
+      {!view.editable && <p className="banner warn">이렇게 실행하면 설정 파일을 쓸 수 없어서 연결을 바꿀 수 없어요.</p>}
 
-      <TelegramSection onAuthError={onAuthError} />
+      <ReachSection onAuthError={onAuthError} />
 
       <div className="conn-head">
         <h4>내 연결</h4>
@@ -164,9 +165,9 @@ export function Connections({ onChanged, onAuthError }: Props) {
         <div className="conn-empty">
           <Icon name="plug" size={28} />
           <p>
-            <strong>연결된 서비스가 없습니다.</strong>
+            <strong>연결된 서비스가 없어요.</strong>
           </p>
-          <p className="hint">아래 추천에서 고르거나 ‘연결 추가’로 직접 입력하세요.</p>
+          <p className="hint">아래 추천에서 고르거나 ‘연결 추가’로 직접 넣어 주세요.</p>
         </div>
       ) : (
         <ul className="conn-list">
@@ -204,7 +205,7 @@ export function Connections({ onChanged, onAuthError }: Props) {
             />
             <span className="switch-text">
               <span className="switch-name">Windows에 등록된 도구 서버 사용</span>
-              <span className="switch-hint">파일 탐색기 도구처럼 Windows가 제공하는 서버입니다. 여기서 고치거나 지울 수 없고, 켜고 끌 수만 있습니다.</span>
+              <span className="switch-hint">파일 탐색기 도구처럼 Windows가 주는 서버예요. 여기서 고치거나 지울 수 없고, 켜고 끌 수만 있어요.</span>
             </span>
           </label>
           {view.registry.enabled && (
@@ -219,7 +220,7 @@ export function Connections({ onChanged, onAuthError }: Props) {
               </select>
             </label>
           )}
-          {view.registry.enabled && windows.length === 0 && <p className="hint">등록된 서버를 찾지 못했습니다.</p>}
+          {view.registry.enabled && windows.length === 0 && <p className="hint">등록된 서버를 찾지 못했어요.</p>}
           {windows.length > 0 && (
             <ul className="conn-list">
               {windows.map((server) => (
@@ -247,7 +248,7 @@ export function Connections({ onChanged, onAuthError }: Props) {
         <div className="conn-head">
           <h4>추천 연결</h4>
         </div>
-        <p className="hint">고르면 추가 화면이 채워집니다. 내용을 확인하고 직접 ‘추가’를 눌러야 연결되며, 아무것도 자동으로 설치되지 않습니다.</p>
+        <p className="hint">고르면 추가 화면이 채워져요. 내용을 확인하고 직접 ‘추가’를 누르셔야 연결되고, 아무것도 저절로 설치되지 않아요.</p>
         {recommended === null ? (
           <p className="hint">확인하는 중…</p>
         ) : (
@@ -334,7 +335,7 @@ function ServerItem({ server, open, asking, pending, editable, onToggleOpen, onA
                 도구 {server.tools}개 사용 중{server.tools_total > server.tools ? ` (전체 ${server.tools_total}개)` : ""}
               </span>
             ) : server.state === "disabled" ? (
-              <span>꺼져 있어 연결하지 않습니다.</span>
+              <span>꺼져 있어서 연결하지 않아요.</span>
             ) : null}
             {server.reason && <span className={server.state === "failed" ? "bad-text" : "muted-text"}>{reasonText(server.state, server.reason)}</span>}
           </div>
@@ -372,7 +373,7 @@ function ServerItem({ server, open, asking, pending, editable, onToggleOpen, onA
 
       {server.state === "logging_in" && (
         <div className="conn-login">
-          <p>브라우저에서 로그인을 마치세요. 끝나면 이 화면이 저절로 바뀝니다.</p>
+          <p>브라우저에서 로그인을 마쳐 주세요. 끝나면 이 화면이 저절로 바뀌어요.</p>
           {server.login_url && (
             <p className="hint">
               브라우저가 열리지 않았다면 이 주소를 직접 여세요: <a href={server.login_url} target="_blank" rel="noreferrer">로그인 페이지</a>
@@ -442,7 +443,7 @@ function ServerItem({ server, open, asking, pending, editable, onToggleOpen, onA
             {editable &&
               (asking ? (
                 <>
-                  <span className="confirm-text">연결과 저장된 비밀 값을 지웁니다.</span>
+                  <span className="confirm-text">연결과 저장된 비밀 값을 지워요.</span>
                   <button type="button" className="secondary compact" onClick={() => onAsk(false)}>
                     아니요
                   </button>
@@ -489,10 +490,10 @@ function ToolList({
   }, [server.name, key, fail]);
 
   if (server.state !== "connected") {
-    return <p className="hint">연결되면 이 서비스의 도구 목록이 여기에 나타납니다.</p>;
+    return <p className="hint">연결되면 이 서비스의 도구 목록이 여기에 나와요.</p>;
   }
   if (tools === null) return <p className="hint">도구 목록을 불러오는 중…</p>;
-  if (tools.length === 0) return <p className="hint">이 서비스는 도구를 알려주지 않았습니다.</p>;
+  if (tools.length === 0) return <p className="hint">이 서비스는 도구를 알려 주지 않았어요.</p>;
 
   function toggle(tool: ToolView, on: boolean) {
     const off = new Set(tools?.filter((t) => !t.enabled && !t.rejected).map((t) => t.name));
@@ -505,7 +506,7 @@ function ToolList({
     <div className="tool-list">
       <div className="tool-list-head">
         <span className="label">도구 {tools.length}개</span>
-        <span className="hint">끈 도구는 Claude에게 보이지 않습니다.</span>
+        <span className="hint">끈 도구는 제가 쓰지 않아요.</span>
       </div>
       <ul>
         {tools.map((tool) => (
@@ -525,7 +526,7 @@ function ToolList({
                   {tool.read_only && <span className="chip">읽기 전용</span>}
                   {tool.rejected && <span className="chip bad">쓸 수 없음</span>}
                 </span>
-                <span className="switch-hint">{tool.rejected ? `이름을 쓸 수 없습니다: ${tool.rejected}` : tool.description || "설명이 없습니다."}</span>
+                <span className="switch-hint">{tool.rejected ? `이름을 쓸 수 없어요: ${tool.rejected}` : tool.description || "설명이 없어요."}</span>
               </span>
             </label>
           </li>

@@ -45,7 +45,8 @@ fn the_mock_exam_passes_and_writes_a_record() {
             && stdout.contains("E10  PASS")
             && stdout.contains("E12  PASS")
             && stdout.contains("E13  PASS")
-            && stdout.contains("E14  NOT_IMPLEMENTED"),
+            && stdout.contains("E14  PASS")
+            && stdout.contains("E15  PASS"),
         "{stdout}"
     );
     let record = record(&out, "mock");
@@ -105,7 +106,11 @@ fn nothing_is_run_without_a_choice_and_unknown_ids_are_refused() {
     assert!(!output.status.success());
     assert!(String::from_utf8_lossy(&output.stderr).contains("no scenario"));
     let output = kairos(&config, &["--list"]);
-    assert!(String::from_utf8_lossy(&output.stdout).contains("E14  not implemented"));
+    let listed = String::from_utf8_lossy(&output.stdout);
+    assert!(listed.contains("E14  implemented") && !listed.contains("not implemented"), "{listed}");
+    // E15 runs on its own cap, so it is left out of `--live all` unless asked for.
+    let output = kairos(&config, &["--include-e15"]);
+    assert!(!output.status.success(), "--include-e15 needs --live");
 }
 
 #[test]

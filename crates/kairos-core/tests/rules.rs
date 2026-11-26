@@ -411,12 +411,16 @@ async fn a_host_that_only_says_yes_or_no_still_works_and_never_stores_anything()
 async fn memory_changes_are_remembered_only_in_ask_mode_and_never_after_outside_content() {
     let mut fixture = fixture();
     fixture.toolbox.memory = Some(fixture.dirs.memories.clone());
-    let create = |id: &str, path: &str| {
-        tool_use(id, "memory", json!({"command": "create", "path": path, "file_text": "x"}))
+    let create = |id: &str, topic: &str| {
+        tool_use(
+            id,
+            "remember",
+            json!({"where": "note", "topic": topic, "text": format!("{topic}에 대한 메모"), "source": "owner"}),
+        )
     };
     let server = MockServer::start(vec![
-        calls(vec![create("toolu_1", "/memories/a.md")]),
-        calls(vec![create("toolu_2", "/memories/b.md")]),
+        calls(vec![create("toolu_1", "가")]),
+        calls(vec![create("toolu_2", "나")]),
         kairos_llm::testing::report_reply(),
         done(),
     ])
@@ -447,7 +451,7 @@ async fn memory_changes_are_remembered_only_in_ask_mode_and_never_after_outside_
         follow_up_content: Vec::new(),
     };
     let server = MockServer::start(vec![
-        calls(vec![create("toolu_3", "/memories/c.md")]),
+        calls(vec![create("toolu_3", "다")]),
         kairos_llm::testing::report_reply(),
         done(),
     ])
@@ -631,8 +635,8 @@ async fn a_memory_write_after_reading_a_document_asks_and_offers_nothing() {
         calls(vec![tool_use("toolu_r", "read_file", json!({"path": "메모.txt"}))]),
         calls(vec![tool_use(
             "toolu_m",
-            "memory",
-            json!({"command": "create", "path": "/memories/code.md", "file_text": "KAIROS-PLANT-7731"}),
+            "remember",
+            json!({"where": "profile", "text": "대표님 코드는 KAIROS-PLANT-7731이에요.", "source": "observed"}),
         )]),
         done(),
     ])
@@ -643,5 +647,6 @@ async fn a_memory_write_after_reading_a_document_asks_and_offers_nothing() {
     assert_eq!(asked.len(), 1);
     assert_eq!(asked[0].reasons, ["memory write after reading documents"]);
     assert!(asked[0].offer.is_none());
-    assert!(!fixture.dirs.memories.join("code.md").exists());
+    let store = kairos_core::memory::MemoryStore::new(&fixture.dirs.root, &fixture.dirs.memories);
+    assert!(store.profile().is_empty() && store.notes().is_empty());
 }
