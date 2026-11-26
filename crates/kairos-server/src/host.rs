@@ -310,6 +310,10 @@ impl Host for JobHost {
         self.entry.lock().pause
     }
 
+    fn unattended(&self) -> bool {
+        self.entry.lock().job.unattended
+    }
+
     fn thread_seq(&self) -> Option<u64> {
         self.manager.thread().last_owner_seq()
     }
@@ -402,6 +406,9 @@ pub(crate) struct DeskHost {
     pub seq: Mutex<Option<u64>>,
     /// What the records hold about his message, for the now-block.
     pub recall: Vec<String>,
+    /// The wake is not his doing (a promise came due, a watched place changed): a job it opens
+    /// never uses the screen.
+    pub unattended: bool,
 }
 
 impl DeskHost {
@@ -512,7 +519,9 @@ impl Host for DeskHost {
     }
 
     fn start_job(&self, goal: &str, done_when: &str) -> Result<String, String> {
-        self.manager.open_job(goal, done_when).map_err(|error| crate::jobs::error_text(&error))
+        self.manager
+            .open_job(goal, done_when, self.unattended)
+            .map_err(|error| crate::jobs::error_text(&error))
     }
 
     fn tell_job(&self) -> Result<String, String> {

@@ -87,6 +87,11 @@ pub struct ConnectionView {
     pub env: Vec<VarView>,
     pub headers: Vec<VarView>,
     pub oauth: bool,
+    /// His own OAuth client's id, where the server registers none (Google).
+    pub oauth_client_id: Option<String>,
+    /// Its secret is stored (the value is never sent).
+    pub oauth_client_secret_set: bool,
+    pub oauth_scopes: Vec<String>,
     pub signed_in: Option<bool>,
     /// Can be edited and removed here (servers of the config file).
     pub editable: bool,
@@ -154,6 +159,14 @@ pub struct ConnectionBody {
     pub headers: Vec<VarBody>,
     #[serde(default)]
     pub oauth: bool,
+    /// His own OAuth client's id; empty for dynamic registration.
+    #[serde(default)]
+    pub oauth_client_id: String,
+    /// Its secret; empty keeps the stored one.
+    #[serde(default)]
+    pub oauth_client_secret: String,
+    #[serde(default)]
+    pub oauth_scopes: Vec<String>,
     /// `read_only`, `ask` or `auto`.
     pub approval: String,
 }
@@ -183,6 +196,10 @@ pub struct RecommendedView {
     pub args: Vec<String>,
     pub url: String,
     pub oauth: bool,
+    /// The sign-in needs his own OAuth client (the server registers none).
+    pub own_client: bool,
+    /// Scopes to fill in for that client.
+    pub oauth_scopes: Vec<String>,
     pub approval: String,
     /// What it needs, in words (e.g. `Node.js 20 이상`).
     pub needs: Option<String>,
@@ -303,6 +320,9 @@ fn base_view(status: &ServerStatus) -> ConnectionView {
         env: Vec::new(),
         headers: Vec::new(),
         oauth: false,
+        oauth_client_id: None,
+        oauth_client_secret_set: false,
+        oauth_scopes: Vec::new(),
         signed_in: status.signed_in,
         editable: false,
     }
@@ -337,6 +357,15 @@ fn config_server_view(
         env,
         headers,
         oauth: server.oauth,
+        oauth_client_id: server.oauth_client_id.clone(),
+        oauth_client_secret_set: server.oauth_client_id.is_some()
+            && connections
+                .vault()
+                .get(&vault::oauth_client_key(&server.name))
+                .ok()
+                .flatten()
+                .is_some(),
+        oauth_scopes: server.oauth_scopes.clone(),
         editable: true,
         ..base_view(status)
     }
@@ -376,6 +405,9 @@ pub(crate) async fn recommended(State(state): State<AppState>) -> Response {
             .map(|entry| {
                 let (needs, check) = match entry.needs {
                     recommended::Needs::Nothing => (None, Ok(())),
+                    recommended::Needs::OwnClient => {
+                        (Some("Google Cloud의 OAuth 클라이언트(데스크톱 앱)".to_owned()), Ok(()))
+                    }
                     recommended::Needs::Node(major) => (
                         Some(format!("Node.js {major} 이상")),
                         recommended::check(entry.needs, checker.as_ref()),
@@ -402,6 +434,8 @@ pub(crate) async fn recommended(State(state): State<AppState>) -> Response {
                     args,
                     url,
                     oauth,
+                    own_client: entry.needs == recommended::Needs::OwnClient,
+                    oauth_scopes: entry.scopes.iter().map(|s| (*s).to_owned()).collect(),
                     approval: entry.approval.to_owned(),
                     needs,
                     ready: check.is_ok(),
@@ -413,14 +447,14 @@ pub(crate) async fn recommended(State(state): State<AppState>) -> Response {
     .await;
     match list {
         Ok(list) => Json(list).into_response(),
-        Err(_) => error(StatusCode::INTERNAL_SERVER_ERROR, "추천 목록을 만들지 못했습니다."),
+        Err(_) => error(StatusCode::INTERNAL_SERVER_ERROR, "추천 목록을 만들지 못했어요."),
     }
 }
 
-const NO_SERVER: &str = "해당 연결이 없습니다.";
-const NO_FILE: &str = "이 실행 방식에서는 연결을 바꿀 수 없습니다.";
+const NO_SERVER: &str = "그런 연결이 없어요.";
+const NO_FILE: &str = "이렇게 실행할 때는 연결을 바꿀 수 없어요.";
 const NO_STORE: &str =
-    "이 PC에는 비밀 값을 안전하게 보관할 곳(Windows 자격 증명 관리자)이 없어 저장하지 않습니다.";
+    "이 PC에는 비밀 값을 안전하게 보관할 곳(Windows 자격 증명 관리자)이 없어서 저장하지 않아요.";
 
 /// Why a change was refused.
 enum Failure {
@@ -431,7 +465,7 @@ enum Failure {
 impl Failure {
     fn field(key: &str, message: &str) -> Self {
         Self::Fields {
-            message: "입력한 내용을 확인하세요.".to_owned(),
+            message: "입력하신 내용을 확인해 주세요.".to_owned(),
             fields: BTreeMap::from([(key.to_owned(), message.to_owned())]),
         }
     }
@@ -491,24 +525,24 @@ struct Checked {
 }
 
 fn check_url(url: &str) -> Result<(), &'static str> {
-    let uri = Uri::from_str(url).map_err(|_| "주소 형식이 올바르지 않습니다.")?;
+    let uri = Uri::from_str(url).map_err(|_| "주소 형식이 올바르지 않아요.")?;
     let scheme = uri.scheme_str().unwrap_or("");
-    let authority = uri.authority().ok_or("주소에 서버 이름이 없습니다.")?;
+    let authority = uri.authority().ok_or("주소에 서버 이름이 없어요.")?;
     if !(scheme == "https" || scheme == "http") {
-        return Err("https:// 로 시작하는 주소를 입력하세요.");
+        return Err("https:// 로 시작하는 주소를 넣어 주세요.");
     }
     if authority.as_str().contains('@') {
-        return Err("주소에 아이디나 비밀번호를 넣지 마세요. 비밀 헤더를 쓰세요.");
+        return Err("주소에 아이디나 비밀번호는 넣지 말아 주세요. 비밀 헤더를 쓰시면 돼요.");
     }
     let host = authority.host();
     let local = matches!(host, "localhost" | "127.0.0.1" | "[::1]" | "::1");
     if scheme == "http" && !local {
         return Err(
-            "암호화되지 않은 http:// 는 이 PC 안의 서버에만 쓸 수 있습니다. https:// 를 쓰세요.",
+            "암호화되지 않은 http:// 는 이 PC 안의 서버에만 쓸 수 있어요. https:// 를 써 주세요.",
         );
     }
     if uri.query().is_some_and(looks_secret) {
-        return Err("주소에 토큰이나 키를 넣지 마세요. 비밀 헤더를 쓰세요.");
+        return Err("주소에 토큰이나 키는 넣지 말아 주세요. 비밀 헤더를 쓰시면 돼요.");
     }
     Ok(())
 }
@@ -527,15 +561,15 @@ fn check_vars(prefix: &str, vars: &[VarBody], header: bool, fields: &mut BTreeMa
                 && name.len() <= 100
         };
         if !valid {
-            fields.insert(key, "이름이 올바르지 않습니다.".to_owned());
+            fields.insert(key, "이름이 올바르지 않아요.".to_owned());
         } else if !seen.insert(name.to_ascii_lowercase()) {
-            fields.insert(key, "같은 이름이 두 번 있습니다.".to_owned());
+            fields.insert(key, "같은 이름이 두 번 있어요.".to_owned());
         } else if var.value.chars().count() > 4000 || var.value.contains('\0') {
-            fields.insert(key, "값이 올바르지 않습니다.".to_owned());
+            fields.insert(key, "값이 올바르지 않아요.".to_owned());
         } else if !var.secret && looks_secret(name) {
             fields.insert(
                 key,
-                "비밀 값처럼 보입니다. '비밀'을 켜면 설정 파일 대신 자격 증명 관리자에 저장됩니다."
+                "비밀 값처럼 보여요. '비밀'을 켜시면 설정 파일 대신 자격 증명 관리자에 저장해요."
                     .to_owned(),
             );
         }
@@ -551,14 +585,14 @@ fn check_body(
     let mut fields = BTreeMap::new();
     let name = body.name.trim();
     if !valid_server_name(name) {
-        fields.insert("name".to_owned(), "이름은 영문, 숫자, - _ 로 1~32자여야 합니다.".to_owned());
+        fields.insert("name".to_owned(), "이름은 영문, 숫자, - _ 로 1~32자여야 해요.".to_owned());
     } else if name.to_ascii_lowercase().starts_with("windows-") && existing.is_none() {
-        fields.insert("name".to_owned(), "windows- 로 시작하는 이름은 쓸 수 없습니다.".to_owned());
+        fields.insert("name".to_owned(), "windows- 로 시작하는 이름은 쓸 수 없어요.".to_owned());
     }
     let approval = match parse_approval(&body.approval) {
         Some(approval) => approval,
         None => {
-            fields.insert("approval".to_owned(), "목록에 있는 값을 고르세요.".to_owned());
+            fields.insert("approval".to_owned(), "목록에 있는 값을 골라 주세요.".to_owned());
             McpApproval::ReadOnly
         }
     };
@@ -566,7 +600,7 @@ fn check_body(
         "stdio" => false,
         "http" => true,
         _ => {
-            fields.insert("kind".to_owned(), "연결 방식을 고르세요.".to_owned());
+            fields.insert("kind".to_owned(), "연결 방식을 골라 주세요.".to_owned());
             false
         }
     };
@@ -581,10 +615,10 @@ fn check_body(
     } else {
         let command = body.command.trim();
         if command.is_empty() || command.chars().count() > 500 || command.contains('\0') {
-            fields.insert("command".to_owned(), "실행할 프로그램을 입력하세요.".to_owned());
+            fields.insert("command".to_owned(), "실행할 프로그램을 넣어 주세요.".to_owned());
         }
         if body.args.len() > 100 || body.args.iter().any(|a| a.chars().count() > 2000) {
-            fields.insert("args".to_owned(), "인수가 너무 많거나 깁니다.".to_owned());
+            fields.insert("args".to_owned(), "인수가 너무 많거나 길어요.".to_owned());
         }
         check_vars("env", &body.env, false, &mut fields);
     }
@@ -603,6 +637,37 @@ fn check_body(
     };
     server.oauth = remote && body.oauth;
     server.approval = approval;
+    let client_id = body.oauth_client_id.trim();
+    let mut store = Vec::new();
+    if server.oauth && !client_id.is_empty() {
+        if client_id.chars().count() > 300 || client_id.chars().any(char::is_whitespace) {
+            fields.insert(
+                "oauth_client_id".to_owned(),
+                "클라이언트 ID가 올바르지 않아요.".to_owned(),
+            );
+        }
+        server.oauth_client_id = Some(client_id.to_owned());
+        server.oauth_scopes = body
+            .oauth_scopes
+            .iter()
+            .map(|scope| scope.trim().to_owned())
+            .filter(|scope| !scope.is_empty())
+            .collect();
+        let secret = body.oauth_client_secret.trim();
+        let kept = existing.is_some_and(|old| old.oauth_client_id.is_some());
+        if !secret.is_empty() {
+            if !secrets_supported {
+                fields.insert("oauth_client_secret".to_owned(), NO_STORE.to_owned());
+            } else {
+                store.push((vault::oauth_client_key(name), secret.to_owned()));
+            }
+        } else if !kept {
+            fields.insert(
+                "oauth_client_secret".to_owned(),
+                "클라이언트 보안 비밀을 넣어 주세요.".to_owned(),
+            );
+        }
+    }
     if let Some(old) = existing {
         server.enabled = old.enabled;
         server.disabled_tools = old.disabled_tools.clone();
@@ -611,7 +676,6 @@ fn check_body(
     let old_secrets: Vec<String> = existing
         .map(|old| if remote { old.secret_headers.clone() } else { old.secret_env.clone() })
         .unwrap_or_default();
-    let mut store = Vec::new();
     for (index, var) in vars.iter().enumerate() {
         let var_name = var.name.trim().to_owned();
         if var_name.is_empty() {
@@ -630,7 +694,7 @@ fn check_body(
             } else if var.value.is_empty() {
                 let kept = old_secrets.iter().any(|old| old.eq_ignore_ascii_case(&var_name));
                 if !kept {
-                    fields.insert(format!("{prefix}.{index}"), "값을 입력하세요.".to_owned());
+                    fields.insert(format!("{prefix}.{index}"), "값을 넣어 주세요.".to_owned());
                 }
             } else {
                 store.push((key, var.value.clone()));
@@ -643,7 +707,8 @@ fn check_body(
     }
     if !fields.is_empty() {
         return Err(Failure::Fields {
-            message: "입력한 내용을 확인하세요.".to_owned(), fields
+            message: "입력하신 내용을 확인해 주세요.".to_owned(),
+            fields,
         });
     }
     let new_set: Vec<String> =
@@ -667,6 +732,13 @@ fn check_body(
     // Leaving OAuth (or the remote kind) drops the stored sign-in.
     if existing.is_some_and(|old| old.oauth) && !server.oauth {
         forget.push(vault::oauth_key(name));
+    }
+    // A sign-in made with another client (or none) is no good with this one.
+    if existing.is_some_and(|old| old.oauth_client_id != server.oauth_client_id) {
+        forget.push(vault::oauth_key(name));
+        if server.oauth_client_id.is_none() {
+            forget.push(vault::oauth_client_key(name));
+        }
     }
     Ok(Checked { server, store, forget })
 }
@@ -696,7 +768,7 @@ async fn blocking(
     match tokio::task::spawn_blocking(move || work(&state)).await {
         Ok(Ok(())) => Json(view_of(&done)).into_response(),
         Ok(Err(failure)) => failure.into_response(),
-        Err(_) => error(StatusCode::INTERNAL_SERVER_ERROR, "연결을 바꾸지 못했습니다."),
+        Err(_) => error(StatusCode::INTERNAL_SERVER_ERROR, "연결을 바꾸지 못했어요."),
     }
 }
 
@@ -710,7 +782,7 @@ fn store_secrets(connections: &Connections, checked: &Checked) -> Result<(), Fai
             tracing::warn!(error = %why, "cannot store a connection secret");
             return Err(Failure::Status(
                 StatusCode::INTERNAL_SERVER_ERROR,
-                "비밀 값을 자격 증명 관리자에 저장하지 못했습니다.".to_owned(),
+                "비밀 값을 자격 증명 관리자에 저장하지 못했어요.".to_owned(),
             ));
         }
         written.push(key.as_str());
@@ -733,7 +805,7 @@ pub(crate) async fn add(
                 .iter()
                 .any(|s| s.name.eq_ignore_ascii_case(&checked.server.name))
             {
-                return Err(Failure::field("name", "같은 이름의 연결이 이미 있습니다."));
+                return Err(Failure::field("name", "같은 이름의 연결이 이미 있어요."));
             }
             store_secrets(connections, &checked)?;
             let saved = config_api::rewrite(current, |text| {
@@ -770,7 +842,7 @@ pub(crate) async fn edit(
             if body.name.trim() != name {
                 return Err(Failure::field(
                     "name",
-                    "이름은 바꿀 수 없습니다. 지우고 새로 추가하세요.",
+                    "이름은 바꿀 수 없어요. 지우고 새로 추가해 주세요.",
                 ));
             }
             let checked = check_body(&body, Some(existing), connections.vault().supported())?;
@@ -800,11 +872,11 @@ pub(crate) async fn patch(
             }
             if let Some(approval) = &body.approval {
                 server.approval = parse_approval(approval)
-                    .ok_or_else(|| Failure::field("approval", "목록에 있는 값을 고르세요."))?;
+                    .ok_or_else(|| Failure::field("approval", "목록에 있는 값을 골라 주세요."))?;
             }
             if let Some(list) = &body.disabled_tools {
                 if list.len() > 1000 || list.iter().any(|t| t.chars().count() > 128) {
-                    return Err(Failure::field("disabled_tools", "도구 목록이 올바르지 않습니다."));
+                    return Err(Failure::field("disabled_tools", "도구 목록이 올바르지 않아요."));
                 }
                 let mut unique: Vec<String> = Vec::new();
                 for tool in list {
@@ -862,7 +934,7 @@ pub(crate) async fn login(State(state): State<AppState>, Path(name): Path<String
     if !connections.vault().supported() {
         return error(
             StatusCode::CONFLICT,
-            "이 PC에는 로그인 정보를 보관할 곳(Windows 자격 증명 관리자)이 없어 로그인할 수 없습니다.",
+            "이 PC에는 로그인 정보를 보관할 곳(Windows 자격 증명 관리자)이 없어서 로그인할 수 없어요.",
         );
     }
     let server = state
@@ -873,7 +945,7 @@ pub(crate) async fn login(State(state): State<AppState>, Path(name): Path<String
         return error(StatusCode::NOT_FOUND, NO_SERVER);
     };
     if !server.is_remote() {
-        return error(StatusCode::BAD_REQUEST, "원격 서버만 로그인할 수 있습니다.");
+        return error(StatusCode::BAD_REQUEST, "원격 서버만 로그인할 수 있어요.");
     }
     if !server.oauth {
         // A server that asked for a sign-in is switched to sign-in mode first.
@@ -889,7 +961,7 @@ pub(crate) async fn login(State(state): State<AppState>, Path(name): Path<String
     }
     if let Err(why) = connections.hub().login(&name, state.browser.clone(), LOGIN_TIMEOUT) {
         tracing::warn!(error = %why, "cannot start the sign-in");
-        return error(StatusCode::CONFLICT, "로그인을 시작하지 못했습니다.");
+        return error(StatusCode::CONFLICT, "로그인을 시작하지 못했어요.");
     }
     Json(view_of(&state)).into_response()
 }
@@ -902,10 +974,7 @@ async fn blocking_mutate(
     tokio::task::spawn_blocking(move || mutate(&state, |current, _| change(current)))
         .await
         .map_err(|_| {
-            Failure::Status(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "연결을 바꾸지 못했습니다.".to_owned(),
-            )
+            Failure::Status(StatusCode::INTERNAL_SERVER_ERROR, "연결을 바꾸지 못했어요.".to_owned())
         })?
 }
 
@@ -929,7 +998,7 @@ pub(crate) async fn logout(State(state): State<AppState>, Path(name): Path<Strin
     }
     if let Err(why) = connections.hub().logout(&name) {
         tracing::warn!(error = %why, "cannot sign out");
-        return error(StatusCode::INTERNAL_SERVER_ERROR, "로그아웃하지 못했습니다.");
+        return error(StatusCode::INTERNAL_SERVER_ERROR, "로그아웃하지 못했어요.");
     }
     Json(view_of(&state)).into_response()
 }

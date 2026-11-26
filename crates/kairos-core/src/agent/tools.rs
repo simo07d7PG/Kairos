@@ -58,6 +58,8 @@ const TOOL_SEARCH_TYPE: &str = "tool_search_tool_bm25_20251119";
 pub(super) const ASK_TOOL: &str = "ask_user";
 pub(super) const PLAN_TOOL: &str = "update_plan";
 pub(super) const UI_TOOL: &str = "ui_elements";
+/// Says what the next submitting action on the screen does, before it is taken.
+pub const DECLARE_TOOL: &str = "declare";
 /// Makes a promise: a time, a rule or a probe that wakes the desk later.
 pub const FOLLOW_UP_TOOL: &str = "follow_up";
 /// Keeps a fact in the profile or the notes.
@@ -101,6 +103,7 @@ pub fn builtin_tool_names() -> Vec<String> {
         report::TOOL,
         reader::TOOL_NAME,
         UI_TOOL,
+        DECLARE_TOOL,
         FOLLOW_UP_TOOL,
         REMEMBER_TOOL,
         RECALL_TOOL,
@@ -288,6 +291,7 @@ pub(super) fn definitions(
                 },
             },
         }));
+        tools.push(declare_definition());
         tools.push(json!({"type": "computer_toolset_20260801"}));
     }
     if offered.memory {
@@ -348,6 +352,30 @@ fn start_job_definition() -> Value {
                 "done_when": {"type": "string", "description": "How the job can check that it is finished (files that must exist, totals that must match)."},
             },
             "required": ["goal", "done_when"],
+        },
+    })
+}
+
+fn declare_definition() -> Value {
+    json!({
+        "name": DECLARE_TOOL,
+        "description": "In a job using the screen: say what the next submitting action will do, before you take it. \
+            Call it before any click or key that sends, posts, deletes, pays or submits something (보내기, 전송, 게시, \
+            삭제, Send, Post, a form's submit button, Enter in a mail or chat window). `effect` is `outward` when it \
+            leaves the PC (a mail, a message, a post, an upload), `irreversible` when it cannot be taken back (deleting, \
+            submitting a form, changing a setting), `reversible` otherwise. `what` says exactly what will happen: the \
+            recipient, the subject and the full text when something is sent. An outward or irreversible declaration is \
+            shown to the owner as a card: the call returns at once with it parked; when he approves, the job resumes, \
+            you declare the same again and then take the action, which goes through once. Kairos also reads the control \
+            under every click: an undeclared click on a send, post, delete or submit button becomes a card, and Kairos \
+            stops at any payment button (the owner pays himself).",
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "effect": {"type": "string", "enum": ["outward", "irreversible", "reversible"]},
+                "what": {"type": "string", "description": "What the action will do, complete enough for the owner to decide (recipient, subject, full text)."},
+            },
+            "required": ["effect", "what"],
         },
     })
 }
@@ -511,6 +539,10 @@ pub(super) struct TaskState {
     read_files: bool,
     /// The run's screen actions are in the undo record (once).
     screen_logged: bool,
+    /// An approved declaration: the next submitting screen action goes through once.
+    declared: Option<Declared>,
+    /// The run stopped at a payment button (its name): no more screen actions.
+    payment_stop: Option<String>,
     /// Number the next saved screenshot gets.
     next_screen: u32,
     /// Kinds of action the user allowed for the rest of the conversation.
@@ -559,6 +591,12 @@ impl TaskState {
     }
 }
 
+/// A declared submitting action the owner allowed (or that needs no card).
+#[derive(Debug, Clone)]
+struct Declared {
+    what: String,
+}
+
 /// Server tool results that bring outside content into the conversation.
 pub(super) fn is_outside_result(kind: &str) -> bool {
     matches!(kind, "web_search_tool_result" | "web_fetch_tool_result")
@@ -568,18 +606,26 @@ pub(super) fn is_outside_result(kind: &str) -> bool {
 /// calls rather than results, so it errs on the side of asking. A connected tool counts unless
 /// it is known to change things (a send's "sent" is not something read).
 pub(super) fn has_outside_content(messages: &[Message], mcp: Option<&McpSnapshot>) -> bool {
-    messages.iter().filter(|m| m.role == Role::Assistant).flat_map(|m| &m.content).any(|block| {
-        if is_outside_result(block.kind()) {
-            return true;
-        }
-        block.as_tool_use().is_some_and(|tool| {
-            (tool.name.starts_with(mcp::TOOL_PREFIX)
-                && mcp.and_then(|s| s.find(tool.name)).is_none_or(|t| t.read_only))
-                || tool.name == UI_TOOL
-                || (tool.toolset == Some(COMPUTER_TOOLSET)
-                    && matches!(tool.name, "screenshot" | "zoom"))
-        })
-    })
+    // What the harness itself read for the session (the morning's calendar) counts too.
+    let handed =
+        messages.iter().filter(|m| m.role == Role::User).flat_map(|m| &m.content).any(|block| {
+            block.as_text().is_some_and(|t| t.starts_with(crate::secretary::OUTSIDE_MARK))
+        });
+    handed
+        || messages.iter().filter(|m| m.role == Role::Assistant).flat_map(|m| &m.content).any(
+            |block| {
+                if is_outside_result(block.kind()) {
+                    return true;
+                }
+                block.as_tool_use().is_some_and(|tool| {
+                    (tool.name.starts_with(mcp::TOOL_PREFIX)
+                        && mcp.and_then(|s| s.find(tool.name)).is_none_or(|t| t.read_only))
+                        || tool.name == UI_TOOL
+                        || (tool.toolset == Some(COMPUTER_TOOLSET)
+                            && matches!(tool.name, "screenshot" | "zoom"))
+                })
+            },
+        )
 }
 
 /// Whether a stored conversation read documents or files (counted by calls, like
@@ -694,6 +740,7 @@ pub(super) fn describe(tool: &ToolUse<'_>) -> (String, String) {
         report::TOOL => format!("{} {}", field("status"), preview(&field("did"), 120)),
         PLAN_TOOL => plan::parse(tool.input).map(|steps| plan::summary(&steps)).unwrap_or_default(),
         UI_TOOL => "list controls of the window in front".to_owned(),
+        DECLARE_TOOL => format!("{}: {}", field("effect"), preview(&field("what"), 120)),
         FOLLOW_UP_TOOL => preview(&field("what"), 120),
         REMEMBER_TOOL => format!("{} {}", field("where"), preview(&field("text"), 120)),
         RECALL_TOOL => preview(&field("query"), 120),
@@ -778,9 +825,15 @@ async fn dispatch<H: Host>(
     state: &mut TaskState,
     tool: &ToolUse<'_>,
 ) -> Step {
-    let screen = tool.toolset == Some(COMPUTER_TOOLSET) || tool.name == UI_TOOL;
+    let screen =
+        tool.toolset == Some(COMPUTER_TOOLSET) || tool.name == UI_TOOL || tool.name == DECLARE_TOOL;
     if ctx.lane == Lane::Desk && screen {
+        not_run(state);
         return text(DESK_NO_SCREEN, true);
+    }
+    if screen && ctx.host.unattended() {
+        not_run(state);
+        return text(UNATTENDED_NO_SCREEN, true);
     }
     if ctx.lane == Lane::Desk && tool.name == ASK_TOOL {
         return text(DESK_NO_WAIT, true);
@@ -823,6 +876,7 @@ async fn dispatch<H: Host>(
             RECALL_TOOL => run_recall(ctx, state, tool.input).into(),
             skills::TOOL_NAME => run_skill(ctx, state, tool.input).await.into(),
             UI_TOOL => run_ui_elements(ctx, state, tool.input).await,
+            DECLARE_TOOL => run_declare(ctx, state, tool.input).await,
             FOLLOW_UP_TOOL => follow_up(ctx, state, tool.input).await.into(),
             START_JOB_TOOL => start_job(ctx, tool.input).into(),
             TELL_JOB_TOOL => ctx.host.tell_job().into(),
@@ -947,6 +1001,15 @@ assembled at run time). Write the command plainly.";
 
 const DESK_NO_SCREEN: &str = "Not on the desk: the screen is used only in a job. Hand this to a job with \
 `start_job` (say what to do on the screen in the goal), or tell the owner what you cannot do here.";
+
+const UNATTENDED_NO_SCREEN: &str = "Not in this job: it was started while the owner was not asking \
+(a promise came due or a watched place changed), and the screen is never used unattended. Do what you \
+can without it and say in your report what is left to do on the screen; he can ask when he is at the PC.";
+
+const PAYMENT_STOP: &str = "Kairos stops at payment buttons: it never presses one, with or without \
+approval, and takes no more screen actions in this job. Do not try another way (a key, another \
+button). Call `report` with status `blocked`, say what is ready and that the owner pays himself, and \
+end your turn.";
 
 const JOB_NO_JOBS: &str = "Not in a job: only the desk opens jobs and passes the owner's words to \
 them. You are doing the work: finish it and report.";
@@ -1675,31 +1738,26 @@ async fn run_skill<H: Host>(
     {
         return Err(UNTRUSTED_FILE.to_owned());
     }
+    // A skill is kept only on the owner's yes (the design's [저장]): every change by the model
+    // is a card, whatever the memory policy says, and none is remembered.
     if let Some(preview) = skills::write_preview(input, MEMORY_PREVIEW_CHARS) {
-        let reason = match ctx.settings.memory_approval {
-            MemoryApproval::Auto => None,
-            MemoryApproval::Ask => Some(("every skill change needs approval", true)),
-            MemoryApproval::Guarded if state.outside_content => {
-                Some(("skill change after reading web pages, connected tools or the screen", false))
-            }
-            MemoryApproval::Guarded if state.read_files => {
-                Some(("skill change after reading documents", false))
-            }
-            MemoryApproval::Guarded => None,
+        let reason = if state.outside_content {
+            "skill change after reading web pages, connected tools or the screen"
+        } else if state.read_files {
+            "skill change after reading documents"
+        } else {
+            "every skill change needs approval"
         };
-        if let Some((reason, rememberable)) = reason {
-            let request = ApprovalRequest {
-                action: format!("Skill: {preview}"),
-                reasons: vec![reason.to_owned()],
-                offer: rememberable.then_some(RuleOffer { spec: RuleSpec::Memory, always: false }),
-                effect: Effect::Own,
-                tool: skills::TOOL_NAME.to_owned(),
-                input: input.clone(),
-                stored: false,
-            };
-            let probe = rememberable.then_some(Probe::Memory);
-            confirm(ctx, state, request, probe).await?;
-        }
+        let request = ApprovalRequest {
+            action: format!("Skill: {preview}"),
+            reasons: vec![reason.to_owned()],
+            offer: None,
+            effect: Effect::Own,
+            tool: skills::TOOL_NAME.to_owned(),
+            input: input.clone(),
+            stored: false,
+        };
+        confirm(ctx, state, request, None).await?;
     }
     let mut store = skills::Skills::new(root.clone());
     if let Some(dir) = skills::history_dir(root) {
@@ -1945,6 +2003,14 @@ async fn run_computer<H: Host>(
     if let Err(step) = claim_screen(ctx, state, &desktop, Some(&action)).await {
         return step;
     }
+    // What a click would press, and keys that would send, are checked before anything moves.
+    let submitted = match screen_gate(ctx, state, &desktop, &action).await {
+        Ok(submitted) => submitted,
+        Err(step) => return step,
+    };
+    if let Some(what) = &submitted {
+        unrecorded(ctx, COMPUTER_TOOLSET, &format!("submitted on the screen: {what}"));
+    }
 
     match action {
         Action::Wait { duration } => {
@@ -2041,6 +2107,228 @@ async fn run_ui_elements<H: Host>(
         state.saw_outside_content();
     }
     elements.into()
+}
+
+/// What a control's name says a click on it would do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Target {
+    /// Pays or buys: Kairos never presses it.
+    Payment,
+    /// Sends, posts or submits something (outward), or deletes it (irreversible).
+    Submit(Effect),
+    Plain,
+}
+
+/// Reads a control's name: `보내기`, `메일 보내기`, `전송하기`, `Send now`, `결제하기`, `Pay $20`. Korean
+/// labels match at the end (button labels end in the verb, so `게시판` is not `게시`); English
+/// labels match whole words (`PayPal` and `Display` are not `pay`).
+pub(crate) fn target_of(name: &str) -> Target {
+    const PAY_KO: [&str; 7] = ["결제", "구매", "송금", "이체", "주문", "지불", "결제 진행"];
+    const SEND_KO: [&str; 6] = ["보내기", "전송", "게시", "발송", "등록", "올리기"];
+    const DELETE_KO: [&str; 2] = ["삭제", "지우기"];
+    const PAY_EN: [&str; 4] = ["pay", "buy", "purchase", "checkout"];
+    const SEND_EN: [&str; 5] = ["send", "post", "publish", "submit", "tweet"];
+    const DELETE_EN: [&str; 2] = ["delete", "remove"];
+    // A shortcut in brackets after the label ("보내기 (Ctrl-Enter)") is not part of it.
+    let label = match name.find(['(', '[']) {
+        Some(at) if at > 0 => &name[..at],
+        _ => name,
+    };
+    let trimmed = label.trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase();
+    if trimmed.is_empty() {
+        return Target::Plain;
+    }
+    let korean = trimmed.strip_suffix("하기").unwrap_or(&trimmed).trim_end();
+    let ends = |words: &[&str]| words.iter().any(|word| korean.ends_with(word));
+    let words: Vec<&str> =
+        trimmed.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
+    let has = |list: &[&str]| words.iter().any(|word| list.contains(word));
+    if ends(&PAY_KO) || has(&PAY_EN) || trimmed.contains("place order") {
+        Target::Payment
+    } else if ends(&DELETE_KO) || has(&DELETE_EN) {
+        Target::Submit(Effect::Irreversible)
+    } else if ends(&SEND_KO) || has(&SEND_EN) {
+        Target::Submit(Effect::Outward)
+    } else {
+        Target::Plain
+    }
+}
+
+/// Enter or Ctrl+Enter (any Enter but Shift+Enter, which makes a new line), or typed text that
+/// carries a line break: what sends in a mail or chat window.
+fn sends_by_key(action: &Action) -> bool {
+    use kairos_desktop::action::{Key, Modifier, NamedKey};
+    match action {
+        Action::Key { combo, .. } => {
+            combo.key == Some(Key::Named(NamedKey::Return))
+                && !(combo.modifiers.len() == 1 && combo.modifiers[0] == Modifier::Shift)
+        }
+        Action::Type { text } => text.contains('\n') || text.contains('\r'),
+        _ => false,
+    }
+}
+
+/// Control types a click presses rather than types into.
+fn is_button(control: &str) -> bool {
+    matches!(control, "Button" | "SplitButton" | "Hyperlink" | "MenuItem" | "Image" | "")
+}
+
+fn listed(title: &str, list: &[String]) -> bool {
+    let lower = title.to_lowercase();
+    list.iter().any(|w| !w.is_empty() && lower.contains(&w.to_lowercase()))
+}
+
+/// The screen gate: the control under each click is read before it is pressed, and Enter in a
+/// mail, chat or browser window is caught. A payment button stops the run's screen use; a send,
+/// post, delete or submit target, or such a key, needs an approved `declare` or a card. Returns
+/// what was submitted when the action goes through as a submission. This lowers risk; it is not
+/// a boundary (a control without a name, or a click that triggers something else, gets through).
+async fn screen_gate<H: Host>(
+    ctx: &Context<'_, H>,
+    state: &mut TaskState,
+    desktop: &Arc<dyn Desktop>,
+    action: &Action,
+) -> Result<Option<String>, Step> {
+    if action.is_observation() {
+        return Ok(None);
+    }
+    if state.payment_stop.is_some() {
+        not_run(state);
+        return Err(text(PAYMENT_STOP, true));
+    }
+    let window = blocking(desktop, |d| Ok(d.foreground_window())).await.ok().flatten();
+    let window = window.unwrap_or_default();
+    let submit_window = listed(&window, &ctx.settings.submit_windows);
+    let pressed = match action {
+        Action::Click { at, .. } => Some(*at),
+        // A press and release by hand is a click where the cursor is.
+        Action::MouseUp => Some(None),
+        _ => None,
+    };
+    let (effect, target) = match pressed {
+        Some(at) => {
+            let element = blocking(desktop, move |d| Ok(d.element_at(at))).await.ok().flatten();
+            match element {
+                Some(element) => match target_of(&element.name) {
+                    Target::Payment => {
+                        state.payment_stop = Some(element.name.clone());
+                        not_run(state);
+                        return Err(text(
+                            format!(
+                                "Not clicked: \"{}\" is a payment button. {PAYMENT_STOP}",
+                                element.name
+                            ),
+                            true,
+                        ));
+                    }
+                    Target::Submit(effect) => {
+                        (effect, json!({"name": element.name, "control": element.control}))
+                    }
+                    // A button without a name in a mail, chat or browser window may be its send.
+                    Target::Plain
+                        if submit_window
+                            && element.name.trim().is_empty()
+                            && is_button(&element.control) =>
+                    {
+                        (Effect::Outward, json!({"name": "", "control": element.control}))
+                    }
+                    Target::Plain => return Ok(None),
+                },
+                None if submit_window => (Effect::Outward, Value::Null),
+                None => return Ok(None),
+            }
+        }
+        None if submit_window && sends_by_key(action) => (Effect::Outward, Value::Null),
+        None => return Ok(None),
+    };
+    let named = target["name"].as_str().filter(|n| !n.is_empty()).map(|n| format!("\"{n}\""));
+    let what = match &named {
+        Some(name) => format!("{} on {name}", action.summary()),
+        None => action.summary(),
+    };
+    if let Some(declared) = state.declared.take() {
+        return Ok(Some(declared.what));
+    }
+    let request = ApprovalRequest {
+        action: format!("Screen: {what} in \"{window}\""),
+        reasons: vec!["submit on the screen".to_owned()],
+        // Never remembered: each submission on the screen is its own card.
+        offer: None,
+        effect,
+        tool: COMPUTER_TOOLSET.to_owned(),
+        input: json!({"action": action.summary(), "target": target, "window": window}),
+        stored: false,
+    };
+    match ctx.host.decide(&request).await {
+        Decision::Deny => {
+            not_run(state);
+            Err(text(declined(), true))
+        }
+        Decision::Parked(id) => {
+            not_run(state);
+            Err(text(
+                format!(
+                    "{} Next time call `declare` before a submitting action.",
+                    parked(id, false)
+                ),
+                true,
+            ))
+        }
+        _ => Ok(Some(what)),
+    }
+}
+
+/// `declare`: what the next submitting screen action will do. An outward or irreversible one
+/// waits for the owner's yes on a card; once allowed, the next submission goes through once.
+async fn run_declare<H: Host>(ctx: &Context<'_, H>, state: &mut TaskState, input: &Value) -> Step {
+    if ctx.toolbox.desktop.is_none() || ctx.lane != Lane::Job {
+        return text("Screen control is not available in this run.", true);
+    }
+    if state.payment_stop.is_some() {
+        not_run(state);
+        return text(PAYMENT_STOP, true);
+    }
+    let what = input
+        .get("what")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|w| !w.is_empty())
+        .map(str::to_owned);
+    let Some(what) = what else { return text("`what` must say what the action will do.", true) };
+    let effect = match input.get("effect").and_then(Value::as_str) {
+        Some("outward") => Effect::Outward,
+        Some("irreversible") => Effect::Irreversible,
+        Some("reversible") => {
+            return text("Noted. A reversible action needs no card; go ahead.", false);
+        }
+        _ => return text("`effect` must be outward, irreversible or reversible.", true),
+    };
+    let request = ApprovalRequest {
+        action: format!("Screen: {what}"),
+        reasons: vec!["declared screen action".to_owned()],
+        offer: None,
+        effect,
+        tool: DECLARE_TOOL.to_owned(),
+        input: input.clone(),
+        stored: false,
+    };
+    match ctx.host.decide(&request).await {
+        Decision::Deny => {
+            not_run(state);
+            text(declined(), true)
+        }
+        Decision::Parked(id) => {
+            not_run(state);
+            text(parked(id, false), true)
+        }
+        _ => {
+            state.declared = Some(Declared { what });
+            text(
+                "Allowed. Take the action now: the next submitting click or key goes through once.",
+                false,
+            )
+        }
+    }
 }
 
 /// The text of a connected tool's result blocks, for records.
@@ -2151,4 +2439,38 @@ pub async fn run_approved(
         }
     }
     ApprovedRun { ok, output, tampers }
+}
+
+#[cfg(test)]
+mod gate_tests {
+    use super::*;
+
+    #[test]
+    fn control_names_are_read_as_what_a_click_would_do() {
+        for name in
+            ["보내기", "메일 보내기", "전송", "전송하기", "Send", "Send now", "글 게시", "Post"]
+        {
+            assert_eq!(target_of(name), Target::Submit(Effect::Outward), "{name}");
+        }
+        for name in ["삭제", "삭제하기", "Delete"] {
+            assert_eq!(target_of(name), Target::Submit(Effect::Irreversible), "{name}");
+        }
+        for name in ["결제", "결제하기", "구매하기", "송금", "Pay $20", "Buy now", "Checkout"]
+        {
+            assert_eq!(target_of(name), Target::Payment, "{name}");
+        }
+        for name in ["게시판", "전송 기록", "PayPal 계정", "Display", "저장", "", "받은편지함"]
+        {
+            assert_eq!(target_of(name), Target::Plain, "{name}");
+        }
+    }
+
+    #[test]
+    fn enter_sends_and_shift_enter_makes_a_line() {
+        let key = |text: &str| Action::parse("key", &json!({"text": text})).expect("key");
+        assert!(sends_by_key(&key("Return")) && sends_by_key(&key("ctrl+Return")));
+        assert!(!sends_by_key(&key("shift+Return")) && !sends_by_key(&key("ctrl+s")));
+        let typed = |text: &str| Action::parse("type", &json!({"text": text})).expect("type");
+        assert!(sends_by_key(&typed("안녕\n")) && !sends_by_key(&typed("안녕")));
+    }
 }

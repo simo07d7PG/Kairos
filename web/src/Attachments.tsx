@@ -64,7 +64,7 @@ export function useAttachments(): Attachments {
       const room = Math.max(MAX_FILES - current.current.length, 0);
       const accepted = files.slice(0, room);
       setNotice(
-        accepted.length < files.length ? `한 번에 파일 ${MAX_FILES}개까지 첨부할 수 있어요. 나머지는 빼 두었습니다.` : null,
+        accepted.length < files.length ? `한 번에 파일 ${MAX_FILES}개까지 첨부할 수 있어요. 나머지는 빼 두었어요.` : null,
       );
       const added: Staged[] = accepted.map((file) => {
         const key = `file-${++counter.current}`;
@@ -294,7 +294,7 @@ export function StagedChips({ attachments }: { attachments: Attachments }) {
 
 /** What the "보내기" button should say when it cannot send yet because of attachments. */
 export function blockedReason(attachments: Attachments): string | null {
-  if (attachments.uploading) return "파일을 올리는 중입니다. 끝나면 보낼 수 있어요";
+  if (attachments.uploading) return "파일을 올리는 중이에요. 끝나면 보낼 수 있어요";
   if (attachments.failed) return "올리지 못한 파일을 먼저 빼 주세요";
   return null;
 }

@@ -34,6 +34,16 @@ const FIELD_NAMES: Record<string, string> = {
   attachments: "첨부",
   url: "주소",
   title: "제목",
+  summary: "제목",
+  description: "설명",
+  location: "장소",
+  startTime: "시작",
+  endTime: "끝",
+  start: "시작",
+  end: "끝",
+  attendees: "참석자",
+  attendeeEmails: "참석자",
+  htmlBody: "본문(HTML)",
 };
 
 /** The exact call: a command as it will run, or a connected tool with every field it gets. */
@@ -47,6 +57,44 @@ export function CallPreview({ tool, input, action, asked = false }: { tool: stri
         <pre className="k-raw" aria-label="실제로 실행할 명령">
           {command}
         </pre>
+      </div>
+    );
+  }
+  if (tool === "declare" && input && typeof input === "object") {
+    const what = String((input as { what?: unknown }).what ?? "");
+    return (
+      <div className="k-call">
+        <p className="k-call-head">제가 화면에서 하려는 일</p>
+        <p className="k-call-text">{what}</p>
+      </div>
+    );
+  }
+  if (tool === "computer" && input && typeof input === "object" && "target" in input) {
+    const call = input as { action?: unknown; target?: { name?: unknown; control?: unknown } | null; window?: unknown };
+    const name = typeof call.target?.name === "string" && call.target.name.trim() ? call.target.name : null;
+    return (
+      <div className="k-call">
+        <p className="k-call-head">화면에서 누를 것</p>
+        <dl className="k-call-fields">
+          <div className="k-call-field">
+            <dt>창</dt>
+            <dd>
+              <span className="k-call-text">{String(call.window ?? "") || "알 수 없음"}</span>
+            </dd>
+          </div>
+          <div className="k-call-field">
+            <dt>대상</dt>
+            <dd>
+              <span className="k-call-text">{name ? `‘${name}’ ${call.target?.control === "Button" ? "단추" : ""}` : "이름을 읽을 수 없는 곳 (Enter나 이름 없는 단추)"}</span>
+            </dd>
+          </div>
+          <div className="k-call-field">
+            <dt>동작</dt>
+            <dd>
+              <code>{String(call.action ?? "")}</code>
+            </dd>
+          </div>
+        </dl>
       </div>
     );
   }

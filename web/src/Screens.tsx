@@ -55,7 +55,7 @@ export function ScreenThumb({ taskId, file, onOpen }: { taskId: string; file: st
       className={`screen-thumb ${failed ? "gone" : ""}`}
       onClick={() => onOpen(file)}
       disabled={failed}
-      title={failed ? "저장 한도를 넘어 지워진 화면입니다" : "크게 보기"}
+      title={failed ? "저장 한도를 넘어 지워진 화면이에요" : "크게 보기"}
       aria-label={failed ? "지워진 화면" : "화면 크게 보기"}
     >
       {url ? <img src={url} alt="" /> : failed ? <Icon name="image" size={18} /> : <span className="screen-wait" aria-hidden="true" />}
@@ -170,7 +170,7 @@ export function ScreenViewer({
           <img className="viewer-image" src={url} alt={`화면 캡처 ${index + 1}`} onClick={(event) => event.stopPropagation()} />
         ) : failed ? (
           <p className="viewer-missing" onClick={(event) => event.stopPropagation()}>
-            이 화면은 저장 한도를 넘어 지워졌습니다.
+            이 화면은 저장 한도를 넘어 지워졌어요.
           </p>
         ) : (
           <span className="spinner" aria-hidden="true" />

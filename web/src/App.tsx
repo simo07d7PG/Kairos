@@ -30,6 +30,7 @@ import {
   messagesOf,
   needsOf,
   reportAnchor,
+  wordAnchor,
   type Appointment,
   type Need,
 } from "./threadView";
@@ -259,7 +260,13 @@ function Shell({ onAuthError }: { onAuthError: () => void }) {
     setSheet(null);
     setView("talk");
     setOpen(null);
-    setJump({ anchor: need.kind === "report" ? reportAnchor(need.id) : cardAnchor(need.id), nonce: Date.now() });
+    const anchor =
+      need.kind === "report"
+        ? reportAnchor(need.id)
+        : need.kind === "proposal" || need.kind === "skill"
+          ? wordAnchor(need.kind, need.id)
+          : cardAnchor(need.id);
+    setJump({ anchor, nonce: Date.now() });
     if (need.kind === "question") setReply({ id: need.id, question: need.title });
   }
 
@@ -305,6 +312,7 @@ function Shell({ onAuthError }: { onAuthError: () => void }) {
     cancelPromise: (id) => run(() => api.cancelFollowup(id).then(loadFollowups)),
     cancelRemembered: (id) => run(() => api.cancelLine(id)),
     answerProposal: (id, accept) => run(() => api.answerProposal(id, accept)),
+    answerSkillDraft: (id, save) => run(() => api.answerSkillDraft(id, save)),
     openMemory: () => {
       setOpen(null);
       setView("memory");

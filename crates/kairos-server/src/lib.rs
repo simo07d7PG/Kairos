@@ -38,6 +38,7 @@ mod preview;
 mod reach;
 mod rules_api;
 mod security_api;
+mod skill_drafts;
 mod start;
 mod store;
 mod telegram;
@@ -293,6 +294,7 @@ pub fn router(state: AppState) -> Router {
         .route("/memory/lines/{id}/history", get(memory_api::line_history))
         .route("/memory/lines/{id}/restore", post(memory_api::restore_line))
         .route("/memory/proposals/{id}", post(consolidate::answer))
+        .route("/skill-drafts/{id}", post(skill_drafts::answer))
         .route("/journal", get(memory_api::journal_day))
         .route("/onboarding", get(onboarding::view))
         .route("/onboarding/start", post(onboarding::start))
@@ -460,7 +462,7 @@ async fn require_token(State(state): State<AppState>, request: Request, next: Ne
     } else {
         error(
             StatusCode::UNAUTHORIZED,
-            "접근 토큰이 없거나 맞지 않습니다. `kairos serve`가 출력한 링크로 여세요.",
+            "접근 토큰이 없거나 맞지 않아요. `kairos serve`가 출력한 링크로 열어 주세요.",
         )
     }
 }
@@ -501,7 +503,7 @@ async fn require_guard(State(state): State<AppState>, request: Request, next: Ne
     } else {
         error(
             StatusCode::FORBIDDEN,
-            "이 요청은 `kairos serve`가 출력한 링크로 연 화면에서만 보낼 수 있습니다. 터미널에 나온 링크(주소 끝의 guard 포함)로 다시 여세요.",
+            "이 요청은 `kairos serve`가 출력한 링크로 연 화면에서만 보낼 수 있어요. 터미널에 나온 링크(주소 끝의 guard 포함)로 다시 열어 주세요.",
         )
     }
 }
@@ -694,7 +696,7 @@ struct KeyBody {
     key: String,
 }
 
-const KEY_UNSUPPORTED: &str = "이 PC에서는 앱에서 키를 저장할 수 없습니다. ANTHROPIC_API_KEY 환경 변수를 설정한 뒤 다시 시작하세요.";
+const KEY_UNSUPPORTED: &str = "이 PC에서는 앱에서 키를 저장할 수 없어요. ANTHROPIC_API_KEY 환경 변수를 설정한 뒤 다시 시작해 주세요.";
 
 // The key is never logged or echoed, here or in errors.
 async fn save_key(State(state): State<AppState>, Json(body): Json<KeyBody>) -> Response {
@@ -709,7 +711,7 @@ async fn save_key(State(state): State<AppState>, Json(body): Json<KeyBody>) -> R
         Err(_) => {
             return error(
                 StatusCode::BAD_REQUEST,
-                "키에 공백이 들어 있습니다. 키만 그대로 붙여 넣으세요.",
+                "키에 공백이 들어 있어요. 키만 그대로 붙여 넣어 주세요.",
             );
         }
     };
@@ -717,7 +719,10 @@ async fn save_key(State(state): State<AppState>, Json(body): Json<KeyBody>) -> R
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(failure) => {
             tracing::warn!(error = %failure, "cannot save the API key");
-            error(StatusCode::INTERNAL_SERVER_ERROR, "키를 저장하지 못했습니다. 로그를 확인하세요.")
+            error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "키를 저장하지 못했어요. 로그를 확인해 주세요.",
+            )
         }
     }
 }
@@ -730,7 +735,7 @@ async fn delete_key(State(state): State<AppState>) -> Response {
         Ok(_) => StatusCode::NO_CONTENT.into_response(),
         Err(failure) => {
             tracing::warn!(error = %failure, "cannot delete the API key");
-            error(StatusCode::INTERNAL_SERVER_ERROR, "키를 삭제하지 못했습니다. 로그를 확인하세요.")
+            error(StatusCode::INTERNAL_SERVER_ERROR, "키를 지우지 못했어요. 로그를 확인해 주세요.")
         }
     }
 }
@@ -986,7 +991,7 @@ async fn upload(
     match stored {
         Ok(Ok(upload)) => (StatusCode::CREATED, Json(upload)).into_response(),
         Ok(Err(failure)) => task_error(failure),
-        Err(_) => error(StatusCode::INTERNAL_SERVER_ERROR, "파일을 저장하지 못했습니다."),
+        Err(_) => error(StatusCode::INTERNAL_SERVER_ERROR, "파일을 저장하지 못했어요."),
     }
 }
 
@@ -1001,7 +1006,7 @@ async fn attachment(
         Err(failure) => return task_error(failure),
     };
     let Ok(bytes) = tokio::fs::read(&path).await else {
-        return error(StatusCode::NOT_FOUND, "파일을 읽을 수 없습니다.");
+        return error(StatusCode::NOT_FOUND, "파일을 읽을 수 없어요.");
     };
     // The type comes from the bytes, and anything but a picture is a download.
     let kind = attachments::image_type(&bytes[..bytes.len().min(32)]);
@@ -1031,10 +1036,10 @@ async fn screen(
         Err(failure) => return task_error(failure),
     };
     let Ok(bytes) = tokio::fs::read(&path).await else {
-        return error(StatusCode::NOT_FOUND, "파일을 읽을 수 없습니다.");
+        return error(StatusCode::NOT_FOUND, "파일을 읽을 수 없어요.");
     };
     if attachments::image_type(&bytes[..bytes.len().min(32)]) != Some("image/png") {
-        return error(StatusCode::NOT_FOUND, "파일을 읽을 수 없습니다.");
+        return error(StatusCode::NOT_FOUND, "파일을 읽을 수 없어요.");
     }
     let mut response = Response::new(Body::from(bytes));
     let headers = response.headers_mut();
@@ -1064,7 +1069,7 @@ async fn task_file(
     Query(query): Query<FileQuery>,
 ) -> Response {
     if query.path.trim().is_empty() {
-        return error(StatusCode::BAD_REQUEST, "파일 경로가 필요합니다.");
+        return error(StatusCode::BAD_REQUEST, "파일 경로가 필요해요.");
     }
     let target = if query.from == "attachments" {
         state.tasks().attachment_file(&id, &query.path)
@@ -1076,14 +1081,14 @@ async fn task_file(
         Err(failure) => return task_error(failure),
     };
     if !path.is_file() {
-        return error(StatusCode::BAD_REQUEST, "폴더는 미리 볼 수 없습니다.");
+        return error(StatusCode::BAD_REQUEST, "폴더는 미리 볼 수 없어요.");
     }
     let read = tokio::task::spawn_blocking(move || preview::read(&path)).await;
     let (content_type, bytes) = match read {
         Ok(Ok(preview::Preview::File { content_type, bytes })) => (content_type, bytes),
         Ok(Ok(preview::Preview::TooLarge { size })) => {
             let message = format!(
-                "파일이 커서 미리 볼 수 없습니다 ({}MB 초과).",
+                "파일이 커서 미리 볼 수 없어요 ({}MB 초과).",
                 preview::MAX_PREVIEW_BYTES / (1024 * 1024)
             );
             return (
@@ -1093,7 +1098,7 @@ async fn task_file(
                 .into_response();
         }
         Ok(Err(_)) | Err(_) => {
-            return error(StatusCode::NOT_FOUND, "파일을 읽을 수 없습니다.");
+            return error(StatusCode::NOT_FOUND, "파일을 읽을 수 없어요.");
         }
     };
     let mut response = Response::new(Body::from(bytes));
@@ -1138,7 +1143,7 @@ async fn open_in_desktop(
     if !body.reveal && target.is_file() && native::runs_code(&target) {
         return error(
             StatusCode::FORBIDDEN,
-            "실행 파일은 바로 열지 않습니다. '폴더에서 보기'를 사용하세요.",
+            "실행 파일은 바로 열지 않아요. '폴더에서 보기'를 써 주세요.",
         );
     }
     let opener = state.opener.clone();
@@ -1151,9 +1156,9 @@ async fn open_in_desktop(
         Ok(Ok(())) => StatusCode::NO_CONTENT.into_response(),
         Ok(Err(failure)) => {
             tracing::warn!(error = %failure, "cannot open a path");
-            error(StatusCode::INTERNAL_SERVER_ERROR, "파일을 열지 못했습니다. 로그를 확인하세요.")
+            error(StatusCode::INTERNAL_SERVER_ERROR, "파일을 열지 못했어요. 로그를 확인해 주세요.")
         }
-        Err(_) => error(StatusCode::INTERNAL_SERVER_ERROR, "파일을 열지 못했습니다."),
+        Err(_) => error(StatusCode::INTERNAL_SERVER_ERROR, "파일을 열지 못했어요."),
     }
 }
 
@@ -1188,11 +1193,11 @@ async fn pick_folder(State(state): State<AppState>, body: Option<Json<FolderRequ
     if !state.picker.available() {
         return error(
             StatusCode::NOT_IMPLEMENTED,
-            "이 PC에서는 폴더 선택 창을 쓸 수 없습니다. 폴더 경로를 직접 입력하세요.",
+            "이 PC에서는 폴더 선택 창을 쓸 수 없어요. 폴더 경로를 직접 넣어 주세요.",
         );
     }
     if state.dialog_open.swap(true, Ordering::AcqRel) {
-        return error(StatusCode::CONFLICT, "폴더 선택 창이 이미 열려 있습니다.");
+        return error(StatusCode::CONFLICT, "폴더 선택 창이 이미 열려 있어요.");
     }
     let guard = DialogGuard(state.dialog_open.clone());
     let start = body.and_then(|Json(body)| body.start).map(PathBuf::from);
@@ -1210,18 +1215,16 @@ async fn pick_folder(State(state): State<AppState>, body: Option<Json<FolderRequ
         .into_response(),
         Ok(Err(failure)) => {
             tracing::warn!(error = %failure, "folder dialog failed");
-            error(StatusCode::INTERNAL_SERVER_ERROR, "폴더 선택 창을 열지 못했습니다.")
+            error(StatusCode::INTERNAL_SERVER_ERROR, "폴더 선택 창을 열지 못했어요.")
         }
-        Err(_) => error(StatusCode::INTERNAL_SERVER_ERROR, "폴더 선택 창을 열지 못했습니다."),
+        Err(_) => error(StatusCode::INTERNAL_SERVER_ERROR, "폴더 선택 창을 열지 못했어요."),
     }
 }
 
 async fn get_config(State(state): State<AppState>) -> Response {
     match state.tasks().config_state() {
         Some(config) => Json(config_api::view(&config)).into_response(),
-        None => {
-            error(StatusCode::SERVICE_UNAVAILABLE, "이 실행 방식에서는 설정을 바꿀 수 없습니다.")
-        }
+        None => error(StatusCode::SERVICE_UNAVAILABLE, "이렇게 실행할 때는 설정을 바꿀 수 없어요."),
     }
 }
 
@@ -1249,13 +1252,13 @@ async fn put_config(
             error(StatusCode::INTERNAL_SERVER_ERROR, &message)
         }
         Ok(None) => {
-            error(StatusCode::SERVICE_UNAVAILABLE, "이 실행 방식에서는 설정을 바꿀 수 없습니다.")
+            error(StatusCode::SERVICE_UNAVAILABLE, "이렇게 실행할 때는 설정을 바꿀 수 없어요.")
         }
-        Err(_) => error(StatusCode::INTERNAL_SERVER_ERROR, "설정을 저장하지 못했습니다."),
+        Err(_) => error(StatusCode::INTERNAL_SERVER_ERROR, "설정을 저장하지 못했어요."),
     }
 }
 
-const NO_APP: &str = "이 실행 방식(브라우저)에서는 지원하지 않습니다. Kairos 앱에서 사용하세요.";
+const NO_APP: &str = "브라우저로 열었을 때는 할 수 없어요. Kairos 앱에서 해 주세요.";
 
 /// Asks the app to exit cleanly. Answers before the app starts closing.
 async fn app_quit(State(state): State<AppState>) -> Response {
@@ -1296,9 +1299,12 @@ async fn test_notification(State(state): State<AppState>) -> Response {
         Ok(Ok(())) => StatusCode::NO_CONTENT.into_response(),
         Ok(Err(message)) => {
             tracing::warn!(%message, "test notification failed");
-            error(StatusCode::INTERNAL_SERVER_ERROR, "알림을 보내지 못했습니다. 로그를 확인하세요.")
+            error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "알림을 보내지 못했어요. 로그를 확인해 주세요.",
+            )
         }
-        Err(_) => error(StatusCode::INTERNAL_SERVER_ERROR, "알림을 보내지 못했습니다."),
+        Err(_) => error(StatusCode::INTERNAL_SERVER_ERROR, "알림을 보내지 못했어요."),
     }
 }
 
@@ -1311,20 +1317,20 @@ async fn dictation(State(state): State<AppState>) -> Response {
     }
     let enabled = state.tasks().config_state().is_none_or(|config| config.running.voice.enabled);
     if !enabled {
-        return error(StatusCode::CONFLICT, "음성 입력이 꺼져 있습니다. 설정의 음성에서 켜세요.");
+        return error(
+            StatusCode::CONFLICT,
+            "음성 입력이 꺼져 있어요. 설정 파일의 [voice]에서 켜 주세요.",
+        );
     }
     if !state.dictation.available() {
-        return error(
-            StatusCode::NOT_IMPLEMENTED,
-            "이 PC에서는 Windows 음성 입력을 쓸 수 없습니다.",
-        );
+        return error(StatusCode::NOT_IMPLEMENTED, "이 PC에서는 Windows 음성 입력을 쓸 수 없어요.");
     }
     // The task using the screen holds this lock for as long as it controls it.
     let lock = state.tasks().toolbox().desktop_lock.clone();
     let Ok(_screen) = lock.try_lock() else {
         return error(
             StatusCode::CONFLICT,
-            "Claude가 화면을 조작하는 중이라 지금은 음성 입력을 열 수 없습니다. 끝난 뒤에 다시 시도하세요.",
+            "제가 화면을 쓰는 중이라 지금은 음성 입력을 열 수 없어요. 끝난 뒤에 다시 해 주세요.",
         );
     };
     let dictation = state.dictation.clone();
@@ -1332,16 +1338,16 @@ async fn dictation(State(state): State<AppState>) -> Response {
         Ok(Ok(())) => (StatusCode::ACCEPTED, Json(json!({ "ok": true }))).into_response(),
         Ok(Err(DictationError::NotFocused)) => error(
             StatusCode::CONFLICT,
-            "Kairos 창이 맨 앞에 있을 때만 음성 입력을 열 수 있습니다. 창을 한 번 누른 뒤 다시 시도하세요.",
+            "Kairos 창이 맨 앞에 있을 때만 음성 입력을 열 수 있어요. 창을 한 번 누른 뒤 다시 해 주세요.",
         ),
         Ok(Err(DictationError::Failed(message))) => {
             tracing::warn!(%message, "cannot open voice typing");
             error(
                 StatusCode::INTERNAL_SERVER_ERROR,
-                "음성 입력을 열지 못했습니다. Windows 설정에서 음성 입력이 켜져 있는지 확인하세요.",
+                "음성 입력을 열지 못했어요. Windows 설정에서 음성 입력이 켜져 있는지 확인해 주세요.",
             )
         }
-        Err(_) => error(StatusCode::INTERNAL_SERVER_ERROR, "음성 입력을 열지 못했습니다."),
+        Err(_) => error(StatusCode::INTERNAL_SERVER_ERROR, "음성 입력을 열지 못했어요."),
     }
 }
 
@@ -1362,7 +1368,7 @@ async fn put_presence(State(state): State<AppState>, Json(body): Json<PresenceBo
         .tasks()
         .activity()
         .set_presence(Some(kairos_core::notify::Presence { task, focused: body.focused }));
-    state.tasks().presence(body.focused);
+    state.tasks().presence(body.focused).await;
     StatusCode::NO_CONTENT.into_response()
 }
 

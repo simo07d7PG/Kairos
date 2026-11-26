@@ -225,8 +225,11 @@ async fn start(
     config.mcp.windows_registry = false;
     let connections = Connections::new(&config, Arc::new(MemoryVault::new()));
     let (near, far) = tokio::io::duplex(64 * 1024);
-    let fixture =
-        MailFixture { sent_log: root.join("mail.jsonl"), page: "견적 페이지".to_owned() };
+    let fixture = MailFixture {
+        sent_log: root.join("mail.jsonl"),
+        page: "견적 페이지".to_owned(),
+        inbox: String::new(),
+    };
     tokio::spawn(serve_mail(far, fixture));
     connections.hub().attach_stream(ServerSpec::stdio("mail", "unused", &[]), near);
     connections.settle(Duration::from_secs(20)).await;

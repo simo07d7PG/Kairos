@@ -19,7 +19,7 @@ use kairos_core::{
     testing,
     toolbox::Toolbox,
 };
-use kairos_desktop::{Action, Desktop, DesktopError, Screenshot, Support};
+use kairos_desktop::{Action, Desktop, DesktopError, Element, Screenshot, Support};
 use kairos_llm::{
     Client, ClientOptions,
     testing::{MockReply, MockServer, message_stream},
@@ -35,6 +35,8 @@ struct FakeDesktop {
     stop_presses: AtomicU64,
     /// Simulates the user pressing Ctrl+Alt+Esc during the first action.
     stop_on_first_action: bool,
+    /// The control under every point, as UI Automation would name it.
+    element: Mutex<Option<Element>>,
 }
 
 impl FakeDesktop {
@@ -87,6 +89,10 @@ impl Desktop for FakeDesktop {
         Some(self.window.lock().unwrap_or_else(PoisonError::into_inner).clone())
     }
 
+    fn element_at(&self, _at: Option<(i64, i64)>) -> Option<Element> {
+        self.element.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
     fn user_active(&self) -> bool {
         // Counts down to zero; the loop retries if another thread raced us.
         let mut current = self.busy_checks.load(Ordering::SeqCst);
@@ -112,6 +118,10 @@ impl Desktop for FakeDesktop {
 #[derive(Default)]
 struct TestHost {
     deny: bool,
+    /// The run was started without the owner asking.
+    unattended: bool,
+    /// Allows only this many cards and declines the rest (0: no limit).
+    allow_only: usize,
     approvals: Mutex<Vec<ApprovalRequest>>,
     events: Mutex<Vec<String>>,
     /// Every report of screen use starting (`true`) or stopping (`false`).
@@ -138,8 +148,10 @@ impl Host for TestHost {
     }
 
     async fn decide(&self, request: &ApprovalRequest) -> Decision {
-        self.approvals.lock().unwrap_or_else(PoisonError::into_inner).push(request.clone());
-        if !self.deny { Decision::Allow } else { Decision::Deny }
+        let mut approvals = self.approvals.lock().unwrap_or_else(PoisonError::into_inner);
+        approvals.push(request.clone());
+        let over = self.allow_only > 0 && approvals.len() > self.allow_only;
+        if self.deny || over { Decision::Deny } else { Decision::Allow }
     }
 
     async fn ask(&self, _question: &str) -> Asked {
@@ -148,6 +160,10 @@ impl Host for TestHost {
 
     fn screen_use(&self, active: bool) {
         self.screen.lock().unwrap_or_else(PoisonError::into_inner).push(active);
+    }
+
+    fn unattended(&self) -> bool {
+        self.unattended
     }
 }
 
@@ -181,6 +197,7 @@ fn fixture_with(desktop: FakeDesktop) -> Fixture {
         won_per_usd: 1400.0,
         desktop_approval: DesktopApproval::AskOnce,
         sensitive_windows: vec!["Bitwarden".to_owned()],
+        submit_windows: Vec::new(),
         mcp_approval: Default::default(),
         mcp_default_approval: McpApproval::ReadOnly,
         mcp_timeout: Duration::from_secs(60),
@@ -414,6 +431,176 @@ async fn sensitive_windows_always_ask() {
     assert_eq!(approvals[0].reasons, ["sensitive window"]);
     assert!(approvals[0].action.contains("Bitwarden"));
     assert_eq!(fixture.desktop.actions(), ["screenshot", "click (1, 1)"]);
+}
+
+fn button(name: &str) -> Option<Element> {
+    Some(Element { name: name.to_owned(), control: "Button".to_owned(), id: String::new() })
+}
+
+fn gated(window: &str, element: Option<Element>) -> Fixture {
+    let mut fixture = fixture();
+    fixture.settings.desktop_approval = DesktopApproval::Auto;
+    fixture.settings.submit_windows = vec!["Outlook".to_owned()];
+    *fixture.desktop.window.lock().unwrap_or_else(PoisonError::into_inner) = window.to_owned();
+    *fixture.desktop.element.lock().unwrap_or_else(PoisonError::into_inner) = element;
+    fixture
+}
+
+#[tokio::test]
+async fn a_click_on_a_send_button_raises_a_card() {
+    let fixture = gated("새 메일 - Outlook", button("보내기"));
+    let server = MockServer::start(vec![
+        MockReply::Stream(message_stream(
+            vec![computer("c1", "left_click", json!({"coordinate": [10, 10]}))],
+            "tool_use",
+        )),
+        done(),
+    ])
+    .await;
+    let host = TestHost { deny: true, ..TestHost::default() };
+    run(&fixture, &server, &host).await;
+
+    let approvals = host.approvals();
+    assert_eq!(approvals.len(), 1, "{approvals:?}");
+    assert_eq!(approvals[0].reasons, ["submit on the screen"]);
+    assert_eq!(approvals[0].effect, kairos_core::agent::Effect::Outward);
+    assert_eq!(approvals[0].input["target"]["name"], "보내기");
+    assert!(fixture.desktop.actions().is_empty(), "nothing was pressed");
+    assert!(results(&server, 1)[0]["content"].as_str().expect("text").contains("declined"));
+}
+
+#[tokio::test]
+async fn a_declared_send_goes_through_once_and_the_next_asks_again() {
+    let fixture = gated("새 메일 - Outlook", button("보내기"));
+    let declare =
+        json!({"effect": "outward", "what": "세무사님께 재촉 메일 보내기 (제목: 자료 요청)"});
+    let server = MockServer::start(vec![
+        MockReply::Stream(message_stream(
+            vec![
+                json!({"type": "tool_use", "id": "d1", "name": "declare", "input": declare}),
+                computer("c1", "left_click", json!({"coordinate": [10, 10]})),
+                computer("c2", "left_click", json!({"coordinate": [10, 10]})),
+            ],
+            "tool_use",
+        )),
+        kairos_llm::testing::report_reply(),
+        done(),
+    ])
+    .await;
+    let host = TestHost::default();
+    let report = run(&fixture, &server, &host).await;
+
+    let reasons: Vec<Vec<String>> = host.approvals().iter().map(|a| a.reasons.clone()).collect();
+    assert_eq!(reasons, [vec!["declared screen action"], vec!["submit on the screen"]]);
+    assert_eq!(host.approvals()[0].tool, "declare");
+    assert_eq!(fixture.desktop.actions(), ["click (10, 10)", "click (10, 10)"]);
+    // The submission is in the run's undo record as something that cannot be taken back.
+    let undo = fs::read_to_string(kairos_tools::undo::path_for(
+        &fixture.dirs.root,
+        &report.task_dir.file_name().expect("name").to_string_lossy(),
+    ))
+    .expect("undo record");
+    assert!(undo.contains("submitted on the screen: 세무사님께 재촉 메일 보내기"), "{undo}");
+}
+
+#[tokio::test]
+async fn kairos_stops_at_a_payment_button() {
+    let fixture = gated("주문 - Chrome", button("결제하기"));
+    let server = MockServer::start(vec![
+        MockReply::Stream(message_stream(
+            vec![computer("c1", "left_click", json!({"coordinate": [10, 10]}))],
+            "tool_use",
+        )),
+        MockReply::Stream(message_stream(
+            vec![
+                json!({"type": "tool_use", "id": "d1", "name": "declare", "input": {"effect": "irreversible", "what": "pay"}}),
+                computer("c2", "key", json!({"text": "Return"})),
+            ],
+            "tool_use",
+        )),
+        done(),
+    ])
+    .await;
+    let host = TestHost::default();
+    run(&fixture, &server, &host).await;
+
+    assert!(fixture.desktop.actions().is_empty(), "nothing was pressed");
+    assert!(host.approvals().is_empty(), "no card can allow a payment: {:?}", host.approvals());
+    let first = results(&server, 1);
+    assert!(first[0]["content"].as_str().expect("text").contains("payment button"), "{first:?}");
+    let second = results(&server, 2);
+    assert!(second.iter().all(|r| r["is_error"] == true), "{second:?}");
+}
+
+#[tokio::test]
+async fn enter_in_a_mail_window_asks_and_typing_does_not() {
+    let fixture = gated("받은 편지함 - Outlook", None);
+    let server = MockServer::start(vec![
+        MockReply::Stream(message_stream(
+            vec![
+                computer("c1", "type", json!({"text": "자료 부탁드려요"})),
+                computer("c2", "key", json!({"text": "shift+Return"})),
+                computer("c3", "key", json!({"text": "ctrl+Return"})),
+            ],
+            "tool_use",
+        )),
+        kairos_llm::testing::report_reply(),
+        done(),
+    ])
+    .await;
+    let host = TestHost { deny: true, ..TestHost::default() };
+    run(&fixture, &server, &host).await;
+
+    assert_eq!(fixture.desktop.actions(), ["type \"자료 부탁드려요\"", "key shift+Return"]);
+    let approvals = host.approvals();
+    assert_eq!(approvals.len(), 1, "{approvals:?}");
+    assert_eq!(approvals[0].input["action"], "key ctrl+Return");
+}
+
+#[tokio::test]
+async fn a_click_elsewhere_and_outside_mail_windows_runs_alone() {
+    let fixture = gated("메모장", button("저장"));
+    let server = MockServer::start(vec![
+        MockReply::Stream(message_stream(
+            vec![
+                computer("c1", "left_click", json!({"coordinate": [10, 10]})),
+                computer("c2", "key", json!({"text": "Return"})),
+            ],
+            "tool_use",
+        )),
+        kairos_llm::testing::report_reply(),
+        done(),
+    ])
+    .await;
+    let host = TestHost { deny: true, ..TestHost::default() };
+    run(&fixture, &server, &host).await;
+    assert!(host.approvals().is_empty(), "{:?}", host.approvals());
+    assert_eq!(fixture.desktop.actions(), ["click (10, 10)", "key Return"]);
+}
+
+#[tokio::test]
+async fn the_screen_is_never_used_in_an_unattended_run() {
+    let fixture = gated("메모장", None);
+    let server = MockServer::start(vec![
+        MockReply::Stream(message_stream(
+            vec![
+                computer("c1", "screenshot", json!({})),
+                json!({"type": "tool_use", "id": "u1", "name": "ui_elements", "input": {}}),
+            ],
+            "tool_use",
+        )),
+        done(),
+    ])
+    .await;
+    let host = TestHost { unattended: true, ..TestHost::default() };
+    run(&fixture, &server, &host).await;
+    assert!(fixture.desktop.actions().is_empty());
+    let first = results(&server, 1);
+    assert!(
+        first.iter().all(|r| r["is_error"] == true
+            && r["content"].as_str().is_some_and(|t| t.contains("never used unattended"))),
+        "{first:?}"
+    );
 }
 
 #[tokio::test]
@@ -856,19 +1043,22 @@ fn look_then_save_skill() -> Vec<MockReply> {
 }
 
 #[tokio::test]
-async fn guarded_skill_changes_ask_only_after_outside_content() {
+async fn every_skill_change_by_the_model_asks_and_a_declined_one_changes_nothing() {
     let fixture = skill_fixture(MemoryApproval::Guarded);
     let server = MockServer::start(look_then_save_skill()).await;
-    let host = TestHost { deny: true, ..TestHost::default() };
+    // He allows the first save and declines the second.
+    let host = TestHost { allow_only: 1, ..TestHost::default() };
     run(&fixture, &server, &host).await;
 
     let approvals = host.approvals();
-    assert_eq!(approvals.len(), 1, "{approvals:?}");
+    assert_eq!(approvals.len(), 2, "{approvals:?}");
+    assert_eq!(approvals[0].reasons, ["every skill change needs approval"]);
     assert_eq!(
-        approvals[0].reasons,
+        approvals[1].reasons,
         ["skill change after reading web pages, connected tools or the screen"]
     );
-    let action = &approvals[0].action;
+    assert!(approvals.iter().all(|a| a.offer.is_none()), "nothing is remembered for skills");
+    let action = &approvals[1].action;
     assert!(
         action.starts_with("Skill: save skill `open-report`\ndescription: Open the report app")
     );
@@ -887,22 +1077,15 @@ async fn guarded_skill_changes_ask_only_after_outside_content() {
 }
 
 #[tokio::test]
-async fn ask_mode_asks_for_every_skill_change_and_auto_never() {
-    let fixture = skill_fixture(MemoryApproval::Ask);
-    let server = MockServer::start(look_then_save_skill()).await;
-    let host = TestHost::default();
-    run(&fixture, &server, &host).await;
-    let approvals = host.approvals();
-    assert_eq!(approvals.len(), 2, "{approvals:?}");
-    assert_eq!(approvals[0].reasons, ["every skill change needs approval"]);
-    assert!(skill_file(&fixture).expect("saved").contains("xxxx"));
-
-    let fixture = skill_fixture(MemoryApproval::Auto);
-    let server = MockServer::start(look_then_save_skill()).await;
-    let host = TestHost::default();
-    run(&fixture, &server, &host).await;
-    assert!(host.approvals().is_empty());
-    assert!(skill_file(&fixture).expect("saved").contains("xxxx"));
+async fn skill_changes_ask_whatever_the_memory_policy_says() {
+    for approval in [MemoryApproval::Ask, MemoryApproval::Auto] {
+        let fixture = skill_fixture(approval);
+        let server = MockServer::start(look_then_save_skill()).await;
+        let host = TestHost::default();
+        run(&fixture, &server, &host).await;
+        assert_eq!(host.approvals().len(), 2, "{approval:?}: {:?}", host.approvals());
+        assert!(skill_file(&fixture).expect("saved").contains("xxxx"));
+    }
 }
 
 #[tokio::test]

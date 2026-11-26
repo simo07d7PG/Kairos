@@ -147,7 +147,7 @@ export type Message =
       missed: boolean;
       change: string | null;
     })
-  | (Base & { kind: "returned"; ended: number; waiting: number; due: number; held: number; kept: number; newFiles: number })
+  | (Base & { kind: "returned"; ended: number; waiting: number; due: number; held: number; kept: number; newFiles: number; calendar: boolean })
   | (Base &
       FromJob & {
         kind: "remembered";
@@ -165,6 +165,7 @@ export type Message =
         cancelled: boolean;
       })
   | (Base & { kind: "proposal"; id: number; section: string; text: string; why: string; answer: { accepted: boolean; line: string | null } | null })
+  | (Base & FromJob & { kind: "skill"; id: number; name: string; description: string; content: string; turns: number; replaces: boolean; answer: boolean | null })
   | (Base & { kind: "review"; lines: ReviewLine[]; cannotSee: string[] })
   | (Base & { kind: "offer"; offer: string })
   | (Base & FromJob & { kind: "tamper"; id: number; fileKind: string; files: string[]; canRestore: boolean; outcome: "kept" | "restored" | null });
@@ -198,6 +199,7 @@ export function messagesOf(entries: readonly ThreadEntry[]): Message[] {
   const undone = new Map<string, { view: UndoView; at: number }>();
   const reviewed = new Set<string>();
   const proposals = new Map<number, { accepted: boolean; line: string | null }>();
+  const drafts = new Map<number, boolean>();
   // The newest change he made to a line, by its seq: a 취소 after Kairos kept it takes it back.
   const cancelledAfter = new Map<string, number>();
   for (const entry of entries) {
@@ -220,6 +222,7 @@ export function messagesOf(entries: readonly ThreadEntry[]): Message[] {
     else if (event.type === "undone") undone.set(event.key, { view: event.report, at });
     else if (event.type === "reviewed") reviewed.add(event.job);
     else if (event.type === "proposal_resolved") proposals.set(event.id, { accepted: event.accepted, line: event.line ?? null });
+    else if (event.type === "skill_draft_resolved") drafts.set(event.id, event.saved);
     else if (event.type === "remembered" && entry.from === "owner" && event.action === "cancelled") cancelledAfter.set(event.id, entry.seq);
   }
   const undoOf = (ref: UndoRef | null | undefined): UndoInfo | null => (ref ? { ref, done: undone.get(ref.key) ?? null } : null);
@@ -324,6 +327,7 @@ export function messagesOf(entries: readonly ThreadEntry[]): Message[] {
           held: event.held,
           kept: event.kept,
           newFiles: event.new_files ?? 0,
+          calendar: event.calendar ?? false,
         });
         break;
       case "remembered":
@@ -345,6 +349,21 @@ export function messagesOf(entries: readonly ThreadEntry[]): Message[] {
         break;
       case "proposal":
         out.push({ ...base, kind: "proposal", id: event.id, section: event.section, text: event.text, why: event.why, answer: proposals.get(event.id) ?? null });
+        break;
+      case "skill_draft":
+        out.push({
+          ...base,
+          kind: "skill",
+          job,
+          jobTitle,
+          id: event.id,
+          name: event.name,
+          description: event.description,
+          content: event.content,
+          turns: event.turns,
+          replaces: event.replaces ?? false,
+          answer: drafts.get(event.id) ?? null,
+        });
         break;
       case "review":
         out.push({ ...base, kind: "review", lines: event.lines, cannotSee: event.cannot_see });
@@ -448,10 +467,10 @@ export function reportLine(report: ReportView | null, status: Status): string {
 // 확인이 필요해요: the server's open cards, each pointing at the message that raised it.
 
 export interface Need {
-  /** The card's number; for a report, its entry's number. */
+  /** The card's number; for a report, its entry's number; for a proposal or a skill draft, its own. */
   id: number;
   label: string;
-  kind: "approval" | "question" | "checkpoint" | "report";
+  kind: "approval" | "question" | "checkpoint" | "report" | "proposal" | "skill";
   title: string;
   /** The job it is for; none for the desk's own. */
   job: string | null;
@@ -484,7 +503,27 @@ export function needsOf(state: ThreadState | null, messages: readonly Message[],
       jobTitle: null,
       at: report.at,
     }));
-  return [...cards, ...reports];
+  // His word on a proposed profile line or a drafted skill is asked for too; a proposal lapses
+  // after three days, as the server has it.
+  const now = Date.now();
+  const words: Need[] = messages.flatMap((message): Need[] => {
+    if (message.kind === "proposal" && !message.answer && now - message.at < PROPOSAL_DAYS * 86_400_000) {
+      return [{ id: message.id, label: "", kind: "proposal", title: `맞는지 봐 주세요: ${headline(message.text, 40)}`, job: null, jobTitle: null, at: message.at }];
+    }
+    if (message.kind === "skill" && message.answer === null) {
+      return [{ id: message.id, label: "", kind: "skill", title: `배운 방법으로 저장할까요: ${headline(message.description, 36)}`, job: message.job, jobTitle: message.jobTitle, at: message.at }];
+    }
+    return [];
+  });
+  return [...cards, ...reports, ...words];
+}
+
+/** A proposal unanswered this long lapses (the server's `LAPSE_DAYS`). */
+const PROPOSAL_DAYS = 3;
+
+/** Where a proposal or a skill draft is in the thread, for jumping to it. */
+export function wordAnchor(kind: "proposal" | "skill", id: number): string {
+  return `k-${kind}-${id}`;
 }
 
 /** A report he should look at: not done, and not ended on his own word. */

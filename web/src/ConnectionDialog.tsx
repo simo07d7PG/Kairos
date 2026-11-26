@@ -54,6 +54,12 @@ export function ConnectionDialog({ preset, secretsSupported, onSaved, onAuthErro
   const [headers, setHeaders] = useState<Row[]>(editing ? rowsOf(editing.headers) : []);
   const [oauth, setOauth] = useState(editing?.oauth ?? entry?.oauth ?? false);
   const [approval, setApproval] = useState(editing?.approval ?? entry?.approval ?? "read_only");
+  // His own OAuth client, for servers whose sign-in registers none (Google).
+  const [ownClient, setOwnClient] = useState(Boolean(editing?.oauth_client_id) || (entry?.own_client ?? false));
+  const [clientId, setClientId] = useState(editing?.oauth_client_id ?? "");
+  const [clientSecret, setClientSecret] = useState("");
+  const [scopes, setScopes] = useState((editing?.oauth_scopes ?? entry?.oauth_scopes ?? []).join("\n"));
+  const secretStored = editing?.oauth_client_secret_set ?? false;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [fields, setFields] = useState<Record<string, string>>({});
@@ -88,6 +94,9 @@ export function ConnectionDialog({ preset, secretsSupported, onSaved, onAuthErro
       env: kind === "stdio" ? toBody(env) : [],
       headers: kind === "http" ? toBody(headers) : [],
       oauth: kind === "http" && oauth,
+      oauth_client_id: kind === "http" && oauth && ownClient ? clientId.trim() : "",
+      oauth_client_secret: kind === "http" && oauth && ownClient ? clientSecret : "",
+      oauth_scopes: kind === "http" && oauth && ownClient ? scopes.split(/\s+/).filter(Boolean) : [],
       approval,
     };
     try {
@@ -198,6 +207,55 @@ export function ConnectionDialog({ preset, secretsSupported, onSaved, onAuthErro
                 <span className="switch-hint">추가한 뒤 &lsquo;로그인&rsquo;을 누르시면 브라우저가 열려요. 로그인 정보는 자격 증명 관리자에 저장돼요.</span>
               </span>
             </label>
+            {oauth && (
+              <label className="switch-row">
+                <input type="checkbox" role="switch" checked={ownClient} onChange={(event) => setOwnClient(event.target.checked)} />
+                <span className="switch-text">
+                  <span className="switch-name">직접 만든 OAuth 클라이언트로 로그인</span>
+                  <span className="switch-hint">Google처럼 Kairos를 스스로 등록할 수 없는 서버는 대표님이 만든 클라이언트(데스크톱 앱)가 있어야 로그인돼요.</span>
+                </span>
+              </label>
+            )}
+            {oauth && ownClient && (
+              <>
+                <label className="field">
+                  <span className="label">클라이언트 ID</span>
+                  <input
+                    value={clientId}
+                    aria-invalid={fields.oauth_client_id ? true : undefined}
+                    onChange={(event) => setClientId(event.target.value)}
+                    placeholder="1234567890-abc.apps.googleusercontent.com"
+                    spellCheck={false}
+                  />
+                  {fields.oauth_client_id && <span className="field-error">{fields.oauth_client_id}</span>}
+                </label>
+                <label className="field">
+                  <span className="label">클라이언트 보안 비밀</span>
+                  <input
+                    type="password"
+                    value={clientSecret}
+                    autoComplete="off"
+                    disabled={!secretsSupported}
+                    aria-invalid={fields.oauth_client_secret ? true : undefined}
+                    onChange={(event) => setClientSecret(event.target.value)}
+                    placeholder={secretStored ? "저장됨 · 비워 두면 유지" : "보안 비밀"}
+                    spellCheck={false}
+                  />
+                  {fields.oauth_client_secret ? (
+                    <span className="field-error">{fields.oauth_client_secret}</span>
+                  ) : (
+                    <span className="hint">
+                      {secretsSupported ? "설정 파일이 아니라 Windows 자격 증명 관리자에 저장해요. 화면에 다시 보이지 않아요." : "이 PC에는 비밀 값을 둘 곳이 없어서 저장할 수 없어요."}
+                    </span>
+                  )}
+                </label>
+                <label className="field">
+                  <span className="label">권한 범위 (한 줄에 하나)</span>
+                  <textarea value={scopes} rows={2} onChange={(event) => setScopes(event.target.value)} spellCheck={false} />
+                  <span className="hint">읽기와, 카드로 여쭌 뒤 하는 일에 필요한 만큼만 적혀 있어요.</span>
+                </label>
+              </>
+            )}
           </>
         )}
 

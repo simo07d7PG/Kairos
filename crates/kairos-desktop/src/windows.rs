@@ -295,6 +295,25 @@ impl Desktop for PlatformDesktop {
         Ok(out)
     }
 
+    fn element_at(&self, at: Option<(i64, i64)>) -> Option<crate::Element> {
+        use uiautomation::{UIAutomation, types::Point};
+
+        let (x, y) = match at {
+            Some(point) => self.geometry().ok()?.to_physical(point).ok()?,
+            None => {
+                let enigo = Enigo::new(&Settings::default()).ok()?;
+                enigo.location().ok()?
+            }
+        };
+        let automation = UIAutomation::new().ok()?;
+        let element = automation.element_from_point(Point::new(x, y)).ok()?;
+        let control = element.get_control_type().map(|c| format!("{c:?}")).unwrap_or_default();
+        let name: String =
+            element.get_name().unwrap_or_default().trim().chars().take(120).collect();
+        let id = element.get_automation_id().unwrap_or_default();
+        Some(crate::Element { name, control, id })
+    }
+
     fn foreground_window(&self) -> Option<String> {
         let hwnd = win32::foreground_window();
         if hwnd.is_invalid() { None } else { win32::window_title(hwnd) }

@@ -352,6 +352,9 @@ pub struct PolicyConfig {
     /// Window titles (or parts of them) where every mouse or keyboard
     /// action needs approval, e.g. password managers and banking.
     pub sensitive_windows: Vec<String>,
+    /// Window titles (or parts of them) of mail, messengers and browsers, where Enter or
+    /// Ctrl+Enter would send or submit: those keys wait for a card there.
+    pub submit_windows: Vec<String>,
     /// When writes to the memory directory need approval.
     pub memory: MemoryApproval,
     /// How closely shell commands are read for risky actions.
@@ -404,6 +407,26 @@ impl Default for PolicyConfig {
                 "PayPal",
                 "결제",
                 "Checkout",
+            ]
+            .map(str::to_owned)
+            .to_vec(),
+            submit_windows: [
+                "Outlook",
+                "Gmail",
+                "Thunderbird",
+                "메일",
+                "Mail",
+                "카카오톡",
+                "KakaoTalk",
+                "Slack",
+                "Teams",
+                "Telegram",
+                "LINE",
+                "Chrome",
+                "Edge",
+                "Firefox",
+                "Whale",
+                "Opera",
             ]
             .map(str::to_owned)
             .to_vec(),
@@ -491,6 +514,13 @@ pub struct McpServerConfig {
     /// A remote server that needs the user to sign in (OAuth).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub oauth: bool,
+    /// The id of an OAuth client he registered himself, for authorization servers without
+    /// dynamic registration (Google). Its secret is in the credential store.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub oauth_client_id: Option<String>,
+    /// Scopes the sign-in asks for; empty lets the server decide.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub oauth_scopes: Vec<String>,
     /// Off keeps the entry but does not connect.
     #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub enabled: bool,
@@ -522,6 +552,8 @@ impl McpServerConfig {
             secret_env: Vec::new(),
             secret_headers: Vec::new(),
             oauth: false,
+            oauth_client_id: None,
+            oauth_scopes: Vec::new(),
             enabled: true,
             disabled_tools: Vec::new(),
             approval: McpApproval::ReadOnly,

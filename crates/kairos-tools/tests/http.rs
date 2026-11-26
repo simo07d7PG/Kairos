@@ -44,6 +44,10 @@ struct Fake {
     pkce_checked: usize,
     last_team_header: Option<String>,
     registrations: usize,
+    /// The `client_id` of every authorization request.
+    authorize_clients: Vec<String>,
+    /// Whether each token request carried a client secret (as a form field or Basic auth).
+    token_secrets: Vec<bool>,
 }
 
 type Shared = Arc<Mutex<Fake>>;
@@ -119,6 +123,7 @@ async fn authorize(
     Query(query): Query<HashMap<String, String>>,
 ) -> Response {
     let mut fake = lock(&shared);
+    fake.authorize_clients.push(query.get("client_id").cloned().unwrap_or_default());
     let redirect = query.get("redirect_uri").cloned().unwrap_or_default();
     let state = query.get("state").cloned().unwrap_or_default();
     let location = if fake.deny {
@@ -137,9 +142,15 @@ async fn authorize(
 
 async fn token(
     State(shared): State<Shared>,
+    headers: axum::http::HeaderMap,
     axum::Form(form): axum::Form<HashMap<String, String>>,
 ) -> Response {
     let mut fake = lock(&shared);
+    let basic = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.starts_with("Basic "));
+    fake.token_secrets.push(basic || form.contains_key("client_secret"));
     let grant = form.get("grant_type").cloned().unwrap_or_default();
     fake.grants.push(grant.clone());
     let invalid = || json_response(StatusCode::BAD_REQUEST, json!({"error": "invalid_grant"}));
@@ -381,6 +392,51 @@ async fn oauth_sign_in_with_pkce_stores_the_tokens_and_connects() {
     assert!(vault.keys().is_empty());
     assert_eq!(hub.status()[0].signed_in, Some(false));
     assert!(hub.snapshot().is_empty());
+    hub.shutdown().await;
+    again.shutdown().await;
+}
+
+#[tokio::test]
+async fn his_own_client_signs_in_without_registering_and_refreshes_with_its_secret() {
+    let fake = start().await;
+    {
+        let mut inner = lock(&fake);
+        inner.require_token = true;
+        inner.expires_in = 1;
+    }
+    let vault = Arc::new(MemoryVault::new());
+    let mut spec = remote(&fake, true);
+    spec.oauth_client = Some(oauth::Client {
+        id: "his-desktop-client".into(),
+        secret: Some("his-client-secret".into()),
+        scopes: vec!["mail.read".into()],
+    });
+    let hub = McpHub::new(vault.clone());
+    hub.apply(vec![spec.clone()]);
+    hub.settle(TIMEOUT).await;
+    hub.login("remote", Arc::new(TestBrowser), TIMEOUT).expect("starts");
+    hub.settle_server("remote", TIMEOUT).await;
+    assert_eq!(state(&hub), ConnState::Connected, "{:?}", hub.status());
+    {
+        let inner = lock(&fake);
+        assert_eq!(inner.registrations, 0, "no dynamic registration");
+        assert_eq!(inner.authorize_clients, ["his-desktop-client"]);
+        assert!(inner.token_secrets.iter().all(|sent| *sent), "{:?}", inner.token_secrets);
+    }
+    // A new process restores the sign-in and still refreshes with the secret.
+    let again = McpHub::new(vault.clone());
+    again.apply(vec![spec]);
+    again.settle(TIMEOUT).await;
+    assert_eq!(state(&again), ConnState::Connected, "{:?}", again.status());
+    let (secrets, grants) = {
+        let inner = lock(&fake);
+        (inner.token_secrets.clone(), inner.grants.clone())
+    };
+    assert!(grants.iter().filter(|g| *g == "refresh_token").count() >= 1, "{grants:?}");
+    assert!(secrets.iter().all(|sent| *sent), "{secrets:?}");
+    // The secret is not printed.
+    assert!(!format!("{:?}", hub.status()).contains("his-client-secret"));
+    assert!(!format!("{hub:?}").contains("his-client-secret"));
     hub.shutdown().await;
     again.shutdown().await;
 }

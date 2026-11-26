@@ -2502,14 +2502,14 @@ button.sent-picture:hover {
 .switch-row input[role="switch"]::after {
   content: "";
   position: absolute;
-  top: 2px;
+  top: calc(50% - 8px);
   left: 2px;
   width: 16px;
   height: 16px;
   border-radius: 50%;
   background: var(--surface);
   box-shadow: 0 1px 2px rgb(0 0 0 / 30%);
-  transition: transform 0.15s;
+  transition: left 0.15s;
 }
 
 .switch-row input[role="switch"]:checked {
@@ -2517,7 +2517,8 @@ button.sent-picture:hover {
 }
 
 .switch-row input[role="switch"]:checked::after {
-  transform: translateX(14px);
+  /* At the right end whatever width a touch screen gives the switch. */
+  left: calc(100% - 18px);
 }
 
 .switch-row input:disabled,
@@ -4277,5 +4278,43 @@ html {
   .conversations {
     flex: none;
     min-height: 180px;
+  }
+}
+
+/* The dialogs of the drawer (adding a connection): a sheet over the dim overlay that scrolls
+   inside itself when the form is taller than the window. */
+.dialog {
+  display: grid;
+  gap: var(--sp-4);
+  width: min(560px, 100%);
+  max-height: calc(100vh - 32px);
+  max-height: calc(100dvh - 32px);
+  overflow-y: auto;
+  padding: var(--sp-6);
+  border: 1px solid var(--line);
+  border-radius: var(--r-m);
+  background: var(--sheet);
+  color: var(--ink);
+  box-shadow: var(--elev-3);
+}
+
+.dialog h2 {
+  margin: 0;
+  font-size: var(--fs-5);
+}
+
+.dialog .hint {
+  margin: 0;
+}
+
+.dialog-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+}
+
+@media (max-width: 480px) {
+  .dialog {
+    padding: var(--sp-4);
   }
 }

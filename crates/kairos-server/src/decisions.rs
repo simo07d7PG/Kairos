@@ -201,6 +201,28 @@ pub fn headline(tool: &str, input: &Value, effect: Effect) -> Option<(String, St
     if tool == "follow_up" {
         return pair("약속을 잡으려고 해요", "약속 잡기");
     }
+    // The screen gate: a declared submission, or a click or key the host caught.
+    if tool == kairos_core::agent::DECLARE_TOOL {
+        return if effect == Effect::Irreversible {
+            pair("화면에서 되돌릴 수 없는 일을 하려고 해요", "화면에서 되돌릴 수 없는 일")
+        } else {
+            pair("화면에서 밖으로 보내려고 해요", "화면에서 보내기")
+        };
+    }
+    if tool == "computer" && input.get("target").is_some() {
+        let name = input["target"]["name"].as_str().map(str::trim).filter(|n| !n.is_empty());
+        let action = input.get("action").and_then(Value::as_str).unwrap_or("");
+        return match name {
+            Some(name) => Some((
+                format!("화면에서 ‘{name}’ 단추를 누르려고 해요"),
+                format!("화면에서 ‘{name}’ 누르기"),
+            )),
+            None if action.starts_with("key") || action.starts_with("type") => {
+                pair("화면에서 Enter로 보내려고 해요", "화면에서 Enter로 보내기")
+            }
+            None => pair("화면에서 보내는 단추를 누르려고 해요", "화면에서 보내기"),
+        };
+    }
     let rest = tool.strip_prefix("mcp__")?;
     let (server, name) = rest.split_once("__").unwrap_or(("", rest));
     let (server, name) = (server.to_lowercase(), name.to_lowercase());
@@ -854,6 +876,21 @@ mod tests {
             Some("일정을 지우려고 해요")
         );
         assert_eq!(say("mcp__notes__frobnicate", &json!({})), None, "not recognisable");
+        assert_eq!(
+            say("mcp__gmail__create_draft", &mail).as_deref(),
+            Some("메일 초안을 만들려고 해요")
+        );
+        // The screen gate's cards say what would be pressed.
+        let click = json!({"action": "click (5, 6)", "target": {"name": "보내기", "control": "Button"}, "window": "새 메일"});
+        assert_eq!(
+            say("computer", &click).as_deref(),
+            Some("화면에서 ‘보내기’ 단추를 누르려고 해요")
+        );
+        let enter = json!({"action": "key Return", "target": null, "window": "카카오톡"});
+        assert_eq!(say("computer", &enter).as_deref(), Some("화면에서 Enter로 보내려고 해요"));
+        let declared = json!({"effect": "outward", "what": "세무사님께 메일 보내기"});
+        assert_eq!(say("declare", &declared).as_deref(), Some("화면에서 밖으로 보내려고 해요"));
+        assert_eq!(say("computer", &json!({"action": "click"})), None, "a screen-control card");
         assert_eq!(headline("mcp__mail__send_mail", &mail, Effect::Read), None);
         assert_eq!(headline("shell", &json!({"command": "git push"}), Effect::Outward), None);
         assert_eq!(

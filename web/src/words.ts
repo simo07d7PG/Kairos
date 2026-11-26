@@ -23,6 +23,8 @@ const REASON: Record<string, [string, string]> = {
   "every shell command needs approval": ["명령을 실행하려고 해요", "명령 실행"],
   "screen control": ["화면을 보고 마우스와 키보드를 쓰려고 해요", "화면과 마우스·키보드 쓰기"],
   "sensitive window": ["민감한 창에서 입력하려고 해요", "민감한 창에서 입력하기"],
+  "submit on the screen": ["화면에서 보내는 단추를 누르려고 해요", "화면에서 보내기"],
+  "declared screen action": ["화면에서 밖으로 보내려고 해요", "화면에서 보내기"],
   "connected tool that may change things": ["연결된 서비스에서 무언가를 바꾸려고 해요", "연결된 서비스에서 바꾸기"],
   "every call to this connected tool needs approval": ["연결된 서비스를 쓰려고 해요", "연결된 서비스 쓰기"],
   "memory write after reading web pages, connected tools or the screen": ["바깥 내용을 본 뒤에 기억을 고치려고 해요", "바깥 내용을 본 뒤 기억 고치기"],
@@ -44,7 +46,7 @@ const REASON: Record<string, [string, string]> = {
   "credential store or browser profile": ["비밀번호 저장소나 브라우저 정보에 손대려고 해요", "비밀번호 저장소나 브라우저 정보 열기"],
 };
 
-const SCREEN_ACTION = "Look at the screen and use the mouse and keyboard for this task";
+const SCREEN_ACTION = "Look at the screen and use the mouse and keyboard for this job";
 
 /** One sentence per distinct reason; unknown reasons say only that it asks. */
 export function approvalSentences(item: Asked): string[] {

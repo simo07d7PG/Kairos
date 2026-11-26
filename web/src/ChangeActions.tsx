@@ -56,7 +56,7 @@ export function ChangeActions({
           type="button"
           className="secondary"
           disabled={busy || !canRestore}
-          title={canRestore ? "이전 내용을 다시 씁니다" : "이전 내용이 너무 커서 보관하지 못했습니다"}
+          title={canRestore ? "이전 내용으로 다시 써요" : "이전 내용이 너무 커서 보관하지 못했어요"}
           onClick={() => void resolve("restore")}
         >
           되돌리기

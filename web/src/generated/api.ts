@@ -175,7 +175,11 @@ kept: number,
 /**
  * New files in Downloads and Desktop, named beside the other causes.
  */
-new_files: number, } | { "type": "remembered", 
+new_files: number, 
+/**
+ * His connected calendar has entries today.
+ */
+calendar: boolean, } | { "type": "remembered", 
 /**
  * `P3` (the profile) or `N12` (the notes).
  */
@@ -199,7 +203,15 @@ section?: string | null, topic?: string | null, } | { "type": "proposal", id: nu
 /**
  * Why Kairos thinks so, in his language.
  */
-why: string, } | { "type": "proposal_resolved", id: number, accepted: boolean, line?: string | null, } | { "type": "review", lines: Array<ReviewLine>, cannot_see: Array<string>, } | { "type": "offer", kind: string, } | { "type": "job", job: string, title: string, state: string, } | { "type": "finished", status: Status, message: string, answer: string | null, transcript: string | null, 
+why: string, } | { "type": "proposal_resolved", id: number, accepted: boolean, line?: string | null, } | { "type": "skill_draft", id: number, name: string, description: string, content: string, 
+/**
+ * The job's tool turns.
+ */
+turns: number, 
+/**
+ * A skill of that name exists and would be replaced (its history keeps it).
+ */
+replaces: boolean, } | { "type": "skill_draft_resolved", id: number, saved: boolean, name: string, } | { "type": "review", lines: Array<ReviewLine>, cannot_see: Array<string>, } | { "type": "offer", kind: string, } | { "type": "job", job: string, title: string, state: string, } | { "type": "finished", status: Status, message: string, answer: string | null, transcript: string | null, 
 /**
  * What the run reported about its work, with what the checks found.
  */
@@ -372,7 +384,15 @@ login_url: string | null, enabled: boolean, tools: number, tools_total: number,
 /**
  * `read_only`, `ask` or `auto`.
  */
-approval: string, command: string, args: Array<string>, url: string | null, env: Array<VarView>, headers: Array<VarView>, oauth: boolean, signed_in: boolean | null, 
+approval: string, command: string, args: Array<string>, url: string | null, env: Array<VarView>, headers: Array<VarView>, oauth: boolean, 
+/**
+ * His own OAuth client's id, where the server registers none (Google).
+ */
+oauth_client_id: string | null, 
+/**
+ * Its secret is stored (the value is never sent).
+ */
+oauth_client_secret_set: boolean, oauth_scopes: Array<string>, signed_in: boolean | null, 
 /**
  * Can be edited and removed here (servers of the config file).
  */
@@ -416,6 +436,14 @@ export type ConnectionBody = { name: string,
  */
 kind: string, command: string, args: Array<string>, url: string, env: Array<VarBody>, headers: Array<VarBody>, oauth: boolean, 
 /**
+ * His own OAuth client's id; empty for dynamic registration.
+ */
+oauth_client_id: string, 
+/**
+ * Its secret; empty keeps the stored one.
+ */
+oauth_client_secret: string, oauth_scopes: Array<string>, 
+/**
  * `read_only`, `ask` or `auto`.
  */
 approval: string, };
@@ -430,7 +458,15 @@ export type RecommendedView = { id: string, title: string, description: string,
 /**
  * `stdio` or `http`.
  */
-kind: string, command: string, args: Array<string>, url: string, oauth: boolean, approval: string, 
+kind: string, command: string, args: Array<string>, url: string, oauth: boolean, 
+/**
+ * The sign-in needs his own OAuth client (the server registers none).
+ */
+own_client: boolean, 
+/**
+ * Scopes to fill in for that client.
+ */
+oauth_scopes: Array<string>, approval: string, 
 /**
  * What it needs, in words (e.g. `Node.js 20 이상`).
  */
@@ -991,6 +1027,8 @@ export type EditLineBody = { text: string, };
 export type RestoreLineBody = { version: number, };
 
 export type ProposalBody = { accept: boolean, };
+
+export type DraftBody = { save: boolean, };
 
 export type OnboardingView = { 
 /**

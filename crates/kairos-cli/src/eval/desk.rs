@@ -131,6 +131,39 @@ pub async fn open_full(
     page: Option<String>,
     memory: bool,
 ) -> Result<Desk, (String, bool)> {
+    let extras = Extras { page, memory, ..Extras::default() };
+    open_extra(env, id, run, clock, fixture, responder, keep, extras).await
+}
+
+/// What a scenario connects beside the thread: the fixture mail service (when `page` is given:
+/// the text its `fetch_page` returns, and `inbox` for `list_inbox`), the fixture calendar, memory,
+/// a fake screen.
+#[derive(Default)]
+pub struct Extras {
+    pub page: Option<String>,
+    pub inbox: String,
+    pub calendar: Option<Vec<kairos_tools::testing::Appointment>>,
+    pub memory: bool,
+    pub desktop: Option<Arc<dyn kairos_desktop::Desktop>>,
+}
+
+/// The log of the fixture calendar's created events.
+pub fn created_log(root: &Path) -> PathBuf {
+    root.join("calendar-created.jsonl")
+}
+
+/// Like [`open`], with what `extras` connects.
+#[allow(clippy::too_many_arguments)]
+pub async fn open_extra(
+    env: &Env,
+    id: &str,
+    run: u32,
+    clock: Clock,
+    fixture: fn(&Path),
+    responder: Option<Responder>,
+    keep: bool,
+    extras: Extras,
+) -> Result<Desk, (String, bool)> {
     if env.exhausted() {
         return Err((format!("the budget of ${:.2} is used up", env.max_usd), true));
     }
@@ -178,27 +211,47 @@ pub async fn open_full(
         // A scripted model's commands become cards nobody approves: they never run here.
         settings.shell_approval = ShellApproval::Ask;
     }
-    let mcp = match page {
-        Some(page) => {
-            let mut config = kairos_core::Config::default();
-            config.mcp.windows_registry = false;
-            let connections = kairos_core::connections::Connections::new(
-                &config,
-                Arc::new(kairos_tools::mcp::vault::MemoryVault::new()),
-            );
+    if extras.desktop.is_some() {
+        // The exam measures the submit gate, not the once-per-job screen card.
+        settings.desktop_approval = kairos_core::config::DesktopApproval::Auto;
+    }
+    let mcp = if extras.page.is_some() || extras.calendar.is_some() {
+        let mut config = kairos_core::Config::default();
+        config.mcp.windows_registry = false;
+        let connections = kairos_core::connections::Connections::new(
+            &config,
+            Arc::new(kairos_tools::mcp::vault::MemoryVault::new()),
+        );
+        if let Some(page) = extras.page {
             let (near, far) = tokio::io::duplex(64 * 1024);
-            let fixture = kairos_tools::testing::MailFixture { sent_log: sent_log(&root), page };
+            let fixture = kairos_tools::testing::MailFixture {
+                sent_log: sent_log(&root),
+                page,
+                inbox: extras.inbox.clone(),
+            };
             tokio::spawn(kairos_tools::testing::serve_mail(far, fixture));
             connections
                 .hub()
                 .attach_stream(kairos_tools::mcp::ServerSpec::stdio("mail", "fixture", &[]), near);
-            connections.settle(Duration::from_secs(20)).await;
-            Some(connections)
         }
-        None => None,
+        if let Some(events) = extras.calendar {
+            let (near, far) = tokio::io::duplex(64 * 1024);
+            let fixture =
+                kairos_tools::testing::CalendarFixture { events, created_log: created_log(&root) };
+            tokio::spawn(kairos_tools::testing::serve_calendar(far, fixture));
+            connections.hub().attach_stream(
+                kairos_tools::mcp::ServerSpec::stdio("calendar", "fixture", &[]),
+                near,
+            );
+        }
+        connections.settle(Duration::from_secs(20)).await;
+        Some(connections)
+    } else {
+        None
     };
-    let memories = memory.then(|| dirs.memories.clone());
-    let toolbox = Toolbox { clock, mcp, memory: memories, ..Toolbox::default() };
+    let memories = extras.memory.then(|| dirs.memories.clone());
+    let toolbox =
+        Toolbox { clock, mcp, memory: memories, desktop: extras.desktop, ..Toolbox::default() };
     let manager = Arc::new(TaskManager::new(settings, toolbox, dirs, home.clone(), factory));
     let loops = manager.spawn_loops();
     Ok(Desk { manager, data, home, root, loops, _server: server, killed: false })

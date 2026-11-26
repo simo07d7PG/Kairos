@@ -122,6 +122,7 @@ fn fixture() -> Fixture {
         won_per_usd: 1400.0,
         desktop_approval: DesktopApproval::Ask,
         sensitive_windows: vec![],
+        submit_windows: Vec::new(),
         mcp_approval: Default::default(),
         mcp_default_approval: McpApproval::ReadOnly,
         mcp_timeout: Duration::from_secs(60),

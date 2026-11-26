@@ -115,7 +115,7 @@ export function Quick() {
   if (!token) {
     return (
       <main className="quick quick-gate">
-        <p>접근 토큰이 없습니다. Kairos 앱을 다시 시작하세요.</p>
+        <p>접근 토큰이 없어요. Kairos 앱을 다시 시작해 주세요.</p>
       </main>
     );
   }

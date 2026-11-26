@@ -28,13 +28,19 @@ pub fn oauth_key(server: &str) -> String {
     format!("mcp/{server}/oauth")
 }
 
+/// Key of the client secret of a server whose OAuth client he registered himself (Google has no
+/// dynamic registration).
+pub fn oauth_client_key(server: &str) -> String {
+    format!("mcp/{server}/oauth-client")
+}
+
 /// Prefix of every key of a server.
 pub fn server_prefix(server: &str) -> String {
     format!("mcp/{server}/")
 }
 
 const NO_STORE: &str =
-    "이 PC에는 비밀 값을 안전하게 보관할 곳(자격 증명 관리자)이 없어 저장하지 않습니다.";
+    "이 PC에는 비밀 값을 안전하게 보관할 곳(자격 증명 관리자)이 없어 저장하지 않아요.";
 
 /// A machine without a credential store: nothing can be kept.
 pub struct NoVault;

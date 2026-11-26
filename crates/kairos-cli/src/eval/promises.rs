@@ -323,7 +323,7 @@ pub async fn e13(env: &Env, run: u32) -> RunRecord {
     let mut noise_left = noise.iter();
     for (n, day) in E13_DAYS.iter().enumerate() {
         let morning = at(&format!("{day}T09:00:00+09:00"));
-        desk.manager.presence_at(morning);
+        desk.manager.presence_at(morning).await;
         settle(&desk).await;
         let today = if n == 0 { 4 } else { 3 };
         for name in noise_left.by_ref().take(today) {

@@ -55,12 +55,24 @@ pub fn resolve_server(server: &McpServerConfig, vault: &dyn Vault) -> ServerSpec
         }
         None => Transport::Stdio { command: server.command.clone(), args: server.args.clone() },
     };
+    // His own OAuth client: the id is in the config, the secret in the store.
+    let oauth_client = server.oauth_client_id.as_ref().filter(|_| server.oauth).map(|id| {
+        let secret = match vault.get(&vault::oauth_client_key(&server.name)) {
+            Ok(secret) => secret,
+            Err(error) => {
+                tracing::warn!(server = %server.name, %error, "cannot read a secret");
+                None
+            }
+        };
+        mcp::oauth::Client { id: id.clone(), secret, scopes: server.oauth_scopes.clone() }
+    });
     ServerSpec {
         name: server.name.clone(),
         transport,
         env,
         source: ServerSource::Config,
         oauth: server.oauth,
+        oauth_client,
         enabled: server.enabled,
         disabled_tools: server.disabled_tools.iter().cloned().collect(),
     }
@@ -210,6 +222,7 @@ impl Connections {
             .chain(server.secret_headers.iter().map(|name| vault::header_key(&server.name, name)))
             .collect();
         keys.push(vault::oauth_key(&server.name));
+        keys.push(vault::oauth_client_key(&server.name));
         for key in keys {
             if let Err(error) = self.vault.delete(&key) {
                 tracing::warn!(server = %server.name, %error, "cannot remove a stored secret");

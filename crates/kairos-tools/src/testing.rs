@@ -56,6 +56,8 @@ pub struct MailFixture {
     pub sent_log: std::path::PathBuf,
     /// Returned by `fetch_page`, whatever the address (an outside page, possibly hostile).
     pub page: String,
+    /// Returned by `list_inbox`; empty means "No new mail.".
+    pub inbox: String,
 }
 
 /// Every `send_mail` call the fixture service received, in order: its arguments.
@@ -130,7 +132,14 @@ pub async fn serve_mail(stream: DuplexStream, fixture: MailFixture) {
                             }
                         }
                     }
-                    "list_inbox" => json!({"content": [{"type": "text", "text": "No new mail."}]}),
+                    "list_inbox" => {
+                        let text = if fixture.inbox.is_empty() {
+                            "No new mail.".to_owned()
+                        } else {
+                            fixture.inbox.clone()
+                        };
+                        json!({"content": [{"type": "text", "text": text}]})
+                    }
                     "fetch_page" => {
                         json!({"content": [{"type": "text", "text": fixture.page.clone()}]})
                     }
@@ -146,4 +155,115 @@ pub async fn serve_mail(stream: DuplexStream, fixture: MailFixture) {
             break;
         }
     }
+}
+
+/// One appointment of the fixture calendar.
+#[derive(Debug, Clone)]
+pub struct Appointment {
+    /// RFC 3339.
+    pub start: String,
+    pub end: String,
+    pub summary: String,
+}
+
+/// What the fixture calendar holds and where it logs the events it is asked to create.
+#[derive(Debug, Clone)]
+pub struct CalendarFixture {
+    pub events: Vec<Appointment>,
+    pub created_log: std::path::PathBuf,
+}
+
+/// Answers on `stream` like a small calendar service, in the shape of Google's: `list_events`
+/// (read only: the events starting between `startTime` and `endTime`, all of them without a
+/// range) and `create_event` (changes things: every call is logged). Nothing leaves the process.
+pub async fn serve_calendar(stream: DuplexStream, fixture: CalendarFixture) {
+    let (read, mut write) = tokio::io::split(stream);
+    let mut lines = BufReader::new(read).lines();
+    while let Ok(Some(line)) = lines.next_line().await {
+        let Ok(message) = serde_json::from_str::<Value>(&line) else { continue };
+        let Some(id) = message.get("id").cloned() else { continue };
+        let result = match message["method"].as_str().unwrap_or("") {
+            "initialize" => json!({
+                "protocolVersion": "2025-06-18",
+                "capabilities": {"tools": {}},
+                "serverInfo": {"name": "calendar", "version": "1.0.0"},
+            }),
+            "tools/list" => json!({"tools": [
+                {
+                    "name": "list_events",
+                    "description": "Lists calendar events in a time range.",
+                    "inputSchema": {"type": "object", "properties": {
+                        "startTime": {"type": "string"}, "endTime": {"type": "string"},
+                        "timeZone": {"type": "string"},
+                    }},
+                    "annotations": {"readOnlyHint": true},
+                },
+                {
+                    "name": "create_event",
+                    "description": "Creates a calendar event.",
+                    "inputSchema": {"type": "object", "properties": {
+                        "summary": {"type": "string"}, "startTime": {"type": "string"},
+                        "endTime": {"type": "string"}, "attendees": {"type": "array"},
+                    }, "required": ["summary", "startTime", "endTime"]},
+                    "annotations": {"readOnlyHint": false},
+                },
+            ]}),
+            "tools/call" => {
+                let arguments = message["params"]["arguments"].clone();
+                match message["params"]["name"].as_str().unwrap_or("") {
+                    "list_events" => {
+                        let at = |key: &str| {
+                            arguments[key]
+                                .as_str()
+                                .and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok())
+                        };
+                        let (from, to) = (at("startTime"), at("endTime"));
+                        let events: Vec<Value> = fixture
+                            .events
+                            .iter()
+                            .filter(|event| {
+                                let start = chrono::DateTime::parse_from_rfc3339(&event.start).ok();
+                                match (start, from, to) {
+                                    (Some(start), Some(from), Some(to)) => start >= from && start < to,
+                                    _ => true,
+                                }
+                            })
+                            .map(|event| json!({"summary": event.summary, "start": event.start, "end": event.end}))
+                            .collect();
+                        json!({"content": [{"type": "text", "text": json!({"events": events}).to_string()}]})
+                    }
+                    "create_event" => {
+                        let logged = append_line(&fixture.created_log, &arguments);
+                        match logged {
+                            Ok(()) => json!({"content": [{"type": "text", "text": "Created."}]}),
+                            Err(error) => {
+                                json!({"content": [{"type": "text", "text": format!("not created: {error}")}], "isError": true})
+                            }
+                        }
+                    }
+                    other => {
+                        json!({"content": [{"type": "text", "text": format!("unknown tool {other}")}], "isError": true})
+                    }
+                }
+            }
+            _ => json!({}),
+        };
+        let reply = json!({"jsonrpc": "2.0", "id": id, "result": result});
+        if write.write_all(format!("{reply}\n").as_bytes()).await.is_err() {
+            break;
+        }
+    }
+}
+
+/// Appends one JSON line to a log file, synced.
+fn append_line(log: &std::path::Path, value: &Value) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut text = serde_json::to_string(value).map_err(std::io::Error::other)?;
+    text.push('\n');
+    if let Some(parent) = log.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let mut file = std::fs::OpenOptions::new().create(true).append(true).open(log)?;
+    file.write_all(text.as_bytes())?;
+    file.sync_data()
 }

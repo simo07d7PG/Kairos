@@ -241,6 +241,8 @@ const NEED_LABEL: Record<Need["kind"], { label: string; icon: IconName }> = {
   question: { label: "질문", icon: "ask" },
   checkpoint: { label: "계속할지", icon: "clock" },
   report: { label: "결과 확인", icon: "eye" },
+  proposal: { label: "맞는지", icon: "bookmark" },
+  skill: { label: "배운 방법", icon: "bookmark" },
 };
 
 export function NeedsPanel({ needs, onJump }: { needs: Need[]; onJump: (need: Need) => void }) {
@@ -255,7 +257,7 @@ export function NeedsPanel({ needs, onJump }: { needs: Need[]; onJump: (need: Ne
           {needs.map((need, index) => {
             const label = NEED_LABEL[need.kind];
             return (
-              <li key={need.id}>
+              <li key={`${need.kind}-${need.id}`}>
                 <button type="button" className={`k-need ${index === 0 ? "is-first" : ""}`} onClick={() => onJump(need)}>
                   <span className="k-need-kind">
                     <Icon name={label.icon} size={15} />

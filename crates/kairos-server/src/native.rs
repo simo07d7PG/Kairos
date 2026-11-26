@@ -81,7 +81,7 @@ impl FolderPicker for SystemFolderPicker {
 
     #[cfg(not(windows))]
     fn pick(&self, _start: Option<&Path>) -> Result<Option<PathBuf>, String> {
-        Err("이 PC에서는 폴더 선택 창을 쓸 수 없습니다.".to_owned())
+        Err("이 PC에서는 폴더 선택 창을 쓸 수 없어요.".to_owned())
     }
 }
 

@@ -20,6 +20,7 @@ pub mod prompt;
 pub mod recall;
 pub mod recommended;
 pub mod rules;
+pub mod secretary;
 pub mod secrets;
 pub mod security;
 pub mod session;

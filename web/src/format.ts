@@ -91,8 +91,8 @@ export function serverToolLabel(name: string): string {
 }
 
 const WAITING_LABEL: Record<string, string> = {
-  "you are using the mouse or keyboard": "마우스·키보드를 쓰고 계셔서 잠시 기다립니다",
-  "another task is using the screen": "다른 업무가 화면을 쓰는 중이라 기다립니다",
+  "you are using the mouse or keyboard": "마우스·키보드를 쓰고 계셔서 잠시 기다려요",
+  "another task is using the screen": "다른 일이 화면을 쓰는 중이라 기다려요",
 };
 
 export function waitingLabel(reason: string): string {
@@ -102,7 +102,7 @@ export function waitingLabel(reason: string): string {
 /** Translates approval actions the server describes in English. */
 export function actionLabel(action: string): string {
   if (action === "Look at the screen and use the mouse and keyboard for this task") {
-    return "이 업무에서 화면을 보고 마우스·키보드를 사용합니다";
+    return "이 일에서 화면을 보고 마우스·키보드를 써요";
   }
   return action;
 }

@@ -22,12 +22,14 @@ import {
   dayKey,
   dayLabel,
   doingOf,
+  headline,
   jobAnchor,
   jobLines,
   needsLook,
   outcomeLabel,
   outcomeOf,
   reportAnchor,
+  wordAnchor,
   type Message,
 } from "./threadView";
 import type { Item, Step } from "./timeline";
@@ -63,6 +65,8 @@ export interface ThreadActions {
   cancelRemembered: (id: string) => void;
   /** His word on a line the daily consolidation proposed. */
   answerProposal: (id: number, accept: boolean) => void;
+  /** [저장] or not on a skill drafted after a long job. */
+  answerSkillDraft: (id: number, save: boolean) => void;
   /** Opens the 기억 tab, to correct a line. */
   openMemory: () => void;
   /** Opens 서랍 › 연결. */
@@ -298,6 +302,13 @@ export function Thread({ messages, state, hasMore, loadingOlder, onLoadOlder, da
           </Slot>,
         );
         break;
+      case "skill":
+        nodes.push(
+          <Slot key={message.key}>
+            <SkillDraftCard message={message} onAnswer={(save) => actions.answerSkillDraft(message.id, save)} />
+          </Slot>,
+        );
+        break;
       case "review":
         nodes.push(
           <Slot key={message.key}>
@@ -489,6 +500,7 @@ function ReturnedLine({ message }: { message: Extract<Message, { kind: "returned
   if (message.due > 0) causes.push(`오늘 약속 ${message.due}`);
   if (message.held > 0) causes.push(`보관한 지 30일 넘은 것 ${message.held}`);
   if (message.kept > 0) causes.push(`기다린 소식 ${message.kept}`);
+  if (message.calendar) causes.push("오늘 일정");
   if (message.newFiles > 0) causes.push(`새 파일 ${message.newFiles}`);
   return (
     <p className="k-returned" role="note">
@@ -577,7 +589,7 @@ function ProposalCard({ message, onAnswer }: { message: Extract<Message, { kind:
     );
   }
   return (
-    <div className="k-ask is-open is-proposal" role="group" aria-label="맞는지 봐 주세요">
+    <div id={wordAnchor("proposal", message.id)} className="k-ask is-open is-proposal" role="group" aria-label="맞는지 봐 주세요">
       <p className="k-kind">
         <Icon name="bookmark" size={16} />
         이렇게 이해했는데 맞나요?
@@ -592,6 +604,49 @@ function ProposalCard({ message, onAnswer }: { message: Extract<Message, { kind:
         </button>
         <button type="button" className="k-btn" onClick={() => onAnswer(false)}>
           틀렸어
+        </button>
+      </div>
+    </div>
+  );
+}
+
+/** A skill drafted after a long job: nothing is kept until he presses 저장. */
+function SkillDraftCard({ message, onAnswer }: { message: Extract<Message, { kind: "skill" }>; onAnswer: (save: boolean) => void }) {
+  const [open, setOpen] = useState(false);
+  if (message.answer !== null) {
+    return (
+      <p className="k-jobline">
+        <Icon name="bookmark" size={14} />
+        <span>
+          {message.answer ? "배운 방법으로 저장했어요" : "저장하지 않았어요"}: ‘{message.description}’
+        </span>
+        <time className="num">{clock(message.at)}</time>
+      </p>
+    );
+  }
+  return (
+    <div id={wordAnchor("skill", message.id)} className="k-ask is-open is-proposal" role="group" aria-label="배운 방법 저장">
+      <p className="k-kind">
+        <Icon name="bookmark" size={16} />
+        이 방법을 배워 둘까요?
+        {message.jobTitle && <span className="k-kind-sub">{headline(message.jobTitle, 28)}</span>}
+        <time className="num">{clock(message.at)}</time>
+      </p>
+      <p className="k-ask-text">{message.description}</p>
+      <p className="k-meta">
+        이 일은 {message.turns}단계가 걸렸어요. 저장하시면 다음에 비슷한 일을 할 때 이 순서대로 해요.
+        {message.replaces && " 같은 이름의 배운 방법을 고쳐 써요(예전 내용은 이력에 남아요)."}
+      </p>
+      <button type="button" className="k-link" aria-expanded={open} onClick={() => setOpen((value) => !value)}>
+        {open ? "접기" : "내용 보기"}
+      </button>
+      {open && <pre className="k-raw">{message.content}</pre>}
+      <div className="k-acts">
+        <button type="button" className="k-btn is-primary" onClick={() => onAnswer(true)}>
+          저장
+        </button>
+        <button type="button" className="k-btn" onClick={() => onAnswer(false)}>
+          안 해요
         </button>
       </div>
     </div>

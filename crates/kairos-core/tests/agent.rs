@@ -112,6 +112,7 @@ fn fixture() -> Fixture {
         won_per_usd: 1400.0,
         desktop_approval: DesktopApproval::AskOnce,
         sensitive_windows: vec!["Bitwarden".to_owned()],
+        submit_windows: Vec::new(),
         mcp_approval: Default::default(),
         mcp_default_approval: McpApproval::ReadOnly,
         mcp_timeout: Duration::from_secs(60),
@@ -1007,7 +1008,14 @@ async fn a_saved_skill_is_listed_and_viewable_in_later_tasks() {
     let first_opener = opener_text(&requests[0].body);
     assert!(first_opener.contains("# Saved skills\nNone yet."), "{first_opener}");
     assert_eq!(tool_results(&requests[1].body)[0]["content"], "Saved skill `weekly-report`.");
-    assert!(host.approvals().is_empty(), "nothing outside was read, so no approval");
+    // A skill is kept only on his yes: each save is a card, never remembered.
+    let approvals = host.approvals();
+    assert_eq!(approvals.len(), 2, "{approvals:?}");
+    assert!(
+        approvals
+            .iter()
+            .all(|a| a.reasons == ["every skill change needs approval"] && a.offer.is_none())
+    );
     assert!(host.events().iter().any(|e| e.contains("ToolStarted { name: \"skill\", summary: \"save weekly-report\" }")));
 
     let file = fixture.dirs.skills.join("weekly-report/SKILL.md");

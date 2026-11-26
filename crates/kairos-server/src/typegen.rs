@@ -42,6 +42,7 @@ use crate::{
     security_api::{
         Location, OpenChange, ResolveBody, SecurityEvent, SecurityInfo, SecurityView, TokenInfo,
     },
+    skill_drafts::DraftBody,
     telegram::{
         PairBody as TelegramPairBody, PairedView, PairingView, TelegramView,
         TestCard as TelegramTestCard, TokenBody as TelegramTokenBody,
@@ -149,6 +150,7 @@ fn render() -> String {
         EditLineBody::decl(&cfg),
         RestoreLineBody::decl(&cfg),
         ProposalBody::decl(&cfg),
+        DraftBody::decl(&cfg),
         OnboardingView::decl(&cfg),
         FileText::decl(&cfg),
         SkillFile::decl(&cfg),

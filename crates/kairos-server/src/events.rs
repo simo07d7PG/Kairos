@@ -304,6 +304,9 @@ pub enum TaskEvent {
         #[serde(default)]
         #[cfg_attr(test, ts(type = "number"))]
         new_files: usize,
+        /// His connected calendar has entries today.
+        #[serde(default)]
+        calendar: bool,
     },
     /// Something kept about the owner: `added` or `replaced` by Kairos (shown with a way to take
     /// it back), `cancelled`, `edited` or `forgotten` by him. Drawn from the stored line.
@@ -345,6 +348,27 @@ pub enum TaskEvent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[cfg_attr(test, ts(optional = nullable))]
         line: Option<String>,
+    },
+    /// After a long job, a skill the model drafted; nothing is kept until he presses [저장].
+    SkillDraft {
+        #[cfg_attr(test, ts(type = "number"))]
+        id: u64,
+        name: String,
+        description: String,
+        content: String,
+        /// The job's tool turns.
+        #[cfg_attr(test, ts(type = "number"))]
+        turns: usize,
+        /// A skill of that name exists and would be replaced (its history keeps it).
+        #[serde(default)]
+        replaces: bool,
+    },
+    /// He kept a drafted skill, or not.
+    SkillDraftResolved {
+        #[cfg_attr(test, ts(type = "number"))]
+        id: u64,
+        saved: bool,
+        name: String,
     },
     /// Onboarding: "제가 이해한 대표님", the profile as it stands, each line to confirm or correct,
     /// and what Kairos cannot see yet.

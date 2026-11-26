@@ -152,15 +152,23 @@ impl TaskManager {
         if !self.memory_on() || !recall::worth_recalling(text) {
             return Vec::new();
         }
-        let mut docs = self.thread().docs(before);
-        docs.retain(|doc| current.is_none() || doc.seq != current);
+        // The thread is indexed once per entry; the journal and the notes are read afresh.
+        let mut docs = self.thread().indexed(before);
+        docs.retain(|indexed| current.is_none() || indexed.doc.seq != current);
         docs.extend(
             recall::records(&self.dirs().root, Some(&self.dirs().memories))
                 .into_iter()
-                .filter(|doc| !doc.outside),
+                .filter(|doc| !doc.outside)
+                .map(|doc| std::sync::Arc::new(recall::Indexed::new(doc))),
         );
         let toolbox = self.toolbox();
-        let hits = recall::search(&docs, text, toolbox.clock.now(), recall::AUTO, None);
+        let hits = recall::search_indexed(
+            docs.iter().map(|indexed| indexed.as_ref()),
+            text,
+            toolbox.clock.now(),
+            recall::AUTO,
+            None,
+        );
         if hits.is_empty() {
             return Vec::new();
         }

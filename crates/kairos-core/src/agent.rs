@@ -20,8 +20,8 @@ pub use plan::{PlanStatus, PlanStep};
 pub use report::{Mismatch, MismatchKind, ReportStatus, WorkReport, edited_paths};
 pub use screens::{DIR as SCREENS_DIR, MAX_KEPT as MAX_SCREENS};
 pub use tools::{
-    ApprovedRun, RECALL_TOOL, REMEMBER_TOOL, START_JOB_TOOL, TELL_JOB_TOOL, builtin_tool_names,
-    run_approved,
+    ApprovedRun, DECLARE_TOOL, RECALL_TOOL, REMEMBER_TOOL, START_JOB_TOOL, TELL_JOB_TOOL,
+    builtin_tool_names, run_approved,
 };
 
 use std::{
@@ -73,6 +73,8 @@ pub struct Settings {
     pub won_per_usd: f64,
     pub desktop_approval: DesktopApproval,
     pub sensitive_windows: Vec<String>,
+    /// Mail, messengers and browsers: Enter or Ctrl+Enter there waits for a card.
+    pub submit_windows: Vec<String>,
     /// Approval mode per configured MCP server.
     pub mcp_approval: BTreeMap<String, McpApproval>,
     /// Approval mode for servers not in `mcp_approval` (the Windows registry).
@@ -129,6 +131,7 @@ impl Settings {
             won_per_usd: config.budget.won_per_usd,
             desktop_approval: config.policy.desktop,
             sensitive_windows: config.policy.sensitive_windows.clone(),
+            submit_windows: config.policy.submit_windows.clone(),
             mcp_approval: config.mcp.servers.iter().map(|s| (s.name.clone(), s.approval)).collect(),
             mcp_default_approval: config.mcp.windows_registry_approval,
             mcp_timeout: Duration::from_secs(config.tools.mcp_timeout_secs),
@@ -353,6 +356,12 @@ pub trait Host: Sync {
     /// Asked at the top of every turn of a job: the owner paused it. The run then ends at this
     /// safe point, between turns, and can be continued from its transcript.
     fn pause_requested(&self) -> bool {
+        false
+    }
+
+    /// The run was started while the owner was not asking (a promise came due, a watched place
+    /// changed): it never uses the screen.
+    fn unattended(&self) -> bool {
         false
     }
 }
@@ -1146,6 +1155,24 @@ pub async fn handoff(
     messages: Vec<Message>,
     pin: Option<(usize, usize)>,
 ) -> Result<(String, f64), AgentError> {
+    ask_once(client, settings, toolbox, dirs, messages, prompt::HANDOFF_REQUEST, pin, Lane::Desk)
+        .await
+}
+
+/// One request at the end of a conversation, on the same prefix (tools, system prompt), asking
+/// `request` and returning the text of the answer and its cost. Nothing is stored and no tool
+/// runs: the harness reads the answer (a handoff note, a skill draft).
+#[allow(clippy::too_many_arguments)]
+pub async fn ask_once(
+    client: &Client,
+    settings: &Settings,
+    toolbox: &Toolbox,
+    dirs: &DataDirs,
+    messages: Vec<Message>,
+    request: &str,
+    pin: Option<(usize, usize)>,
+    lane: Lane,
+) -> Result<(String, f64), AgentError> {
     let model = models::find(&settings.model);
     if !model.serves() {
         return Err(AgentError::UnsupportedModel(settings.model.clone()));
@@ -1155,11 +1182,11 @@ pub async fn handoff(
     let tool_definitions =
         tools::definitions(settings, &model, toolbox, offered, mcp_snapshot.as_ref());
     let system = prompt::system_prompt();
-    let messages = prepare_resume(messages, Some(prompt::HANDOFF_REQUEST), Vec::new());
+    let messages = prepare_resume(messages, Some(request), Vec::new());
     let request = build_request(
         settings,
         &model,
-        &Prefix { system: &system, tools: &tool_definitions, pin, lane: Lane::Desk },
+        &Prefix { system: &system, tools: &tool_definitions, pin, lane },
         messages,
         true,
     );

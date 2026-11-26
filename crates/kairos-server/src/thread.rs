@@ -63,6 +63,13 @@ pub struct Said {
     pub text: String,
 }
 
+#[derive(Default)]
+struct RecallIndex {
+    /// Entries up to this one are indexed.
+    upto: u64,
+    docs: Vec<std::sync::Arc<recall::Indexed>>,
+}
+
 struct Inner {
     entries: Vec<ThreadEntry>,
     /// The text or thinking the desk is streaming; written when it ends.
@@ -73,6 +80,9 @@ struct Inner {
 pub struct ThreadStore {
     dir: PathBuf,
     inner: Mutex<Inner>,
+    /// The written entries in words, their terms counted once, for the recall of every message:
+    /// the thread only grows, so only new entries are indexed (`docs` grows with it).
+    index: Mutex<RecallIndex>,
     live: broadcast::Sender<ThreadEntry>,
     /// Where an entry's time comes from: the toolbox's clock, fixed in tests.
     clock: Clock,
@@ -110,6 +120,7 @@ impl ThreadStore {
         Self {
             dir,
             inner: Mutex::new(Inner { entries, open: None, next }),
+            index: Mutex::new(RecallIndex::default()),
             live: broadcast::channel(LIVE_BUFFER).0,
             clock,
         }
@@ -275,6 +286,7 @@ impl ThreadStore {
                 | (Speaker::Host, TaskEvent::Promise { .. })
                 | (_, TaskEvent::Returned { .. })
                 | (_, TaskEvent::Proposal { .. })
+                | (_, TaskEvent::SkillDraft { .. })
                 | (_, TaskEvent::Review { .. })
                 | (_, TaskEvent::Offer { .. })
                 | (_, TaskEvent::Tamper { .. }) => last = Some(None),
@@ -302,25 +314,41 @@ impl ThreadStore {
 
     /// The thread's messages as records `recall` searches, those before entry `before` only
     /// (the ones after it are in the session already).
+    /// The written entries as indexed records (entries before `before` only), indexing what was
+    /// written since the last call. The entry the desk is still streaming is left out.
+    pub fn indexed(&self, before: Option<u64>) -> Vec<std::sync::Arc<recall::Indexed>> {
+        let mut index = self.index.lock().unwrap_or_else(PoisonError::into_inner);
+        let (fresh, last): (Vec<recall::Doc>, Option<u64>) = {
+            let inner = self.lock();
+            let fresh = inner
+                .entries
+                .iter()
+                .filter(|entry| entry.seq > index.upto)
+                .filter_map(doc_of)
+                .collect();
+            (fresh, inner.entries.last().map(|entry| entry.seq))
+        };
+        if let Some(last) = last {
+            index.upto = index.upto.max(last);
+        }
+        index
+            .docs
+            .extend(fresh.into_iter().map(|doc| std::sync::Arc::new(recall::Indexed::new(doc))));
+        index
+            .docs
+            .iter()
+            .filter(|indexed| {
+                before.is_none_or(|before| indexed.doc.seq.is_some_and(|seq| seq < before))
+            })
+            .cloned()
+            .collect()
+    }
+
     pub fn docs(&self, before: Option<u64>) -> Vec<recall::Doc> {
         self.all()
             .iter()
             .filter(|entry| before.is_none_or(|before| entry.seq < before))
-            .filter_map(|entry| {
-                let said = said_of(entry)?;
-                let who = match (&entry.from, said.who) {
-                    (Speaker::Job, _) => "job",
-                    (_, who) => who,
-                };
-                Some(recall::Doc {
-                    kind: recall::Kind::Thread,
-                    cite: format!("thread #{}, {who}", entry.seq),
-                    at: chrono::DateTime::parse_from_rfc3339(&entry.at).ok(),
-                    text: said.text,
-                    outside: false,
-                    seq: Some(entry.seq),
-                })
-            })
+            .filter_map(doc_of)
             .collect()
     }
 }
@@ -332,6 +360,23 @@ fn window_of(inner: &Inner, before: Option<u64>, limit: usize) -> (Vec<ThreadEnt
     }
     let start = all.len().saturating_sub(limit.max(1));
     (all[start..].iter().map(|entry| (*entry).clone()).collect(), start > 0)
+}
+
+/// An entry in words as a record for `recall`.
+fn doc_of(entry: &ThreadEntry) -> Option<recall::Doc> {
+    let said = said_of(entry)?;
+    let who = match (&entry.from, said.who) {
+        (Speaker::Job, _) => "job",
+        (_, who) => who,
+    };
+    Some(recall::Doc {
+        kind: recall::Kind::Thread,
+        cite: format!("thread #{}, {who}", entry.seq),
+        at: chrono::DateTime::parse_from_rfc3339(&entry.at).ok(),
+        text: said.text,
+        outside: false,
+        seq: Some(entry.seq),
+    })
 }
 
 fn said_of(entry: &ThreadEntry) -> Option<Said> {
@@ -384,6 +429,23 @@ mod tests {
             steered: false,
             via: None,
         }
+    }
+
+    #[test]
+    fn the_recall_index_grows_with_the_thread_and_leaves_the_open_text_out() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let thread = ThreadStore::load(dir.path(), kairos_core::testing::clock());
+        thread.append(Speaker::Owner, None, said("한빛상사 견적서 보내줘"));
+        assert_eq!(thread.indexed(None).len(), 1);
+        thread.append(Speaker::Desk, None, TaskEvent::Text { text: "네, 보낼게요".to_owned() });
+        assert_eq!(thread.indexed(None).len(), 1, "the desk is still saying it");
+        thread.append(Speaker::Owner, None, said("세무사님께도"));
+        let cites: Vec<String> = thread.indexed(None).iter().map(|i| i.doc.cite.clone()).collect();
+        assert_eq!(cites, ["thread #1, owner", "thread #2, Kairos", "thread #3, owner"]);
+        assert_eq!(thread.indexed(Some(3)).len(), 2);
+        let docs = thread.docs(None);
+        let fresh: Vec<&str> = docs.iter().map(|d| d.cite.as_str()).collect();
+        assert_eq!(fresh, cites, "the index says what a fresh read says");
     }
 
     #[test]

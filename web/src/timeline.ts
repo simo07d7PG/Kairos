@@ -106,7 +106,7 @@ export function apply(timeline: Timeline, event: TaskEvent): Timeline {
     case "screens_dropped":
       items.push({
         kind: "notice",
-        text: `저장 한도를 넘어 오래된 화면 ${event.count}장을 지웠습니다. 목록의 앞쪽 화면은 열리지 않을 수 있습니다.`,
+        text: `저장 한도를 넘어 오래된 화면 ${event.count}장을 지웠어요. 목록 앞쪽의 화면은 열리지 않을 수 있어요.`,
       });
       break;
     case "plan": {
@@ -184,7 +184,7 @@ export function apply(timeline: Timeline, event: TaskEvent): Timeline {
       }
       break;
     case "resumed":
-      items.push({ kind: "notice", text: "이어서 진행합니다." });
+      items.push({ kind: "notice", text: "이어서 할게요." });
       break;
     case "user_message":
       items.push({ kind: "user", text: event.text, attachments: event.attachments ?? [], steered: event.steered ?? false });

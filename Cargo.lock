@@ -2801,6 +2801,7 @@ dependencies = [
  "anyhow",
  "chrono",
  "clap",
+ "image",
  "kairos-core",
  "kairos-desktop",
  "kairos-llm",

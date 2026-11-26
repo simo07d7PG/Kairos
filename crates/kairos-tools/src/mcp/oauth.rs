@@ -9,7 +9,7 @@ use std::{net::Ipv4Addr, sync::Arc, time::Duration};
 
 use rmcp::transport::auth::{
     AuthError, AuthorizationCallback, AuthorizationManager, AuthorizationRequest,
-    AuthorizationSession, CredentialStore, StoredCredentials,
+    AuthorizationSession, CredentialStore, OAuthClientConfig, StoredCredentials,
 };
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -17,6 +17,38 @@ use tokio::{
 };
 
 use super::vault::{Vault, oauth_key};
+
+/// An OAuth client he registered himself, for servers whose authorization server has no
+/// dynamic registration (Google). The secret comes from the credential store and is never
+/// printed.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Client {
+    pub id: String,
+    pub secret: Option<String>,
+    /// Scopes to ask for; empty lets the server's metadata decide.
+    pub scopes: Vec<String>,
+}
+
+impl std::fmt::Debug for Client {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Client")
+            .field("id", &self.id)
+            .field("secret", &self.secret.as_ref().map(|_| "[set]"))
+            .field("scopes", &self.scopes)
+            .finish()
+    }
+}
+
+/// Puts his own client (with its secret, which token refresh needs) back on a manager that was
+/// restored from the stored sign-in.
+pub fn reuse_client(manager: &mut AuthorizationManager, client: &Client) -> Result<(), AuthError> {
+    let mut config = OAuthClientConfig::new(client.id.clone(), "http://127.0.0.1/callback")
+        .with_scopes(client.scopes.clone());
+    if let Some(secret) = &client.secret {
+        config = config.with_client_secret(secret.clone());
+    }
+    manager.configure_client(config)
+}
 
 /// Opens a web address in the user's browser.
 pub trait BrowserOpener: Send + Sync {
@@ -123,8 +155,8 @@ pub fn parse_redirect(port: u16, target: &str) -> Redirect {
     }
 }
 
-const PAGE_OK: &str = "<!doctype html><meta charset=\"utf-8\"><title>Kairos</title><body style=\"font-family:sans-serif;margin:3em\"><h2>로그인이 끝났습니다</h2><p>이 창을 닫고 Kairos로 돌아가세요.</p>";
-const PAGE_FAILED: &str = "<!doctype html><meta charset=\"utf-8\"><title>Kairos</title><body style=\"font-family:sans-serif;margin:3em\"><h2>로그인하지 못했습니다</h2><p>이 창을 닫고 Kairos에서 다시 시도하세요.</p>";
+const PAGE_OK: &str = "<!doctype html><meta charset=\"utf-8\"><title>Kairos</title><body style=\"font-family:sans-serif;margin:3em\"><h2>로그인이 끝났어요</h2><p>이 창을 닫고 Kairos로 돌아가 주세요.</p>";
+const PAGE_FAILED: &str = "<!doctype html><meta charset=\"utf-8\"><title>Kairos</title><body style=\"font-family:sans-serif;margin:3em\"><h2>로그인하지 못했어요</h2><p>이 창을 닫고 Kairos에서 다시 해 주세요.</p>";
 
 async fn respond(stream: &mut TcpStream, status: &str, body: &str) {
     let message = format!(
@@ -198,8 +230,8 @@ fn failed(error: impl std::fmt::Display) -> LoginError {
 }
 
 /// Signs in to the server at `url`: discovers the authorization server,
-/// registers, opens the browser and waits for the redirect on a loopback
-/// port, then exchanges the code. The tokens end up in `vault`.
+/// registers (or uses his own `client`), opens the browser and waits for the redirect on a
+/// loopback port, then exchanges the code. The tokens end up in `vault`.
 /// `on_url` is told the authorization address before the browser opens, so it
 /// can be shown when the browser does not open.
 pub async fn login(
@@ -209,6 +241,7 @@ pub async fn login(
     opener: &dyn BrowserOpener,
     timeout: Duration,
     on_url: &(dyn Fn(&str) + Send + Sync),
+    client: Option<&Client>,
 ) -> Result<(), LoginError> {
     let mut manager = manager_for(url, vault, server).await.map_err(failed)?;
     let resolution = manager.resolve_metadata().await.map_err(failed)?;
@@ -217,7 +250,16 @@ pub async fn login(
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.map_err(failed)?;
     let port = listener.local_addr().map_err(failed)?.port();
     let redirect_uri = format!("http://127.0.0.1:{port}/callback");
-    let request = AuthorizationRequest::new(redirect_uri).with_client_name("Kairos");
+    let mut request = AuthorizationRequest::new(redirect_uri).with_client_name("Kairos");
+    if let Some(client) = client {
+        request = request.with_preregistered_client(client.id.clone());
+        if let Some(secret) = &client.secret {
+            request = request.with_client_secret(secret.clone());
+        }
+        if !client.scopes.is_empty() {
+            request = request.with_scopes(client.scopes.iter().cloned());
+        }
+    }
     let session =
         AuthorizationSession::new(manager, request).await.map_err(|(_, error)| failed(error))?;
 

@@ -116,6 +116,7 @@ fn settings() -> Settings {
         won_per_usd: 1400.0,
         desktop_approval: DesktopApproval::AskOnce,
         sensitive_windows: Vec::new(),
+        submit_windows: Vec::new(),
         mcp_approval: Default::default(),
         mcp_default_approval: McpApproval::ReadOnly,
         mcp_timeout: Duration::from_secs(60),
@@ -242,7 +243,10 @@ async fn without_an_app_the_app_endpoints_say_they_are_not_supported() {
     ] {
         let (status, body) = api(&fixture.app, method, path, body).await;
         assert_eq!(status, StatusCode::NOT_IMPLEMENTED, "{path}");
-        assert!(body["error"].as_str().expect("message").contains("지원하지 않습니다"), "{body}");
+        assert!(
+            body["error"].as_str().expect("message").contains("Kairos 앱에서 해 주세요"),
+            "{body}"
+        );
     }
     let (_, info) = api(&fixture.app, "GET", "/api/info", None).await;
     assert_eq!(info["app"]["host"], "browser");
@@ -386,7 +390,7 @@ async fn dictation_waits_while_a_task_controls_the_screen() {
     let screen = held.expect("the screen is free");
     let (status, body) = api(&app, "POST", "/api/app/dictation", None).await;
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
-    assert!(body["error"].as_str().expect("message").contains("화면을 조작"), "{body}");
+    assert!(body["error"].as_str().expect("message").contains("화면을 쓰는 중"), "{body}");
     assert_eq!(fake.starts.load(Ordering::SeqCst), 0);
 
     drop(screen);

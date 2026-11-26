@@ -946,14 +946,27 @@ impl TaskManager {
                 _ => {}
             }
         }
+        // What of mail and calendar it can see, so it never guesses at what it cannot.
+        let secretary = self
+            .toolbox()
+            .mcp
+            .as_ref()
+            .map(|connections| kairos_core::secretary::find(&connections.snapshot()))
+            .unwrap_or_default();
+        lines.push(kairos_core::secretary::situation(&secretary));
         lines
     }
 
     // ----- jobs ---------------------------------------------------------------------------
 
     /// Opens a job for `goal` (see [`TaskManager::start_job`]) and says what the desk is told.
-    pub fn open_job(&self, goal: &str, done_when: &str) -> Result<String, TaskError> {
-        let (summary, ahead) = self.enqueue_job(goal, done_when)?;
+    pub fn open_job(
+        &self,
+        goal: &str,
+        done_when: &str,
+        unattended: bool,
+    ) -> Result<String, TaskError> {
+        let (summary, ahead) = self.enqueue_job(goal, done_when, unattended)?;
         let id = summary.id;
         Ok(if ahead == 0 {
             format!(
@@ -969,10 +982,15 @@ impl TaskManager {
     /// Opens a job for `goal`: it starts now if the lane is free, or waits in line. The opener
     /// is built from the thread when it starts.
     pub fn start_job(&self, goal: &str, done_when: &str) -> Result<TaskSummary, TaskError> {
-        Ok(self.enqueue_job(goal, done_when)?.0)
+        Ok(self.enqueue_job(goal, done_when, false)?.0)
     }
 
-    fn enqueue_job(&self, goal: &str, done_when: &str) -> Result<(TaskSummary, usize), TaskError> {
+    fn enqueue_job(
+        &self,
+        goal: &str,
+        done_when: &str,
+        unattended: bool,
+    ) -> Result<(TaskSummary, usize), TaskError> {
         let goal = goal.trim();
         if goal.is_empty() {
             return Err(TaskError::BadRequest("`goal` is empty.".to_owned()));
@@ -1019,8 +1037,12 @@ impl TaskManager {
             started_at: None,
             finished_at: None,
         };
-        let job =
-            JobState { queued_at: Some(now.to_rfc3339()), fresh: true, ..JobState::default() };
+        let job = JobState {
+            queued_at: Some(now.to_rfc3339()),
+            fresh: true,
+            unattended,
+            ..JobState::default()
+        };
         let entry = TaskEntry::new(
             TaskSnapshot {
                 task: summary.clone(),
@@ -1482,6 +1504,10 @@ impl TaskManager {
             (state.summary.id.clone(), state.summary.title.clone())
         };
         let finished = self.with_undo(finished, &id);
+        let status = match &finished {
+            TaskEvent::Finished { status, .. } => Some(*status),
+            _ => None,
+        };
         let note = wake_note(&id, &title, &finished);
         host::announce_event(&self.activity, &id, &title, &finished);
         self.journal_job(entry, &finished);
@@ -1493,6 +1519,9 @@ impl TaskManager {
             self.draw_decision(&card);
         }
         self.onboarding_job_ended(&id);
+        if let Some(status) = status {
+            self.draft_skill_soon(&id, status);
+        }
         self.wakes.push(WakeKind::JobReport { job: id, text: note });
         self.state_changed();
         self.start_next();

@@ -86,10 +86,61 @@ pub fn worth_recalling(text: &str) -> bool {
     distinct.len() >= 4
 }
 
+/// A record with its terms counted once, for being searched again and again (the thread, which
+/// only grows, is indexed once per entry instead of once per message).
+#[derive(Debug, Clone)]
+pub struct Indexed {
+    pub doc: Doc,
+    counts: HashMap<String, usize>,
+    length: usize,
+}
+
+impl Indexed {
+    pub fn new(doc: Doc) -> Self {
+        let (counts, length) = count(&doc.text);
+        Self { doc, counts, length }
+    }
+}
+
+fn count(text: &str) -> (HashMap<String, usize>, usize) {
+    let mut counts: HashMap<String, usize> = HashMap::new();
+    let list = terms(text);
+    let length = list.len();
+    for term in list {
+        *counts.entry(term).or_default() += 1;
+    }
+    (counts, length)
+}
+
 /// The records that best match `query`, best first, at most `depth.limit`, each covering at
 /// least `depth.min_coverage` of it. `range` keeps records from that span only.
 pub fn search<'a>(
     docs: &'a [Doc],
+    query: &str,
+    now: DateTime<FixedOffset>,
+    depth: Depth,
+    range: Option<(DateTime<Utc>, DateTime<Utc>)>,
+) -> Vec<Hit<'a>> {
+    let counted: Vec<(HashMap<String, usize>, usize)> =
+        docs.iter().map(|doc| count(&doc.text)).collect();
+    let pool = docs.iter().zip(&counted).map(|(doc, (counts, length))| (doc, counts, *length));
+    rank(pool, query, now, depth, range)
+}
+
+/// [`search`] over records indexed beforehand.
+pub fn search_indexed<'a>(
+    docs: impl IntoIterator<Item = &'a Indexed>,
+    query: &str,
+    now: DateTime<FixedOffset>,
+    depth: Depth,
+    range: Option<(DateTime<Utc>, DateTime<Utc>)>,
+) -> Vec<Hit<'a>> {
+    let pool = docs.into_iter().map(|indexed| (&indexed.doc, &indexed.counts, indexed.length));
+    rank(pool, query, now, depth, range)
+}
+
+fn rank<'a, 'b>(
+    pool: impl Iterator<Item = (&'a Doc, &'b HashMap<String, usize>, usize)>,
     query: &str,
     now: DateTime<FixedOffset>,
     depth: Depth,
@@ -102,21 +153,11 @@ pub fn search<'a>(
     if wanted.is_empty() {
         return Vec::new();
     }
-    let pool: Vec<(&Doc, HashMap<String, usize>, usize)> = docs
-        .iter()
-        .filter(|doc| match (range, doc.at) {
+    let pool: Vec<(&Doc, &HashMap<String, usize>, usize)> = pool
+        .filter(|(doc, _, _)| match (range, doc.at) {
             (Some((from, to)), Some(at)) => at >= from && at < to,
             (Some(_), None) => false,
             (None, _) => true,
-        })
-        .map(|doc| {
-            let mut counts: HashMap<String, usize> = HashMap::new();
-            let list = terms(&doc.text);
-            let length = list.len();
-            for term in list {
-                *counts.entry(term).or_default() += 1;
-            }
-            (doc, counts, length)
         })
         .collect();
     if pool.is_empty() {
@@ -358,5 +399,50 @@ mod tests {
         let hits = search(&docs, "한빛 담당이 누구야", now, DEEP, Some(day));
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].doc.cite, "note N1");
+    }
+}
+
+#[cfg(test)]
+mod cost {
+    use super::*;
+
+    #[test]
+    #[ignore = "a measurement, run by hand"]
+    fn search_cost_on_a_year_of_thread() {
+        let now = DateTime::parse_from_rfc3339("2026-11-25T14:32:00+09:00").expect("time");
+        let words = [
+            "견적",
+            "한빛상사",
+            "세무사",
+            "보고서",
+            "계약서",
+            "김 차장",
+            "11월",
+            "합계",
+            "거래처",
+            "다운로드",
+        ];
+        let docs: Vec<Doc> = (0..25_000)
+            .map(|n| Doc {
+                kind: Kind::Thread,
+                cite: format!("thread #{n}, owner"),
+                at: Some(now - chrono::Duration::minutes(n as i64 * 20)),
+                text: format!(
+                    "{}의 {} 건으로 {}에게 보낼 {} 정리를 부탁드려요. 지난번 {} 이야기도 같이요. 번호 {n}",
+                    words[n % 10], words[(n / 3) % 10], words[(n / 7) % 10], words[(n / 11) % 10], words[(n / 13) % 10]
+                ),
+                outside: false,
+                seq: Some(n as u64),
+            })
+            .collect();
+        let query = "지난주 한빛상사 견적서 어디 있어?";
+        let started = std::time::Instant::now();
+        let hits = search(&docs, query, now, AUTO, None);
+        eprintln!("25,000 docs, counted per search: {:?}, {} hits", started.elapsed(), hits.len());
+        let indexed: Vec<Indexed> = docs.iter().cloned().map(Indexed::new).collect();
+        let started = std::time::Instant::now();
+        let again = search_indexed(&indexed, query, now, AUTO, None);
+        eprintln!("25,000 docs, indexed once: {:?}, {} hits", started.elapsed(), again.len());
+        assert_eq!(hits.len(), again.len());
     }
 }

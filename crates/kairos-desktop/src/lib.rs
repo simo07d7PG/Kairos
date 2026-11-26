@@ -52,6 +52,17 @@ pub struct Screenshot {
     pub height: u32,
 }
 
+/// The control under a point, as UI Automation names it.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Element {
+    /// Its name (`보내기`, `Send`), trimmed; may be empty.
+    pub name: String,
+    /// Its control type (`Button`, `Hyperlink`, ...).
+    pub control: String,
+    /// Its automation id, when it has one.
+    pub id: String,
+}
+
 /// Handle to the user's desktop. Methods block; call them from a blocking
 /// thread.
 pub trait Desktop: Send + Sync {
@@ -81,6 +92,12 @@ pub trait Desktop: Send + Sync {
     /// screenshot pixels.
     fn ui_elements(&self, _limit: usize) -> Result<String, DesktopError> {
         Err(DesktopError::Unsupported)
+    }
+
+    /// The control at a point (screenshot pixels), or under the cursor when `at` is `None`:
+    /// what a click there would press. `None` when it cannot be read.
+    fn element_at(&self, _at: Option<(i64, i64)>) -> Option<Element> {
+        None
     }
 
     /// Title of the window in front.

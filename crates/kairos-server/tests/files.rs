@@ -135,6 +135,7 @@ fn settings() -> Settings {
         won_per_usd: 1400.0,
         desktop_approval: DesktopApproval::AskOnce,
         sensitive_windows: Vec::new(),
+        submit_windows: Vec::new(),
         mcp_approval: Default::default(),
         mcp_default_approval: McpApproval::ReadOnly,
         mcp_timeout: Duration::from_secs(60),
@@ -470,7 +471,7 @@ async fn without_a_dialog_the_endpoint_says_so() {
     assert_eq!(info["folder_dialog"], false);
     let (status, body) = api(&fixture.app, "POST", "/api/dialogs/folder", None).await;
     assert_eq!(status, StatusCode::NOT_IMPLEMENTED);
-    assert!(body["error"].as_str().expect("error").contains("직접 입력"));
+    assert!(body["error"].as_str().expect("error").contains("직접 넣어"));
 }
 
 #[tokio::test]

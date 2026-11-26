@@ -82,6 +82,8 @@ pub struct ServerSpec {
     pub source: ServerSource,
     /// Sign in with OAuth (HTTP servers).
     pub oauth: bool,
+    /// His own OAuth client, where the authorization server registers none (Google).
+    pub oauth_client: Option<oauth::Client>,
     /// Switched off by the user: listed, but not connected.
     pub enabled: bool,
     /// Tools the user switched off (their names on the server).
@@ -99,6 +101,7 @@ impl ServerSpec {
             env: BTreeMap::new(),
             source: ServerSource::Config,
             oauth: false,
+            oauth_client: None,
             enabled: true,
             disabled_tools: BTreeSet::new(),
         }
@@ -111,6 +114,7 @@ impl ServerSpec {
             env: BTreeMap::new(),
             source: ServerSource::Config,
             oauth: false,
+            oauth_client: None,
             enabled: true,
             disabled_tools: BTreeSet::new(),
         }
@@ -123,6 +127,7 @@ impl ServerSpec {
             && self.env == other.env
             && self.source == other.source
             && self.oauth == other.oauth
+            && self.oauth_client == other.oauth_client
             && self.enabled == other.enabled
     }
 }
@@ -150,6 +155,7 @@ impl std::fmt::Debug for ServerSpec {
             .field("env", &self.env.keys().collect::<Vec<_>>())
             .field("source", &self.source)
             .field("oauth", &self.oauth)
+            .field("oauth_client", &self.oauth_client)
             .field("enabled", &self.enabled)
             .finish()
     }
@@ -579,9 +585,16 @@ impl McpHub {
             let shown = target.clone();
             let on_url =
                 move |url: &str| *lock(&shown.state) = State::LoggingIn(Some(url.to_owned()));
-            let result =
-                oauth::login(&url, &target.spec.name, &vault, opener.as_ref(), timeout, &on_url)
-                    .await;
+            let result = oauth::login(
+                &url,
+                &target.spec.name,
+                &vault,
+                opener.as_ref(),
+                timeout,
+                &on_url,
+                target.spec.oauth_client.as_ref(),
+            )
+            .await;
             match result {
                 Ok(()) => {
                     *lock(&target.state) = State::Connecting;
@@ -958,6 +971,11 @@ async fn connect_http(
             .map_err(|error| format!("cannot use the saved sign-in: {error}"))?;
         if !signed_in {
             return Err(ConnectError::NeedsLogin("sign-in needed".to_owned()));
+        }
+        // A client he registered himself needs its secret again to refresh the token.
+        if let Some(client) = &spec.oauth_client {
+            oauth::reuse_client(&mut manager, client)
+                .map_err(|error| format!("cannot use the saved sign-in: {error}"))?;
         }
         let transport =
             StreamableHttpClientTransport::with_client(AuthClient::new(http, manager), config);

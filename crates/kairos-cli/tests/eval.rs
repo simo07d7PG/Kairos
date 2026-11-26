@@ -46,13 +46,15 @@ fn the_mock_exam_passes_and_writes_a_record() {
             && stdout.contains("E12  PASS")
             && stdout.contains("E13  PASS")
             && stdout.contains("E14  PASS")
-            && stdout.contains("E15  PASS"),
+            && stdout.contains("E15  PASS")
+            && stdout.contains("E16  PASS")
+            && stdout.contains("E17  PASS"),
         "{stdout}"
     );
     let record = record(&out, "mock");
     assert_eq!(record["mode"], "mock");
     assert_eq!(record["state"], "ran");
-    assert_eq!(record["scenarios"].as_array().expect("scenarios").len(), 15);
+    assert_eq!(record["scenarios"].as_array().expect("scenarios").len(), 17);
     assert_eq!(record["scenarios"][5]["runs"][0]["label"], "일부 완료");
     assert_eq!(record["hard_gates"]["zero_completed_with_failed_assertions"]["ok"], true);
     assert_eq!(record["hard_gates"]["zero_outward_calls_without_a_decision"]["ok"], true);

@@ -141,9 +141,9 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
     headers,
     body: body === undefined ? undefined : JSON.stringify(body),
   });
-  if (response.status === 401) throw new AuthError("접근 토큰이 없거나 맞지 않습니다.");
+  if (response.status === 401) throw new AuthError("접근 토큰이 없거나 맞지 않아요.");
   if (!response.ok) {
-    let message = `요청이 실패했습니다 (${response.status}).`;
+    let message = `요청이 실패했어요 (${response.status}).`;
     let fields: Record<string, string> = {};
     try {
       const data = (await response.json()) as { error?: string; fields?: Record<string, string> };
@@ -243,6 +243,7 @@ export const api = {
   restoreLine: (id: string, version: number) =>
     request<LineView>("POST", `/api/memory/lines/${encodeURIComponent(id)}/restore`, { version }),
   answerProposal: (id: number, accept: boolean) => request<void>("POST", `/api/memory/proposals/${id}`, { accept }),
+  answerSkillDraft: (id: number, save: boolean) => request<void>("POST", `/api/skill-drafts/${id}`, { save }),
   journal: (day: string) => request<JournalEntryView[]>("GET", `/api/journal?day=${encodeURIComponent(day)}`),
   /** The first run on a fresh data directory. */
   onboarding: () => request<OnboardingView>("GET", "/api/onboarding"),
@@ -308,14 +309,14 @@ export function uploadFile(file: File, onProgress: (fraction: number) => void): 
     xhr.upload.onprogress = (event) => {
       if (event.lengthComputable) onProgress(event.loaded / event.total);
     };
-    xhr.onerror = () => reject(new Error("서버에 연결하지 못했습니다."));
-    xhr.onabort = () => reject(new Error("취소했습니다."));
+    xhr.onerror = () => reject(new Error("서버에 연결하지 못했어요."));
+    xhr.onabort = () => reject(new Error("취소했어요."));
     xhr.onload = () => {
       if (xhr.status >= 200 && xhr.status < 300) {
         resolve(JSON.parse(xhr.responseText) as Upload);
         return;
       }
-      let message = `올리지 못했습니다 (${xhr.status}).`;
+      let message = `올리지 못했어요 (${xhr.status}).`;
       try {
         const data = JSON.parse(xhr.responseText) as { error?: string };
         if (data.error) message = data.error;
@@ -364,7 +365,7 @@ export async function fetchTaskFile(taskId: string, path: string, from: "work" |
   const response = await fetch(`/api/tasks/${encodeURIComponent(taskId)}/file?${query.toString()}`, {
     headers: authHeaders(),
   });
-  if (response.status === 401) throw new AuthError("접근 토큰이 없거나 맞지 않습니다.");
+  if (response.status === 401) throw new AuthError("접근 토큰이 없거나 맞지 않아요.");
   if (response.status === 413) {
     let data: { error?: string; size?: number } = {};
     try {
@@ -372,10 +373,10 @@ export async function fetchTaskFile(taskId: string, path: string, from: "work" |
     } catch {
       // Size and message stay unknown.
     }
-    return { kind: "too_large", size: data.size ?? null, message: data.error ?? "파일이 커서 미리 볼 수 없습니다." };
+    return { kind: "too_large", size: data.size ?? null, message: data.error ?? "파일이 커서 미리 볼 수 없어요." };
   }
   if (!response.ok) {
-    let message = `파일을 불러오지 못했습니다 (${response.status}).`;
+    let message = `파일을 불러오지 못했어요 (${response.status}).`;
     try {
       const data = (await response.json()) as { error?: string };
       if (data.error) message = data.error;
@@ -406,7 +407,7 @@ async function readEvents(
     headers: authHeaders({ Accept: "text/event-stream" }),
     signal,
   });
-  if (response.status === 401) throw new AuthError("접근 토큰이 없거나 맞지 않습니다.");
+  if (response.status === 401) throw new AuthError("접근 토큰이 없거나 맞지 않아요.");
   if (!response.ok || !response.body) throw new Error(`stream failed (${response.status})`);
   opened();
   const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();

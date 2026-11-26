@@ -248,7 +248,7 @@ export function VoiceButton({ voice, disabled }: { voice: Voice; disabled?: bool
   if (voice.route === null) return null;
   const label = voice.active ? "음성 입력 멈추기" : "음성으로 입력";
   const how =
-    voice.route === "windows" ? "Windows 음성 입력을 엽니다" : "브라우저 음성 인식을 씁니다";
+    voice.route === "windows" ? "Windows 음성 입력을 열어요" : "브라우저 음성 인식을 써요";
   return (
     <button
       type="button"
@@ -290,7 +290,7 @@ export function VoiceStatus({ voice }: { voice: Voice }) {
     return (
       <p className="voice-status" role="status">
         <span className="voice-dot on" aria-hidden="true" />
-        {voice.route === "windows" ? WINDOWS_PANEL_NOTE : "듣는 중… 말씀하세요. Esc나 마이크 버튼으로 멈춥니다. 보내려면 Enter를 누르세요."}
+        {voice.route === "windows" ? WINDOWS_PANEL_NOTE : "듣는 중… 말씀하세요. Esc나 마이크 단추로 멈춰요. 보내시려면 Enter를 눌러 주세요."}
       </p>
     );
   }

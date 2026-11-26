@@ -51,7 +51,7 @@ fn main() {
         Ok(runtime) => runtime,
         Err(error) => {
             // Nothing can be shown without a runtime; the error page needs none, so go on.
-            run_app(None, Err(format!("비동기 런타임을 시작하지 못했습니다: {error}")));
+            run_app(None, Err(format!("비동기 런타임을 시작하지 못했어요: {error}")));
             return;
         }
     };
@@ -69,7 +69,7 @@ fn boot() -> Result<Boot, String> {
     let path = config::path_from_env();
     let loaded = config::load(path.as_deref()).map_err(|error| format!("{error:#}"))?;
     let dirs = loaded.config.data_dirs();
-    dirs.ensure().map_err(|error| format!("데이터 폴더를 만들지 못했습니다: {error}"))?;
+    dirs.ensure().map_err(|error| format!("데이터 폴더를 만들지 못했어요: {error}"))?;
     let log = logging::init(logging::LogOptions {
         filter: std::env::var(logging::LOG_ENV).ok(),
         verbose: false,
@@ -270,7 +270,7 @@ fn error_script(message: &str) -> String {
 }
 
 fn show_error(window: &WebviewWindow, message: &str) {
-    let text = serde_json::Value::String(format!("Kairos를 시작하지 못했습니다: {message}"));
+    let text = serde_json::Value::String(format!("Kairos를 시작하지 못했어요: {message}"));
     if let Err(error) = window.eval(format!("document.body.textContent = {text};")) {
         tracing::error!(%error, "cannot show the error");
     }

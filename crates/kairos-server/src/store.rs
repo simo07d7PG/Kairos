@@ -49,6 +49,10 @@ pub struct JobState {
     /// The job has not run yet: it starts from its opener.
     #[serde(default)]
     pub fresh: bool,
+    /// Opened while the owner was not asking (a promise came due, a watched place changed): it
+    /// never uses the screen.
+    #[serde(default)]
+    pub unattended: bool,
 }
 
 /// One message for a job's next run.

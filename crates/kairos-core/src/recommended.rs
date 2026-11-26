@@ -10,7 +10,12 @@ use std::time::Duration;
 /// servers' own endpoints, and what was found.
 pub const CHECKED: &str = "2026-11-24: @playwright/mcp 0.0.86 (npm, Node.js >= 20); \
 mcp.deepwiki.com/mcp answers the MCP handshake without sign-in; \
-mcp.notion.com/mcp and mcp.linear.app/mcp answer 401 with OAuth metadata";
+mcp.notion.com/mcp and mcp.linear.app/mcp answer 401 with OAuth metadata. \
+2026-11-26: gmailmcp.googleapis.com/mcp/v1 and calendarmcp.googleapis.com/mcp/v1 answer \
+initialize and tools/list without sign-in (Gmail: search_threads, get_thread, create_draft, no \
+send; Calendar: list_events, create_event, update_event, delete_event); their protected-resource \
+metadata names accounts.google.com, which has no registration endpoint, so the sign-in needs a \
+client of his own";
 
 /// What an entry needs on this PC.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -19,6 +24,8 @@ pub enum Needs {
     Nothing,
     /// Node.js of at least this major version (and its `npx`).
     Node(u32),
+    /// An OAuth client he registers himself (Google offers no dynamic registration).
+    OwnClient,
 }
 
 /// How an entry is connected.
@@ -40,6 +47,8 @@ pub struct Entry {
     pub needs: Needs,
     /// `read_only`, `ask` or `auto`.
     pub approval: &'static str,
+    /// Scopes the sign-in asks for (his own client's).
+    pub scopes: &'static [&'static str],
 }
 
 /// The suggestions.
@@ -51,6 +60,7 @@ pub const ENTRIES: &[Entry] = &[
         kind: Kind::Local { command: "npx", args: &["-y", "@playwright/mcp@latest"] },
         needs: Needs::Node(20),
         approval: "ask",
+        scopes: &[],
     },
     Entry {
         id: "deepwiki",
@@ -59,6 +69,7 @@ pub const ENTRIES: &[Entry] = &[
         kind: Kind::Remote { url: "https://mcp.deepwiki.com/mcp", oauth: false },
         needs: Needs::Nothing,
         approval: "read_only",
+        scopes: &[],
     },
     Entry {
         id: "notion",
@@ -67,6 +78,7 @@ pub const ENTRIES: &[Entry] = &[
         kind: Kind::Remote { url: "https://mcp.notion.com/mcp", oauth: true },
         needs: Needs::Nothing,
         approval: "ask",
+        scopes: &[],
     },
     Entry {
         id: "linear",
@@ -75,6 +87,28 @@ pub const ENTRIES: &[Entry] = &[
         kind: Kind::Remote { url: "https://mcp.linear.app/mcp", oauth: true },
         needs: Needs::Nothing,
         approval: "ask",
+        scopes: &[],
+    },
+    Entry {
+        id: "gmail",
+        title: "Gmail (Google)",
+        description: "메일을 찾아 읽고, 보낼 메일은 초안으로 만들어요. 초안을 만들 때마다 먼저 여쭤봐요. Google이 만든 공식 서버예요.",
+        kind: Kind::Remote { url: "https://gmailmcp.googleapis.com/mcp/v1", oauth: true },
+        needs: Needs::OwnClient,
+        approval: "read_only",
+        scopes: &[
+            "https://www.googleapis.com/auth/gmail.readonly",
+            "https://www.googleapis.com/auth/gmail.compose",
+        ],
+    },
+    Entry {
+        id: "calendar",
+        title: "Google 캘린더",
+        description: "오늘 일정을 읽어 아침에 말씀드리고, 일정을 만들거나 바꿀 때는 먼저 여쭤봐요. Google이 만든 공식 서버예요.",
+        kind: Kind::Remote { url: "https://calendarmcp.googleapis.com/mcp/v1", oauth: true },
+        needs: Needs::OwnClient,
+        approval: "read_only",
+        scopes: &["https://www.googleapis.com/auth/calendar.events"],
     },
 ];
 
@@ -127,7 +161,7 @@ pub fn node_major(version: &str) -> Option<u32> {
 /// Whether the PC has what `needs` asks for. `Err` says what is missing, in Korean.
 pub fn check(needs: Needs, checker: &dyn Checker) -> Result<(), String> {
     match needs {
-        Needs::Nothing => Ok(()),
+        Needs::Nothing | Needs::OwnClient => Ok(()),
         Needs::Node(minimum) => match checker.node_version() {
             None => Err(format!(
                 "Node.js {minimum} 이상이 필요해요. 설치되어 있지 않아요 (nodejs.org)."
@@ -177,6 +211,13 @@ mod tests {
     #[test]
     fn the_list_is_short_and_has_a_browser_entry_that_asks_first() {
         assert!(ENTRIES.len() <= 6);
+        // Mail and calendar: Google's own servers, read freely, every change a card.
+        for id in ["gmail", "calendar"] {
+            let entry = ENTRIES.iter().find(|e| e.id == id).expect("entry");
+            assert_eq!((entry.needs, entry.approval), (Needs::OwnClient, "read_only"));
+            assert!(matches!(&entry.kind, Kind::Remote { oauth: true, .. }));
+            assert!(!entry.scopes.is_empty());
+        }
         let browser = ENTRIES.iter().find(|e| e.id == "browser").expect("browser entry");
         assert_eq!(browser.needs, Needs::Node(20));
         assert_eq!(browser.approval, "ask");
