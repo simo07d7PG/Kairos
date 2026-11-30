@@ -219,7 +219,7 @@ fn append(block: &mut Value, field: &str, text: &str) {
     }
 }
 
-fn merge(target: &mut Map<String, Value>, source: &Map<String, Value>) {
+pub(crate) fn merge(target: &mut Map<String, Value>, source: &Map<String, Value>) {
     for (key, value) in source {
         if !value.is_null() {
             target.insert(key.clone(), value.clone());

@@ -211,6 +211,7 @@ jobs:
   # they are deleted, the record says so, and the step fails. E15 (the 300-turn thread, about $13
   # a run) has a ledger and cap of its own and is left out of `--live all`; run it on purpose with
   # `kairos eval --live E15` (or add `--include-e15`), so it neither eats nor is cut by this cap.
+  # The same job then records the journey cassettes (last steps).
   real-api:
     name: Live exam
     runs-on: ubuntu-latest
@@ -251,4 +252,23 @@ jobs:
             eval-live/work-live-*/*/data/thread/*.jsonl
             eval-live/work-live-*/*/data/sessions/*.jsonl
             eval-live/work-live-*/*/data/workspaces/*/transcript.json
+          if-no-files-found: warn
+      # The journey over the HTTP API (crates/kairos-server/tests/journey.rs) against the real
+      # API, writing new cassettes. A measurement like the exam above: it never fails the job.
+      # Only the test's proxy holds the key (Kairos gets a placeholder); headers are never kept,
+      # and a recording that still contains the key after scrubbing is not written. A journey
+      # whose checks fail leaves `<name>.failed.json`, to see what the model did.
+      - name: Journey cassettes (record)
+        if: env.HAS_KEY == 'true'
+        continue-on-error: true
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          KAIROS_CASSETTE: record
+          KAIROS_CASSETTE_DIR: ${{ github.workspace }}/cassettes-recorded
+        run: cargo test --locked -p kairos-server --test journey -- --test-threads=1 --nocapture
+      - uses: actions/upload-artifact@v4
+        if: env.HAS_KEY == 'true' && always()
+        with:
+          name: kairos-cassettes
+          path: cassettes-recorded/*.json
           if-no-files-found: warn

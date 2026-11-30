@@ -1,7 +1,8 @@
 //! Scripted stand-in for the Messages API, for tests.
 //!
 //! Enabled with the `testing` feature. Each request takes the next scripted
-//! reply; the request body and headers are recorded for assertions.
+//! reply; the request body and headers are recorded for assertions. Replies kept as data
+//! files, which can also be recorded from the real API, are in [`cassette`].
 
 use std::{
     collections::{HashMap, VecDeque},
@@ -17,6 +18,8 @@ use axum::{
     routing::{get, post},
 };
 use serde_json::{Value, json};
+
+pub mod cassette;
 
 #[derive(Debug, Clone)]
 pub enum MockReply {
