@@ -337,7 +337,7 @@ impl TaskManager {
         };
         let result = agent::run(&client, &settings, &toolbox, &host, self.dirs(), task).await;
         self.thread().flush();
-        let finished = self.with_undo(finished_event(result), &undo_key);
+        let finished = self.with_undo(finished_event(result, settings.won_per_usd), &undo_key);
         if let TaskEvent::Finished { status: Status::Failed, message, .. } = &finished {
             tracing::warn!(%message, "the desk turn failed");
         }

@@ -1355,7 +1355,7 @@ impl TaskManager {
         }
         let open = self.decisions.open_for(&id);
         let flying = self.decisions.in_flight_for(&id);
-        let finished = finished_event(result);
+        let finished = finished_event(result, won_per_usd);
         let failed = matches!(finished, TaskEvent::Finished { status: Status::Failed, .. });
         if (!open.is_empty() || !flying.is_empty()) && !failed {
             // Parked on him: the report stays in the job's log until the work ends for real,
@@ -2149,6 +2149,22 @@ fn round_won(won: f64) -> u64 {
     (won.div_ceil(1000) * 1000).max(1000)
 }
 
+/// A limit as the budget page shows it: "28,000원" (to the hundred won).
+fn limit_won(won: f64) -> String {
+    format!("{}원", group_won(((won.max(0.0) / 100.0).round() * 100.0) as u64))
+}
+
+/// Money spent as the spending page says it: "약 4,500원", "100원 미만", "0원".
+fn spent_won(won: f64) -> String {
+    if won <= 0.0 {
+        "0원".to_owned()
+    } else if won < 100.0 {
+        "100원 미만".to_owned()
+    } else {
+        format!("약 {}원", group_won(((won / 100.0).round() * 100.0) as u64))
+    }
+}
+
 fn group_won(won: u64) -> String {
     let digits = won.to_string();
     let mut out = String::new();
@@ -2218,7 +2234,10 @@ fn acquire_lock(dir: &Path) -> Result<TaskLock, TaskError> {
 }
 
 /// The finished event for a run's result.
-pub(crate) fn finished_event(result: Result<agent::Report, agent::AgentError>) -> TaskEvent {
+pub(crate) fn finished_event(
+    result: Result<agent::Report, agent::AgentError>,
+    won_per_usd: f64,
+) -> TaskEvent {
     let report = match result {
         Ok(report) => report,
         Err(error) => {
@@ -2285,13 +2304,17 @@ pub(crate) fn finished_event(result: Result<agent::Report, agent::AgentError>) -
             };
             (
                 Status::BudgetExceeded,
-                format!("{which} 한도 ${limit_usd:.2}에 닿아 멈췄어요 (쓴 돈 약 ${spent_usd:.2})."),
+                format!(
+                    "{which} 한도 {}에 닿아 멈췄어요 (쓴 돈 {}).",
+                    limit_won(limit_usd * won_per_usd),
+                    spent_won(spent_usd * won_per_usd)
+                ),
                 None,
             )
         }
         Outcome::Checkpoint { spent_usd } => (
             Status::NeedsConfirmation,
-            format!("확인할 지점에 닿았어요 (쓴 돈 약 ${spent_usd:.2})."),
+            format!("확인할 지점에 닿았어요 (쓴 돈 {}).", spent_won(spent_usd * won_per_usd)),
             None,
         ),
         Outcome::TurnLimit { turns } => {
@@ -2355,6 +2378,10 @@ mod tests {
         assert_eq!(round_won(0.2), 1000);
         assert_eq!(checkpoint_sentence(7000), "이 일에 7천 원쯤 썼어요. 계속할까요?");
         assert_eq!(group_won(1_234_000), "1,234,000");
+        assert_eq!(limit_won(20.0 * 1400.0), "28,000원");
+        assert_eq!(spent_won(3.21 * 1400.0), "약 4,500원");
+        assert_eq!(spent_won(0.01 * 1400.0), "100원 미만");
+        assert_eq!(spent_won(0.0), "0원");
     }
 
     #[test]
