@@ -13,7 +13,7 @@ use crate::{
     SkillItem, ThreadSnapshot, ThreadWindow, VoiceInfo,
     attachments::{AttachmentInfo, Kind, Upload},
     changes::ChangedFile,
-    config_api::{ConfigChanges, ConfigField, ConfigView},
+    config_api::{ConfigChanges, ConfigField, ConfigView, ModelOption},
     connections_api::{
         ConnectionBody, ConnectionPatch, ConnectionView, ConnectionsView, RecommendedView,
         RegistryView, ToolView, VarBody, VarView,
@@ -126,6 +126,7 @@ fn render() -> String {
         HeldView::decl(&cfg),
         RestoredView::decl(&cfg),
         ConfigField::decl(&cfg),
+        ModelOption::decl(&cfg),
         ConfigView::decl(&cfg),
         ConfigChanges::decl(&cfg),
         DeletedItem::decl(&cfg),

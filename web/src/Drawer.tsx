@@ -1,6 +1,7 @@
 // 서랍: everything that is not the day's work. 권한 and 연결 up front; 고급 holds the API key,
-// the month's spending in won, 기록 (old conversations and ended jobs), the held store, the
-// app's own options, protection and version. What Kairos keeps about him is the 기억 tab.
+// the month's spending in won, the model and the spending limits, 기록 (old conversations and
+// ended jobs), the held store, the app's own options, protection and version. What Kairos keeps
+// about him is the 기억 tab.
 
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { About } from "./About";
@@ -10,6 +11,7 @@ import { DATE_GROUPS, dateGroup, displayTitle, formatDateTime } from "./format";
 import { Held } from "./Held";
 import { Icon, type IconName } from "./icons";
 import { KeyForm } from "./KeyForm";
+import { ModelBudget } from "./ModelBudget";
 import { Permissions } from "./Permissions";
 import { Protection } from "./Protection";
 import { Spend } from "./Spend";
@@ -24,6 +26,7 @@ export type DrawerPage =
   | "advanced"
   | "key"
   | "usage"
+  | "budget"
   | "records"
   | "held"
   | "app"
@@ -42,6 +45,7 @@ const TITLE: Record<DrawerPage, string> = {
   advanced: "고급",
   key: "API 키",
   usage: "쓴 돈",
+  budget: "모델과 예산",
   records: "기록",
   held: "보관함",
   app: "앱",
@@ -96,6 +100,7 @@ export function Drawer({ info, records, initial, onClose, onChanged, onAuthError
         <ul className="k-drawer-rows">
           {row("key", "key", info ? (info.api_key ? "있어요" : "없어요") : undefined)}
           {row("usage", "chart")}
+          {row("budget", "sliders")}
           {row("records", "list", `${records.length}개`)}
           {row("held", "archive")}
           {row("app", "bell")}
@@ -129,7 +134,9 @@ export function Drawer({ info, records, initial, onClose, onChanged, onAuthError
       </section>
     );
   } else if (page === "usage") {
-    body = <Spend info={info} onAuthError={onAuthError} onOpenTask={onOpenRecord} />;
+    body = <Spend info={info} onAuthError={onAuthError} onOpenTask={onOpenRecord} onOpenLimits={() => setPage("budget")} />;
+  } else if (page === "budget") {
+    body = <ModelBudget onChanged={onChanged} onAuthError={onAuthError} onOpenSpend={() => setPage("usage")} />;
   } else if (page === "app") {
     body = <AppOptions info={info} onChanged={onChanged} onAuthError={onAuthError} />;
   } else if (page === "about") {

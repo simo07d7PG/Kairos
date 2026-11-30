@@ -1,5 +1,6 @@
 // 쓴 돈: what Kairos spent this month and today, in won, the days that cost something, and the
-// jobs that cost the most. Amounts are rounded; the exact dollars stay in the usage ledger.
+// jobs that cost the most. Amounts are rounded; the exact dollars stay in the usage ledger. The
+// limits are shown here and changed on 모델과 예산.
 
 import { useEffect, useState } from "react";
 import { AuthError, api } from "./api";
@@ -21,7 +22,15 @@ function dayWords(date: string): string {
   return `${Number(month)}월 ${Number(day)}일`;
 }
 
-export function Spend({ info, onAuthError, onOpenTask }: { info: Info; onAuthError: () => void; onOpenTask: (id: string) => void }) {
+interface Props {
+  info: Info;
+  onAuthError: () => void;
+  onOpenTask: (id: string) => void;
+  /** Opens 모델과 예산, where the limits are changed. */
+  onOpenLimits: () => void;
+}
+
+export function Spend({ info, onAuthError, onOpenTask, onOpenLimits }: Props) {
   const [usage, setUsage] = useState<Usage | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -51,6 +60,14 @@ export function Spend({ info, onAuthError, onOpenTask }: { info: Info; onAuthErr
           </div>
         </dl>
         <p className="hint">1달러를 {rate.toLocaleString("ko-KR")}원으로 계산했어요. 실제 청구액은 Anthropic 콘솔에서 확인해 주세요.</p>
+        <p className="k-spend-limits">
+          <span className="num">
+            하루 한도 {won(usage.daily_limit_usd, rate)} · 한 일 한도 {won(usage.per_task_usd, rate)}
+          </span>
+          <button type="button" className="k-link" onClick={onOpenLimits}>
+            한도 바꾸기
+          </button>
+        </p>
       </section>
       <section>
         <h3>날짜별 (최근 {DAYS}일)</h3>

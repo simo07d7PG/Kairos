@@ -540,6 +540,82 @@ async fn bad_shortcuts_and_hours_are_refused_per_field_and_the_app_is_not_told()
     assert!(bridge.applied.lock().unwrap_or_else(PoisonError::into_inner).is_empty());
 }
 
+#[tokio::test]
+async fn the_model_picker_gets_a_description_of_every_offered_model() {
+    let server = MockServer::start(vec![]).await;
+    let fixture = fixture_with(&server, None);
+    let (status, view) = api(&fixture.app, "GET", "/api/config", None).await;
+    assert_eq!(status, StatusCode::OK, "{view}");
+    let options = view["model_options"].as_array().expect("model options");
+    let ids: Vec<&Value> = options.iter().map(|option| &option["id"]).collect();
+    assert_eq!(ids, view["models"].as_array().expect("models").iter().collect::<Vec<_>>());
+    let opus = options.iter().find(|o| o["id"] == "claude-opus-5-5").expect("the default model");
+    assert_eq!(opus["name"], "Claude Opus 5.5");
+    assert_eq!(opus["recommended"], true);
+    assert_eq!(opus["cost_ratio"], 1.0);
+    assert_eq!(opus["efforts"], json!(["low", "medium", "high", "xhigh", "max"]));
+    for key in [
+        "llm.model",
+        "llm.effort",
+        "llm.max_tokens",
+        "llm.compact_at_tokens",
+        "llm.refusal_fallback",
+        "budget.daily_usd",
+        "budget.per_task_usd",
+        "budget.won_per_usd",
+    ] {
+        assert_eq!(field(&view, key)["restart"], false, "{key} applies at once");
+    }
+}
+
+#[tokio::test]
+async fn model_and_budget_changes_are_checked_per_field_and_apply_at_once() {
+    let server = MockServer::start(vec![]).await;
+    let fixture = fixture_with(&server, None);
+    let put =
+        |values: Value| api(&fixture.app, "PUT", "/api/config", Some(json!({"values": values})));
+
+    // The per-task limit may not pass the day's, whichever of the two changes.
+    let (status, body) = put(json!({"budget.daily_usd": 4.0})).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(body["fields"]["budget.per_task_usd"], "한 일 한도는 하루 한도보다 클 수 없어요.");
+    let (status, body) =
+        put(json!({"budget.daily_usd": 0, "budget.per_task_usd": -1, "llm.effort": "huge"})).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    for key in ["budget.daily_usd", "budget.per_task_usd", "llm.effort"] {
+        assert!(body["fields"][key].as_str().is_some_and(|m| !m.is_empty()), "{key}: {body}");
+    }
+    let (status, body) = put(json!({"llm.model": "claude-haiku-4-5"})).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "a model Kairos cannot serve: {body}");
+    assert!(body["fields"]["llm.model"].is_string(), "{body}");
+    assert!(!fixture.config_file().exists(), "nothing was written");
+
+    let (status, view) = put(json!({
+        "llm.model": "claude-sonnet-5-5",
+        "llm.effort": "medium",
+        "budget.daily_usd": 10.0,
+        "budget.per_task_usd": 2.5,
+        "budget.won_per_usd": 1500.0,
+    }))
+    .await;
+    assert_eq!(status, StatusCode::OK, "{view}");
+    assert_eq!(field(&view, "budget.daily_usd")["value"], 10.0);
+    assert_eq!(field(&view, "budget.daily_usd")["pending"], false);
+    let text = fs::read_to_string(fixture.config_file()).expect("file");
+    let saved = Config::from_toml_str(&text).expect("valid");
+    assert_eq!(saved.llm.model, "claude-sonnet-5-5");
+    assert_eq!(saved.llm.effort, Effort::Medium);
+
+    // The running settings follow without a restart: the spending page reads them.
+    let (_, usage) = api(&fixture.app, "GET", "/api/usage?days=1", None).await;
+    assert_eq!(usage["daily_limit_usd"], 10.0);
+    assert_eq!(usage["per_task_usd"], 2.5);
+    assert_eq!(usage["won_per_usd"], 1500.0);
+    let settings = fixture.state.tasks().settings();
+    assert_eq!(settings.model, "claude-sonnet-5-5");
+    assert_eq!(settings.effort, Effort::Medium);
+}
+
 // ---- the event stream ----
 
 #[tokio::test]

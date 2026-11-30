@@ -1,0 +1,538 @@
+// 모델과 예산: which Claude model Kairos thinks with, how hard a job thinks, and how much it may
+// spend. Limits are typed in won and stored in dollars at the rate under 자세히. Nothing saves
+// until 저장, because the fields depend on each other (effort on the model, the per-task limit
+// on the day's); a save applies at once to the next answer and the next job.
+
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import { ApiError, AuthError, api } from "./api";
+import { EFFORT_LABEL, modelLabel } from "./format";
+import { won } from "./Spend";
+import type { ConfigView, ModelOption, Usage } from "./types";
+
+type Values = Record<string, string | number | boolean | string[] | null>;
+
+interface Draft {
+  model: string;
+  effort: string;
+  maxTokens: string;
+  compactAt: string;
+  fallback: boolean;
+  daily: string;
+  perTask: string;
+  rate: string;
+}
+
+const EFFORT_ORDER = ["low", "medium", "high", "xhigh", "max"];
+
+/** One plain line on what the family is good at; from Anthropic's own lineup. */
+const FAMILY_LINE: Record<string, string> = {
+  fable: "가장 어려운 일에 강하지만 느려요",
+  mythos: "가장 어려운 일에 강하지만 느려요",
+  opus: "어려운 일에 강하고 속도와 균형이 맞아요",
+  sonnet: "더 빠르고, 웬만한 일은 충분히 해요",
+  haiku: "가장 빠르지만 어려운 일에는 약해요",
+};
+
+/** `28,000` for 28000; an empty string for a number that is not one. */
+function grouped(amount: number): string {
+  return Number.isFinite(amount) ? Math.round(amount).toLocaleString("ko-KR") : "";
+}
+
+/** A typed amount: commas, spaces and a trailing 원 are allowed. `NaN` when it is not a number. */
+function parseAmount(text: string): number {
+  const cleaned = text.replace(/[,\s원]/g, "");
+  return cleaned === "" ? Number.NaN : Number(cleaned);
+}
+
+/** The level a run actually gets: the strongest the model takes that is not above the wish,
+ * else its weakest (as `Model::effort_for` on the server). */
+export function effortFor(efforts: string[], wanted: string): string | null {
+  const rank = (level: string) => EFFORT_ORDER.indexOf(level);
+  const below = efforts.filter((level) => rank(level) <= rank(wanted)).sort((a, b) => rank(b) - rank(a));
+  return below[0] ?? [...efforts].sort((a, b) => rank(a) - rank(b))[0] ?? null;
+}
+
+/** "기본 모델의 2배", "절반", "40분의 1": the price per token against the default model. */
+function costWords(ratio: number | null): string {
+  if (ratio === null) return "가격표에 없어서 쓴 돈을 높게 잡아 세요";
+  if (Math.abs(ratio - 1) < 0.005) return "값은 기본 모델과 같아요";
+  if (ratio > 1) return `값은 기본 모델의 ${Number(ratio.toFixed(2))}배`;
+  if (Math.abs(ratio - 0.5) < 0.005) return "값은 기본 모델의 절반";
+  if (ratio > 0.2) return `값은 기본 모델의 ${Math.round(ratio * 100)}%`;
+  return `값은 기본 모델의 ${Math.round(1 / ratio)}분의 1`;
+}
+
+/** The parts of a model's line: what it is good at, its price, and what it cannot do. */
+export function modelLine(option: ModelOption): string[] {
+  const parts = [FAMILY_LINE[option.family] ?? "Kairos가 자세히 모르는 모델이에요"];
+  parts.push(option.recommended ? "Kairos의 기본 모델" : costWords(option.cost_ratio));
+  if (!option.screen) parts.push("화면 조작은 못 해요");
+  return parts;
+}
+
+function draftOf(view: ConfigView): Draft {
+  const value = (key: string) => {
+    const field = view.fields.find((entry) => entry.key === key);
+    return field?.value ?? field?.default ?? null;
+  };
+  const number = (key: string) => {
+    const found = value(key);
+    return typeof found === "number" ? found : Number.NaN;
+  };
+  const rate = number("budget.won_per_usd");
+  return {
+    model: String(value("llm.model") ?? ""),
+    effort: String(value("llm.effort") ?? "high"),
+    maxTokens: grouped(number("llm.max_tokens")),
+    compactAt: grouped(number("llm.compact_at_tokens")),
+    fallback: value("llm.refusal_fallback") === true,
+    daily: grouped(number("budget.daily_usd") * rate),
+    perTask: grouped(number("budget.per_task_usd") * rate),
+    rate: grouped(rate),
+  };
+}
+
+/** Problems a save would be refused for, by setting key, in the server's words where it has them. */
+function check(draft: Draft): Record<string, string> {
+  const problems: Record<string, string> = {};
+  const daily = parseAmount(draft.daily);
+  const perTask = parseAmount(draft.perTask);
+  const rate = parseAmount(draft.rate);
+  const maxTokens = parseAmount(draft.maxTokens);
+  const compactAt = parseAmount(draft.compactAt);
+  const positive = "0보다 큰 금액을 적어 주세요.";
+  if (!(daily > 0)) problems["budget.daily_usd"] = positive;
+  if (!(perTask > 0)) problems["budget.per_task_usd"] = positive;
+  else if (daily > 0 && perTask > daily) problems["budget.per_task_usd"] = "한 일 한도는 하루 한도보다 클 수 없어요.";
+  if (!(rate > 0)) problems["budget.won_per_usd"] = "0보다 큰 숫자를 적어 주세요.";
+  if (!Number.isInteger(maxTokens) || maxTokens < 1 || maxTokens > 128_000) {
+    problems["llm.max_tokens"] = "1 이상 128,000 이하의 정수로 적어 주세요.";
+  }
+  if (!Number.isInteger(compactAt) || (compactAt !== 0 && (compactAt < 50_000 || compactAt > 10_000_000))) {
+    problems["llm.compact_at_tokens"] = "0(끄기) 또는 50,000 이상 10,000,000 이하로 적어 주세요.";
+  }
+  return problems;
+}
+
+/** Dollars from won, rounded so the config file stays readable. */
+function dollars(amount: number, rate: number): number {
+  return Math.round((amount / rate) * 1_000_000) / 1_000_000;
+}
+
+/** What changed against `base`, as config values. */
+function changes(draft: Draft, base: Draft): Values {
+  const values: Values = {};
+  if (draft.model !== base.model) values["llm.model"] = draft.model;
+  if (draft.effort !== base.effort) values["llm.effort"] = draft.effort;
+  if (parseAmount(draft.maxTokens) !== parseAmount(base.maxTokens)) values["llm.max_tokens"] = parseAmount(draft.maxTokens);
+  if (parseAmount(draft.compactAt) !== parseAmount(base.compactAt)) {
+    values["llm.compact_at_tokens"] = parseAmount(draft.compactAt);
+  }
+  if (draft.fallback !== base.fallback) values["llm.refusal_fallback"] = draft.fallback;
+  const rate = parseAmount(draft.rate);
+  const rateChanged = rate !== parseAmount(base.rate);
+  if (rateChanged) values["budget.won_per_usd"] = rate;
+  // The limits are kept as typed in won, so a new rate converts them again.
+  if (rateChanged || parseAmount(draft.daily) !== parseAmount(base.daily)) {
+    values["budget.daily_usd"] = dollars(parseAmount(draft.daily), rate);
+  }
+  if (rateChanged || parseAmount(draft.perTask) !== parseAmount(base.perTask)) {
+    values["budget.per_task_usd"] = dollars(parseAmount(draft.perTask), rate);
+  }
+  return values;
+}
+
+const DETAIL_MODEL = ["llm.max_tokens", "llm.compact_at_tokens", "llm.refusal_fallback"];
+
+interface Props {
+  onChanged: () => void;
+  onAuthError: () => void;
+  onOpenSpend: () => void;
+}
+
+export function ModelBudget({ onChanged, onAuthError, onOpenSpend }: Props) {
+  const [view, setView] = useState<ConfigView | null>(null);
+  const [usage, setUsage] = useState<Usage | null>(null);
+  const [base, setBase] = useState<Draft | null>(null);
+  const [draft, setDraft] = useState<Draft | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
+  const [busy, setBusy] = useState(false);
+  const [saved, setSaved] = useState(false);
+  const [effortNote, setEffortNote] = useState<string | null>(null);
+  const [showOlder, setShowOlder] = useState(false);
+  const [modelDetails, setModelDetails] = useState(false);
+  const [budgetDetails, setBudgetDetails] = useState(false);
+
+  const adopt = useCallback((next: ConfigView) => {
+    setView(next);
+    const fresh = draftOf(next);
+    setBase(fresh);
+    setDraft(fresh);
+    setEffortNote(null);
+  }, []);
+
+  const loadUsage = useCallback(() => {
+    // Without today's spend the page still works; the bar is left out.
+    api.usage(1).then(setUsage, (error: unknown) => {
+      if (error instanceof AuthError) onAuthError();
+    });
+  }, [onAuthError]);
+
+  useEffect(() => {
+    let cancelled = false;
+    api
+      .config()
+      .then((next) => !cancelled && adopt(next))
+      .catch((error: unknown) => {
+        if (cancelled) return;
+        if (error instanceof AuthError) onAuthError();
+        else setLoadError(error instanceof Error ? error.message : String(error));
+      });
+    loadUsage();
+    return () => {
+      cancelled = true;
+    };
+  }, [adopt, loadUsage, onAuthError]);
+
+  const problems = useMemo(() => (draft ? check(draft) : {}), [draft]);
+
+  if (loadError) {
+    return (
+      <p className="banner bad" role="alert">
+        {loadError}
+      </p>
+    );
+  }
+  if (!view || !draft || !base) return <p className="hint">불러오는 중…</p>;
+
+  const valid = Object.keys(problems).length === 0;
+  const pending = valid ? changes(draft, base) : null;
+  const dirty = pending ? Object.keys(pending).length > 0 : JSON.stringify(draft) !== JSON.stringify(base);
+  const errorOf = (key: string) => problems[key] ?? fieldErrors[key];
+  const options = view.model_options;
+  const selected = options.find((option) => option.id === draft.model) ?? null;
+  const savedModel = base.model;
+
+  function edit(patch: Partial<Draft>, keys: string[]) {
+    setDraft((current) => (current ? { ...current, ...patch } : current));
+    setSaved(false);
+    setFieldErrors((current) => {
+      const next = { ...current };
+      for (const key of keys) delete next[key];
+      return next;
+    });
+  }
+
+  function pickModel(option: ModelOption) {
+    if (!draft) return;
+    const patch: Partial<Draft> = { model: option.id };
+    const effective = effortFor(option.efforts, draft.effort);
+    if (option.efforts.length > 0 && effective && effective !== draft.effort) {
+      patch.effort = effective;
+      setEffortNote(`고르셨던 사고 강도는 ${option.name}에서 쓸 수 없어서 '${EFFORT_LABEL[effective] ?? effective}' 단계로 맞췄어요.`);
+    } else {
+      setEffortNote(null);
+    }
+    edit(patch, ["llm.model", "llm.effort"]);
+  }
+
+  async function save() {
+    if (!pending || Object.keys(pending).length === 0) return;
+    setBusy(true);
+    setSaveError(null);
+    setFieldErrors({});
+    try {
+      adopt(await api.saveConfig(pending));
+      setSaved(true);
+      onChanged();
+      loadUsage();
+    } catch (error) {
+      if (error instanceof AuthError) onAuthError();
+      else if (error instanceof ApiError) {
+        setFieldErrors(error.fields);
+        setSaveError(error.message);
+        if (DETAIL_MODEL.some((key) => error.fields[key])) setModelDetails(true);
+        if (error.fields["budget.won_per_usd"]) setBudgetDetails(true);
+      } else setSaveError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function cancel() {
+    if (!base) return;
+    setDraft(base);
+    setFieldErrors({});
+    setSaveError(null);
+    setEffortNote(null);
+  }
+
+  const card = (option: ModelOption) => (
+    <label key={option.id} className={`k-model${draft.model === option.id ? " is-on" : ""}`}>
+      <input type="radio" name="model" checked={draft.model === option.id} disabled={busy} onChange={() => pickModel(option)} />
+      <span className="k-model-name">
+        {option.name}
+        {option.recommended && <span className="k-model-tag">기본</span>}
+        {option.id === savedModel && draft.model !== savedModel && <span className="k-model-tag is-quiet">지금 쓰는 모델</span>}
+      </span>
+      <span className="k-model-line">
+        {modelLine(option).map((part, index, parts) => (
+          <span key={part}>
+            {part}
+            {index < parts.length - 1 && " ·"}
+          </span>
+        ))}
+      </span>
+    </label>
+  );
+
+  // The default first, then the newest of each family; a pick among the older ones stays where it is.
+  const latest = options
+    .filter((option) => option.latest || option.id === savedModel)
+    .sort((a, b) => Number(b.recommended) - Number(a.recommended));
+  const older = options.filter((option) => !latest.includes(option));
+  const unlisted = selected === null;
+
+  const rate = parseAmount(draft.rate);
+  const dailyWon = parseAmount(draft.daily);
+  const perTaskWon = parseAmount(draft.perTask);
+  const limitWon = dailyWon > 0 ? dailyWon : (usage?.daily_limit_usd ?? 0) * (usage?.won_per_usd ?? rate);
+  const todayWon = usage ? usage.today_usd * (rate > 0 ? rate : usage.won_per_usd) : 0;
+  const share = limitWon > 0 ? Math.min(1, todayWon / limitWon) : 0;
+  const reached = usage !== null && limitWon > 0 && todayWon >= limitWon;
+  const previewing = parseAmount(draft.daily) !== parseAmount(base.daily);
+
+  const amountField = (key: string, id: string, label: string, text: string, onText: (value: string) => void, unit: string, help: ReactNode) => (
+    <div className="setting-row">
+      <label className="setting-label" htmlFor={id}>
+        {label}
+      </label>
+      <div className="number-control">
+        <input
+          id={id}
+          type="text"
+          inputMode="numeric"
+          autoComplete="off"
+          value={text}
+          disabled={busy}
+          aria-invalid={errorOf(key) ? true : undefined}
+          aria-describedby={`${id}-help`}
+          onChange={(event) => onText(event.target.value)}
+          onBlur={() => {
+            const amount = parseAmount(text);
+            if (Number.isFinite(amount) && grouped(amount) !== text) onText(grouped(amount));
+          }}
+        />
+        <span className="unit">{unit}</span>
+      </div>
+      {errorOf(key) && <p className="field-error">{errorOf(key)}</p>}
+      <p className="hint" id={`${id}-help`}>
+        {help}
+      </p>
+    </div>
+  );
+
+  return (
+    <div className="settings-general k-model-budget">
+      {saveError && Object.keys(fieldErrors).length === 0 && (
+        <p className="banner bad" role="alert">
+          {saveError}
+        </p>
+      )}
+
+      <section className="setting-group" aria-labelledby="mb-model">
+        <h3 id="mb-model">모델</h3>
+        <p className="hint">제가 생각하고 일할 때 쓰는 Claude 모델이에요. 바로 답하는 대화와 맡기신 일 모두 이 모델로 해요.</p>
+        <div className="k-models" role="radiogroup" aria-labelledby="mb-model">
+          {unlisted && (
+            <label className="k-model is-on">
+              <input type="radio" name="model" checked readOnly />
+              <span className="k-model-name">{modelLabel(draft.model)}</span>
+              <span className="k-model-line">목록에 없는 모델이에요. 그대로 두거나 아래에서 다른 모델을 골라 주세요.</span>
+            </label>
+          )}
+          {latest.map(card)}
+          {showOlder && older.map(card)}
+        </div>
+        {older.length > 0 && (
+          <button type="button" className="k-link" aria-expanded={showOlder} onClick={() => setShowOlder((open) => !open)}>
+            {showOlder ? "이전 모델 접기" : `이전 모델 ${older.length}개 더 보기`}
+          </button>
+        )}
+        {errorOf("llm.model") && <p className="field-error">{errorOf("llm.model")}</p>}
+
+        <div className="setting-row">
+          <span className="setting-label" id="mb-effort">
+            사고 강도
+          </span>
+          {selected && selected.efforts.length === 0 ? (
+            <p className="hint">이 모델은 사고 강도를 고를 수 없어요.</p>
+          ) : (
+            <div className="k-segments" role="radiogroup" aria-labelledby="mb-effort">
+              {EFFORT_ORDER.filter((level) => !selected || selected.efforts.includes(level)).map((level) => (
+                <label key={level} className={draft.effort === level ? "is-on" : undefined}>
+                  <input
+                    type="radio"
+                    name="effort"
+                    checked={draft.effort === level}
+                    disabled={busy}
+                    onChange={() => {
+                      setEffortNote(null);
+                      edit({ effort: level }, ["llm.effort"]);
+                    }}
+                  />
+                  {EFFORT_LABEL[level] ?? level}
+                </label>
+              ))}
+            </div>
+          )}
+          {effortNote && <p className="hint">{effortNote}</p>}
+          {errorOf("llm.effort") && <p className="field-error">{errorOf("llm.effort")}</p>}
+          <p className="hint">
+            맡기신 일을 할 때 얼마나 깊이 생각할지예요. 높을수록 어려운 일을 더 잘하지만 느려지고 돈이 더 들어요. 바로 답하는 대화는 늘 &lsquo;낮음&rsquo;으로 해요.
+          </p>
+        </div>
+
+        <details className="k-more-settings" open={modelDetails} onToggle={(event) => setModelDetails(event.currentTarget.open)}>
+          <summary>자세히</summary>
+          {amountField(
+            "llm.max_tokens",
+            "mb-max-tokens",
+            "한 번 답의 최대 길이",
+            draft.maxTokens,
+            (value) => edit({ maxTokens: value }, ["llm.max_tokens"]),
+            "토큰",
+            <>
+              생각하는 데 쓰는 양까지 포함해요. 기본은 64,000이에요.
+              {selected?.max_output ? ` 이 모델은 한 번에 ${grouped(selected.max_output)}까지 쓸 수 있어서, 더 크게 적으면 그만큼으로 줄여 보내요.` : ""}
+            </>,
+          )}
+          {amountField(
+            "llm.compact_at_tokens",
+            "mb-compact",
+            "긴 일을 요약하는 시점",
+            draft.compactAt,
+            (value) => edit({ compactAt: value }, ["llm.compact_at_tokens"]),
+            "토큰",
+            selected && !selected.compaction
+              ? "이 모델은 서버 요약을 지원하지 않아서 이 값은 쓰이지 않아요."
+              : "맡기신 일의 대화가 이만큼 길어지면 앞부분을 서버에서 요약해 이어 가요. 0이면 끄고, 켤 때는 50,000 이상이에요. 기본은 150,000이에요.",
+          )}
+          <div className="setting-row">
+            <label className="switch-row inline">
+              <input
+                type="checkbox"
+                role="switch"
+                checked={draft.fallback}
+                disabled={busy}
+                onChange={(event) => edit({ fallback: event.target.checked }, ["llm.refusal_fallback"])}
+              />
+              <span className="switch-name">거절되면 다른 모델로 다시 시도</span>
+            </label>
+            {errorOf("llm.refusal_fallback") && <p className="field-error">{errorOf("llm.refusal_fallback")}</p>}
+            <p className="hint">
+              {selected && !selected.fallbacks
+                ? "이 모델은 이 기능을 지원하지 않아서 켜 두어도 쓰이지 않아요."
+                : "Claude의 안전 검사가 요청을 거절하면 Anthropic 서버가 다른 모델로 한 번 더 시도해요."}
+            </p>
+          </div>
+        </details>
+      </section>
+
+      <section className="setting-group" aria-labelledby="mb-budget">
+        <h3 id="mb-budget">예산</h3>
+        {usage && limitWon > 0 && (
+          <div className={`k-budget-today${reached ? " is-reached" : ""}`}>
+            <div className="k-budget-figures">
+              <span>
+                오늘 쓴 돈 <b className="num">{won(usage.today_usd, rate > 0 ? rate : usage.won_per_usd)}</b>
+              </span>
+              <span className="num">하루 한도 {grouped(limitWon)}원</span>
+            </div>
+            <div
+              className="k-budget-bar"
+              role="meter"
+              aria-label="하루 한도 중 오늘 쓴 몫"
+              aria-valuemin={0}
+              aria-valuemax={100}
+              aria-valuenow={Math.round(share * 100)}
+            >
+              <i style={{ width: `${Math.max(share > 0 ? 2 : 0, Math.round(share * 100))}%` }} />
+            </div>
+            <p className="hint">
+              {reached && previewing
+                ? "이 한도면 오늘 쓴 돈이 이미 넘어서, 저장하면 자정까지 답도 일도 하지 않아요."
+                : reached
+                  ? "오늘 한도에 닿았어요. 한도를 올리면 바로 다시 할 수 있어요."
+                : `하루 한도의 ${Math.round(share * 100)}%를 썼어요. 날짜는 이 PC의 시각으로 바뀌어요.`}
+            </p>
+          </div>
+        )}
+        {amountField(
+          "budget.daily_usd",
+          "mb-daily",
+          "하루 한도",
+          draft.daily,
+          (value) => edit({ daily: value }, ["budget.daily_usd", "budget.per_task_usd"]),
+          "원",
+          "오늘 쓴 돈이 이 금액에 닿으면 하던 일을 멈추고, 한도를 올리거나 자정이 지날 때까지 답도 일도 하지 않아요.",
+        )}
+        {amountField(
+          "budget.per_task_usd",
+          "mb-per-task",
+          "한 일 한도",
+          draft.perTask,
+          (value) => edit({ perTask: value }, ["budget.per_task_usd"]),
+          "원",
+          "맡기신 일 하나가 이 금액을 쓸 때마다 멈추고 계속할지 여쭤보며, 바로 답하는 대화는 한 번에 이 금액에서 멈춰요.",
+        )}
+
+        <details className="k-more-settings" open={budgetDetails} onToggle={(event) => setBudgetDetails(event.currentTarget.open)}>
+          <summary>자세히</summary>
+          {amountField(
+            "budget.won_per_usd",
+            "mb-rate",
+            "환율 (1달러에)",
+            draft.rate,
+            (value) => edit({ rate: value }, ["budget.won_per_usd", "budget.daily_usd", "budget.per_task_usd"]),
+            "원",
+            <>
+              Anthropic은 달러로 청구해요. 쓴 돈을 원으로 보여 줄 때와 위 한도를 달러로 바꿔 저장할 때 이 값을 써요.
+              {rate > 0 && dailyWon > 0 && perTaskWon > 0
+                ? ` 지금 값이면 하루 한도는 ${(dailyWon / rate).toFixed(2)}달러, 한 일 한도는 ${(perTaskWon / rate).toFixed(2)}달러로 저장돼요.`
+                : ""}
+            </>,
+          )}
+        </details>
+
+        <button type="button" className="k-link k-budget-spend" onClick={onOpenSpend}>
+          쓴 돈 자세히 보기
+        </button>
+      </section>
+
+      {(dirty || saved) && (
+        <div className="k-save-bar" role="status">
+          <span className="k-save-note">
+            {saved && !dirty
+              ? "저장했어요. 다음 답과 새로 맡기시는 일부터 바로 적용돼요."
+              : valid
+                ? "저장하면 다시 시작하지 않아도 바로 적용돼요. 하던 일은 멈췄다 이어 갈 때부터 새 설정을 써요."
+                : "고칠 곳이 있어요."}
+          </span>
+          {dirty && (
+            <>
+              <button type="button" className="k-btn is-small" onClick={cancel} disabled={busy}>
+                취소
+              </button>
+              <button type="button" className="k-btn is-small is-primary" onClick={() => void save()} disabled={busy || !valid}>
+                {busy ? "저장 중…" : "저장"}
+              </button>
+            </>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}

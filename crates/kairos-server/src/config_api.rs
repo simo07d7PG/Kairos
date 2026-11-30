@@ -9,6 +9,7 @@
 use std::{collections::BTreeMap, fs, path::Path};
 
 use kairos_core::{Config, config_edit};
+use kairos_llm::models::{Catalog, Model};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -140,8 +141,38 @@ pub struct ConfigView {
     pub fields: Vec<ConfigField>,
     /// Models the app knows, for the model picker.
     pub models: Vec<String>,
+    /// The same models described for the owner, in the same order.
+    pub model_options: Vec<ModelOption>,
     /// Settings saved that wait for a restart.
     pub pending_restart: Vec<String>,
+}
+
+/// A model the picker offers, with what tells it apart from the others.
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(Debug, Serialize)]
+pub struct ModelOption {
+    pub id: String,
+    /// The name people know it by, e.g. `Claude Opus 5.5`.
+    pub name: String,
+    /// `fable`, `mythos`, `opus`, `sonnet`, `haiku` or `other`.
+    pub family: String,
+    /// No offered model of the same family has a higher version.
+    pub latest: bool,
+    /// The default model, the one Kairos is built and tested on.
+    pub recommended: bool,
+    /// Effort levels it accepts, weakest first; empty when it takes none.
+    pub efforts: Vec<String>,
+    /// Kairos can control the screen with it.
+    pub screen: bool,
+    /// Its price per token against the recommended model's (2.0 is twice as much). Null when
+    /// the price list does not know it; its use is then counted at a high, safe price.
+    pub cost_ratio: Option<f64>,
+    /// The longest output of one response, when known.
+    pub max_output: Option<u32>,
+    /// Long work is summarized on the server, so `llm.compact_at_tokens` applies.
+    pub compaction: bool,
+    /// A declined request is retried on another model, so `llm.refusal_fallback` applies.
+    pub fallbacks: bool,
 }
 
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -184,6 +215,7 @@ pub fn view(state: &ConfigState) -> ConfigView {
     let saved = serde_json::to_value(&state.saved).unwrap_or(Value::Null);
     let running = serde_json::to_value(&state.running).unwrap_or(Value::Null);
     let defaults = serde_json::to_value(Config::default()).unwrap_or(Value::Null);
+    let catalog = kairos_llm::models::current();
     let mut pending_restart = Vec::new();
     let fields = FIELDS
         .iter()
@@ -224,9 +256,55 @@ pub fn view(state: &ConfigState) -> ConfigView {
         path: state.path.display().to_string(),
         exists: state.path.is_file(),
         fields,
-        models: kairos_llm::models::current().offered(),
+        models: catalog.offered(),
+        model_options: model_options(&catalog),
         pending_restart,
     }
+}
+
+/// The offered models of `catalog`, described for the picker.
+fn model_options(catalog: &Catalog) -> Vec<ModelOption> {
+    let recommended = Config::default().llm.model;
+    let price = |id: &str| kairos_llm::pricing::price_for(id).map(|p| p.input + p.output);
+    let base = price(&recommended).filter(|base| *base > 0.0);
+    let offered: Vec<&Model> = catalog.offered().iter().filter_map(|id| catalog.get(id)).collect();
+    let versions: Vec<(String, Vec<u32>)> =
+        offered.iter().map(|model| family_version(&model.id)).collect();
+    offered
+        .iter()
+        .zip(&versions)
+        .map(|(model, (family, version))| ModelOption {
+            id: model.id.clone(),
+            name: model.name.clone(),
+            family: family.clone(),
+            latest: family == "other"
+                || !versions.iter().any(|(other, newer)| other == family && newer > version),
+            recommended: model.id == recommended,
+            efforts: strings(&model.efforts),
+            screen: model.computer_toolset,
+            cost_ratio: price(&model.id)
+                .zip(base)
+                .map(|(price, base)| (price / base * 1000.0).round() / 1000.0),
+            max_output: model.max_output,
+            compaction: model.compaction,
+            fallbacks: model.fallbacks,
+        })
+        .collect()
+}
+
+/// The family and version in an id such as `claude-opus-4-5-20251101`: `opus` and `[4, 5]`.
+/// An id of another shape is family `other` with no version.
+fn family_version(id: &str) -> (String, Vec<u32>) {
+    const FAMILIES: [&str; 5] = ["fable", "mythos", "opus", "sonnet", "haiku"];
+    let mut parts = id.strip_prefix("claude-").unwrap_or(id).split('-');
+    let family = parts.next().unwrap_or_default();
+    if !FAMILIES.contains(&family) {
+        return ("other".to_owned(), Vec::new());
+    }
+    // A dated snapshot ends in an eight-digit date, which is not part of the version.
+    let version =
+        parts.map_while(|part| part.parse::<u32>().ok().filter(|_| part.len() < 8)).collect();
+    (family.to_owned(), version)
 }
 
 fn strings(list: &[&str]) -> Vec<String> {
@@ -369,7 +447,7 @@ fn issue_message(key: &str, english: &str) -> String {
         "app.quick_shortcut" => SHORTCUT_HELP.to_owned(),
         "notifications.quiet_hours" => HOURS_HELP.to_owned(),
         "budget.per_task_usd" if english.contains("must not exceed") => {
-            "한 번에 쓰는 한도는 하루 한도를 넘을 수 없어요.".to_owned()
+            "한 일 한도는 하루 한도보다 클 수 없어요.".to_owned()
         }
         "budget.daily_usd" | "budget.per_task_usd" => "0보다 큰 숫자를 넣어 주세요.".to_owned(),
         _ => "값이 올바르지 않아요.".to_owned(),
@@ -459,4 +537,72 @@ fn write_atomic(path: &Path, text: &str) -> std::io::Result<()> {
     fs::rename(&temporary, path)?;
     kairos_tools::trust::note_write(path);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use kairos_llm::models::ApiModel;
+    use serde_json::json;
+
+    use super::*;
+
+    fn option<'a>(options: &'a [ModelOption], id: &str) -> &'a ModelOption {
+        options.iter().find(|option| option.id == id).unwrap_or_else(|| panic!("no {id}"))
+    }
+
+    #[test]
+    fn ids_name_their_family_and_version_without_the_date() {
+        assert_eq!(family_version("claude-opus-5-5"), ("opus".to_owned(), vec![5, 5]));
+        assert_eq!(family_version("claude-sonnet-5"), ("sonnet".to_owned(), vec![5]));
+        assert_eq!(family_version("claude-haiku-4-5-20251001"), ("haiku".to_owned(), vec![4, 5]));
+        assert_eq!(family_version("claude-3-5-sonnet-20241022"), ("other".to_owned(), vec![]));
+        assert_eq!(family_version("my-model"), ("other".to_owned(), vec![]));
+    }
+
+    #[test]
+    fn options_describe_the_offered_models_from_the_table_and_the_price_list() {
+        let catalog = Catalog::builtin();
+        let options = model_options(&catalog);
+        let ids: Vec<&str> = options.iter().map(|option| option.id.as_str()).collect();
+        assert_eq!(ids, catalog.offered(), "same models, same order");
+
+        let opus = option(&options, "claude-opus-5-5");
+        assert!(opus.recommended && opus.latest && opus.screen);
+        assert_eq!(opus.name, "Claude Opus 5.5");
+        assert_eq!(opus.cost_ratio, Some(1.0));
+        assert_eq!(opus.efforts, ["low", "medium", "high", "xhigh", "max"]);
+        assert!(opus.compaction && opus.fallbacks);
+
+        assert_eq!(option(&options, "claude-fable-5-2").cost_ratio, Some(2.0));
+        assert_eq!(option(&options, "claude-sonnet-5-5").cost_ratio, Some(0.5));
+        assert_eq!(option(&options, "claude-haiku-5-5").cost_ratio, Some(0.025));
+        assert!(!option(&options, "claude-haiku-5-5").fallbacks);
+
+        let older = option(&options, "claude-opus-4-6");
+        assert!(!older.latest && !older.recommended && !older.screen);
+        assert_eq!(older.efforts, ["low", "medium", "high", "max"], "no xhigh on this one");
+        assert!(!option(&options, "claude-sonnet-5").latest);
+        assert!(option(&options, "claude-sonnet-5-5").latest);
+        let latest: Vec<&str> =
+            options.iter().filter(|option| option.latest).map(|o| o.id.as_str()).collect();
+        assert_eq!(
+            latest,
+            ["claude-fable-5-2", "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"]
+        );
+        // Verified-only and unservable rows are not offered at all.
+        assert!(!ids.contains(&"claude-mythos-5-2") && !ids.contains(&"claude-haiku-4-5"));
+    }
+
+    #[test]
+    fn a_model_only_the_api_knows_has_no_price_and_can_be_the_newest_of_its_family() {
+        let api: Vec<ApiModel> = ["claude-opus-5-5", "claude-opus-9"]
+            .iter()
+            .filter_map(|id| ApiModel::from_json(&json!({"id": id, "display_name": id})))
+            .collect();
+        let options = model_options(&Catalog::builtin().with_api(&api));
+        let new = option(&options, "claude-opus-9");
+        assert!(new.latest && !new.recommended);
+        assert_eq!(new.cost_ratio, None, "the price list does not know it");
+        assert!(!option(&options, "claude-opus-5-5").latest);
+    }
 }

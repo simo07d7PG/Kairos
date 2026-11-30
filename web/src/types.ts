@@ -39,6 +39,7 @@ export type {
   MemoryView,
   MismatchView,
   ModelCost,
+  ModelOption,
   Notable,
   OnboardingView,
   OpenBody,

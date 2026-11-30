@@ -878,6 +878,49 @@ restart: boolean,
  */
 pending: boolean, };
 
+export type ModelOption = { id: string, 
+/**
+ * The name people know it by, e.g. `Claude Opus 5.5`.
+ */
+name: string, 
+/**
+ * `fable`, `mythos`, `opus`, `sonnet`, `haiku` or `other`.
+ */
+family: string, 
+/**
+ * No offered model of the same family has a higher version.
+ */
+latest: boolean, 
+/**
+ * The default model, the one Kairos is built and tested on.
+ */
+recommended: boolean, 
+/**
+ * Effort levels it accepts, weakest first; empty when it takes none.
+ */
+efforts: Array<string>, 
+/**
+ * Kairos can control the screen with it.
+ */
+screen: boolean, 
+/**
+ * Its price per token against the recommended model's (2.0 is twice as much). Null when
+ * the price list does not know it; its use is then counted at a high, safe price.
+ */
+cost_ratio: number | null, 
+/**
+ * The longest output of one response, when known.
+ */
+max_output: number | null, 
+/**
+ * Long work is summarized on the server, so `llm.compact_at_tokens` applies.
+ */
+compaction: boolean, 
+/**
+ * A declined request is retried on another model, so `llm.refusal_fallback` applies.
+ */
+fallbacks: boolean, };
+
 export type ConfigView = { path: string, 
 /**
  * The file exists; it is created on the first save.
@@ -887,6 +930,10 @@ exists: boolean, fields: Array<ConfigField>,
  * Models the app knows, for the model picker.
  */
 models: Array<string>, 
+/**
+ * The same models described for the owner, in the same order.
+ */
+model_options: Array<ModelOption>, 
 /**
  * Settings saved that wait for a restart.
  */
