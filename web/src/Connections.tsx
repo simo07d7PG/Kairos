@@ -1,12 +1,11 @@
-// 연결: the services Kairos may use (MCP servers), Telegram when it is switched on, and when
-// Kairos speaks first. The owner adds, changes, switches off, signs in to and removes them here;
-// nothing here is reachable by the model.
+// 연결: the services Kairos may use (MCP servers) and when Kairos speaks first. The owner adds,
+// changes, switches off, signs in to and removes them here; nothing here is reachable by the model.
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ApiError, AuthError, api } from "./api";
 import { APPROVAL_LABEL, ConnectionDialog, type Preset } from "./ConnectionDialog";
 import { Icon } from "./icons";
-import { ReachSection } from "./Telegram";
+import { ReachSection } from "./Reach";
 import type { ConnectionView, ConnectionsView, Info, RecommendedView, ToolView } from "./types";
 
 interface Props {

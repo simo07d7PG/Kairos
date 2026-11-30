@@ -101,7 +101,7 @@ headline?: string | null, noun?: string | null, } | { "type": "approval_resolved
  */
 remember: Remember | null, 
 /**
- * `card`, `typed` (a short yes in the thread) or `telegram`.
+ * `card` or `typed` (a short yes in the thread).
  */
 by?: string | null, 
 /**
@@ -115,11 +115,7 @@ key: string, report: UndoView, } | { "type": "reviewed", job: string, } | { "typ
 /**
  * Delivered to a run that was going (`tell_job`, or a message during a desk turn).
  */
-steered: boolean, 
-/**
- * Where he wrote it when not in the app: `telegram`.
- */
-via?: string | null, } | { "type": "queue", messages: Array<QueuedMessage>, } | { "type": "summary", task: TaskSummary, } | { "type": "tamper", id: number, 
+steered: boolean, } | { "type": "queue", messages: Array<QueuedMessage>, } | { "type": "summary", task: TaskSummary, } | { "type": "tamper", id: number, 
 /**
  * `rules`, `schedules`, `config`, `skills` or `memory`.
  */
@@ -728,59 +724,6 @@ minutes?: number,
  * Or until this local time, `YYYY-MM-DDTHH:MM`.
  */
 until?: string | null, };
-
-export type PairedView = { name: string, since: string, };
-
-export type PairingView = { code: string, expires_at: string, 
-/**
- * Opens the bot with the code filled in.
- */
-link?: string | null, };
-
-export type TelegramView = { 
-/**
- * Switched on in the config (`[telegram] enabled`). Off, nothing else here is filled in.
- */
-enabled: boolean, 
-/**
- * This PC has a credential store to keep the token in.
- */
-supported: boolean, 
-/**
- * A token is saved.
- */
-token: boolean, 
-/**
- * The bot's name, once checked this run.
- */
-bot?: string | null, paired?: PairedView | null, 
-/**
- * A pairing code waiting to be sent to the bot.
- */
-pairing?: PairingView | null, 
-/**
- * The pairing file changed outside Kairos: Telegram is stopped until he looks (보안).
- */
-untrusted: boolean, polling: boolean, error?: string | null, 
-/**
- * Messages from other chats ignored.
- */
-ignored: number, 
-/**
- * He counts as away now, so `now` messages go to Telegram (or, with it off, wait for his
- * return).
- */
-away: boolean, };
-
-export type TelegramTokenBody = { token: string, };
-
-export type TelegramPairBody = { 
-/**
- * He has read that text sent through Telegram leaves the PC.
- */
-acknowledged: boolean, };
-
-export type TelegramTestCard = { id: number, };
 
 export type RuleSpec = { "kind": "shell", words: Array<string>, reason: string, } | { "kind": "wsl_shell", words: Array<string>, reason: string, } | { "kind": "mcp", server: string, tool: string, 
 /**

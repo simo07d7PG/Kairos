@@ -143,7 +143,7 @@ pub enum TaskEvent {
         /// What he chose to remember with an approval.
         #[serde(default)]
         remember: Option<Remember>,
-        /// `card`, `typed` (a short yes in the thread) or `telegram`.
+        /// `card` or `typed` (a short yes in the thread).
         #[serde(default)]
         #[cfg_attr(test, ts(optional = nullable))]
         by: Option<String>,
@@ -198,10 +198,6 @@ pub enum TaskEvent {
         /// Delivered to a run that was going (`tell_job`, or a message during a desk turn).
         #[serde(default)]
         steered: bool,
-        /// Where he wrote it when not in the app: `telegram`.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        #[cfg_attr(test, ts(optional = nullable))]
-        via: Option<String>,
     },
     /// Live only: the messages waiting to be delivered to the running job.
     Queue {
@@ -376,7 +372,7 @@ pub enum TaskEvent {
         lines: Vec<ReviewLine>,
         cannot_see: Vec<String>,
     },
-    /// Onboarding: a connection Kairos offers (`telegram`, `mail`), one card each.
+    /// Onboarding: a connection Kairos offers (`mail`), one card each.
     Offer {
         kind: String,
     },

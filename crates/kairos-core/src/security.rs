@@ -21,8 +21,6 @@ use crate::{
 };
 
 const LOG_FILE: &str = "security-log.jsonl";
-/// The Telegram pairing: which chat may answer cards. It grants power like a grant does.
-pub const TELEGRAM_FILE: &str = "telegram.json";
 /// The log is rotated once it is this big.
 const LOG_MAX_BYTES: u64 = 256 * 1024;
 
@@ -35,7 +33,6 @@ pub fn config_file() -> Option<PathBuf> {
 pub fn watched(dirs: &DataDirs, config_file: Option<&Path>) -> Vec<(Kind, PathBuf)> {
     let mut list = vec![
         (Kind::Rules, dirs.root.join(grants::FILE)),
-        (Kind::Rules, dirs.root.join(TELEGRAM_FILE)),
         (Kind::Schedules, dirs.root.join(followups::FILE)),
         (Kind::Skills, dirs.skills.clone()),
         (Kind::Memory, dirs.memories.clone()),
@@ -152,19 +149,10 @@ mod tests {
         let kinds: Vec<Kind> = list.iter().map(|(k, _)| *k).collect();
         assert_eq!(
             kinds,
-            [
-                Kind::Rules,
-                Kind::Rules,
-                Kind::Schedules,
-                Kind::Skills,
-                Kind::Memory,
-                Kind::Memory,
-                Kind::Config
-            ]
+            [Kind::Rules, Kind::Schedules, Kind::Skills, Kind::Memory, Kind::Memory, Kind::Config]
         );
-        assert!(list.iter().any(|(_, path)| path.ends_with(TELEGRAM_FILE)));
         assert!(list.iter().any(|(_, path)| path.ends_with(followups::FILE)));
         assert!(list.iter().any(|(_, path)| path.ends_with(crate::memory::PROFILE_FILE)));
-        assert_eq!(watched(&dirs, None).len(), 6);
+        assert_eq!(watched(&dirs, None).len(), 5);
     }
 }

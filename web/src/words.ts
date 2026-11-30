@@ -37,7 +37,6 @@ const REASON: Record<string, [string, string]> = {
   "promise made after reading documents": ["문서를 읽은 뒤에 약속을 잡으려고 해요", "문서를 읽은 뒤 약속 잡기"],
   "promise made after reading web pages, connected tools or the screen": ["바깥 내용을 본 뒤에 약속을 잡으려고 해요", "바깥 내용을 본 뒤 약속 잡기"],
   "every promise needs approval": ["약속을 잡으려고 해요", "약속 잡기"],
-  "telegram test": ["텔레그램 확인을 시험하려고 해요", "텔레그램 확인 시험"],
   "touches Kairos's own state": ["Kairos 자신의 설정에 손대려고 해요", "Kairos 설정에 손대기"],
   "obfuscated command": ["알아보기 어렵게 쓴 명령을 실행하려고 해요", "알아보기 어려운 명령 실행"],
   "inline code that cannot be checked": ["미리 확인할 수 없는 코드를 실행하려고 해요", "확인할 수 없는 코드 실행"],

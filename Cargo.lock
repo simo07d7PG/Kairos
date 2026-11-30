@@ -2890,7 +2890,6 @@ dependencies = [
  "kairos-desktop",
  "kairos-llm",
  "kairos-tools",
- "reqwest",
  "rfd",
  "serde",
  "serde_json",

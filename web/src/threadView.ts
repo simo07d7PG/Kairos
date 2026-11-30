@@ -95,7 +95,7 @@ interface FromJob {
 }
 
 export type Message =
-  | (Base & { kind: "owner"; text: string; attachments: AttachmentInfo[]; via: string | null })
+  | (Base & { kind: "owner"; text: string; attachments: AttachmentInfo[] })
   | (Base & { kind: "desk"; items: Item[]; finished: boolean; undo: UndoInfo | null })
   | (Base & { kind: "job"; job: string; title: string })
   | (Base & { kind: "jobline"; job: string; title: string; state: string })
@@ -252,7 +252,7 @@ export function messagesOf(entries: readonly ThreadEntry[]): Message[] {
     const jobTitle = job ? (titles.get(job) ?? null) : null;
     switch (event.type) {
       case "user_message":
-        if (entry.from === "owner") out.push({ ...base, kind: "owner", text: event.text, attachments: event.attachments ?? [], via: event.via ?? null });
+        if (entry.from === "owner") out.push({ ...base, kind: "owner", text: event.text, attachments: event.attachments ?? [] });
         break;
       case "job":
         if (event.state === "queued") out.push({ ...base, kind: "job", job: event.job, title: event.title });

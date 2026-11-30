@@ -90,16 +90,16 @@ pub(crate) fn status_word(status: Status) -> &'static str {
 /// Tells the activity tracker about an event the owner may want to hear about.
 pub(crate) fn announce_event(activity: &Activity, id: &str, title: &str, event: &TaskEvent) {
     match event {
-        TaskEvent::ApprovalRequested { id: card, action, reasons, headline, .. } => {
+        TaskEvent::ApprovalRequested { action, reasons, headline, .. } => {
             let text = if reasons.iter().any(|r| r == "checkpoint") {
                 action.clone()
             } else {
                 format!("허락해 주실 게 있어요: {}", headline.as_deref().unwrap_or(action))
             };
-            activity.emit_full(id, title, NoticeKind::Approval, &text, Some(*card));
+            activity.emit(id, title, NoticeKind::Approval, &text);
         }
-        TaskEvent::QuestionAsked { id: card, question } => {
-            activity.emit_full(id, title, NoticeKind::Question, question, Some(*card));
+        TaskEvent::QuestionAsked { question, .. } => {
+            activity.emit(id, title, NoticeKind::Question, question);
         }
         TaskEvent::Tamper { kind, .. } => {
             let text = format!(
@@ -362,7 +362,6 @@ impl Host for JobHost {
                         text,
                         attachments: Vec::new(),
                         steered: true,
-                        via: None,
                     });
                 }
                 UserMessage { content: vec![Block::text(&note.text)] }
@@ -376,7 +375,6 @@ impl Host for JobHost {
                 text: message.text.clone(),
                 attachments: message.attachments.clone(),
                 steered: true,
-                via: None,
             });
             let files = attachments::describe(self.manager.thread().dir(), &message.attachments);
             let mut content = vec![Block::text(OWNER_THROUGH_DESK), Block::text(&message.text)];

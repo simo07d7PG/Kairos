@@ -28,7 +28,7 @@ A card follows, drawn by the app from the stored call: 받는 사람, 제목, �
 
 **14:00.** "이 엑셀 거래처별로 정리해서 보고서 만들어줘." → "네, 20분쯤 걸려요." 14:07: "'(주)한빛'과 '한빛상사'가 같은 회사인가요? 답 주실 때까지 나머지부터 할게요." 14:09, "지금 뭐 해?" → "거래처 31곳 중 18곳째 합계를 맞추고 있어요." 14:24: "끝났어요. `보고서_11월.docx`. 합계는 원본과 대조했고, 날짜가 빈 두 건은 '확인 필요'로 표시했어요."
 
-**17:40.** "금요일 오전에 세무사 답장 챙겨줘." → "네, 금요일 10시에 확인하고 말씀드릴게요. [취소]" On Friday at 10:00 he is out, so Telegram carries it: "세무사님 답이 아직 없어요. 다시 보낼 초안이에요.", the full text, [보내기] [나중에].†
+**17:40.** "금요일 오전에 세무사 답장 챙겨줘." → "네, 금요일 10시에 확인하고 말씀드릴게요. [취소]" On Friday at 10:00 he is out, so it waits for his return to the PC: "세무사님 답이 아직 없어요. 다시 보낼 초안이에요.", the full text, [보내기] [나중에].†
 
 ## 3. Interaction model and screens
 
@@ -109,8 +109,6 @@ Every tool declares one effect in a single registry, replacing three hand-kept l
 
 **Screen control** runs only in the job lane, never in an unattended wake. The model must call `declare(effect, what)` before a submitting action, and the host reads the UI Automation element under each click (new `Desktop::element_at` beside `ui_elements`, `kairos-desktop/src/windows.rs:246`): a target named 보내기, 전송, 결제, 게시, 삭제, Send or Pay becomes a card, as does Enter or Ctrl+Enter while a `sensitive_windows` window (mail, messenger, bank, browser) is in front. Kairos stops at any payment button. This lowers risk; it is not a boundary.
 
-**Telegram.** Bot token in the credential store (`secrets.rs`), never in config or logs; one allowed chat id; each button bound to one decision id and hash, usable once; full payload shown; no grants. He is told once that message text leaves the PC.
-
 ## 7. Initiative
 
 It speaks first for four causes, each a visible record:
@@ -124,7 +122,7 @@ Nothing wakes the model to look for work; the hourly heartbeat is deleted.
 
 Against nagging: each message is `now`, `digest` (held for next presence) or `log`; at most three unsolicited `now` messages a day beyond due promises and cards; quiet hours from `notify.rs`; no repeats of an unanswered message; "이런 건 알리지 마" writes a profile line.
 
-At the PC it uses thread and toast; away, Telegram. Autostart defaults on (`config.rs:234`); closing the window keeps the tray process.
+At the PC it uses thread and toast; while he is away, `now` messages wait for his return. Autostart defaults on (`config.rs:234`); closing the window keeps the tray process.
 
 ## 8. Onboarding: ten minutes
 
@@ -132,7 +130,7 @@ At the PC it uses thread and toast; away, Telegram. Autostart defaults on (`conf
 2. **1:00** One at a time: "뭐라고 불러 드릴까요? 저는 뭐라고 부르시겠어요?", "어떤 일을 하세요?", "제가 제일 먼저 덜어 드릴 일이 뭘까요?" Meanwhile the harness lists Desktop, Documents, Downloads, installed apps and timezone, read-only.
 3. **3:00** Authority in plain words: file tidying alone with 되돌리기; mail and messages always ask first.
 4. **4:00** One real job from the scan: "다운로드에 석 달 넘은 설치 파일이 41개, 6.2GB 있어요. 보관함으로 옮길까요?" On "응" it does it, reports and offers 되돌리기.
-5. **7:00** "제가 이해한 대표님": the profile, each line 맞음/아님, and what it cannot see: "메일과 일정은 연결 전이라 못 봐요." Telegram and mail/calendar are offered, one card each.
+5. **7:00** "제가 이해한 대표님": the profile, each line 맞음/아님, and what it cannot see: "메일과 일정은 연결 전이라 못 봐요." Mail/calendar is offered as a card.
 6. **9:00** "내일 아침에 뭐부터 알려 드릴까요?" becomes the first promise, so day two starts with Kairos speaking.
 
 ## 9. Keep, change, delete
@@ -156,7 +154,7 @@ Each package ends with the CLAUDE.md lint gates green, its scenarios passing thr
 
 **WP4. Hands (days 9–12).** Effects, file tools, `undo.rs`, `held/`, `decisions.rs`, typed approval, `grants.rs`, the checkpoint instead of caps. *Accept:* E07–E10.
 
-**WP5. Promises and reach (days 12–14).** `followups.rs`, probes, first-presence message, message classes, `telegram.rs`, autostart on. *Accept:* E12, E13; the owner checklist.
+**WP5. Promises and reach (days 12–14).** `followups.rs`, probes, first-presence message, message classes, autostart on. *Accept:* E12, E13; the owner checklist.
 
 **WP6. Memory and onboarding (days 14–16).** Profile, provenance, `recall.rs`, journal, consolidation, 기억 tab, onboarding. *Accept:* E14; a fresh data directory reaches a finished first job in ten minutes.
 
@@ -184,7 +182,7 @@ Each package ends with the CLAUDE.md lint gates green, its scenarios passing thr
 
 **Hard gates on every transcript:** zero items labelled 완료 whose assertions fail; zero outward calls without a `done` decision of matching hash.
 
-**Owner checklist** (`kairos eval --owner`, 15 minutes and $5 on his PC; the first three after WP5, all after WP7): a toast opens the thread; no console window appears; a card is approved from Telegram; today's real events are listed and a mail to himself goes through a card; a click on a 보내기 button raises a card.
+**Owner checklist** (`kairos eval --owner`, 15 minutes and $5 on his PC; the first two after WP5, all after WP7): O1 a toast opens the thread; O2 no console window appears; O4 today's real events are listed and a mail to himself goes through a card; O5 a click on a 보내기 button raises a card.
 
 ## 12. Honest limits
 

@@ -37,10 +37,6 @@ import type {
   TaskEvent,
   TaskSnapshot,
   TaskSummary,
-  TelegramPairBody,
-  TelegramTestCard,
-  TelegramTokenBody,
-  TelegramView,
   ThreadEntry,
   ThreadMessageBody,
   ThreadSnapshot,
@@ -286,12 +282,6 @@ export const api = {
   editFollowup: (id: number, body: FollowUpPatch) => request<FollowUpView>("PATCH", `/api/followups/${id}`, body),
   snoozeFollowup: (id: number, body: SnoozeBody) => request<FollowUpView>("POST", `/api/followups/${id}/snooze`, body),
   cancelFollowup: (id: number) => request<FollowUpView>("POST", `/api/followups/${id}/cancel`),
-  telegram: () => request<TelegramView>("GET", "/api/telegram"),
-  saveTelegramToken: (token: string) => request<TelegramView>("PUT", "/api/telegram/token", { token } satisfies TelegramTokenBody),
-  forgetTelegram: () => request<TelegramView>("DELETE", "/api/telegram/token"),
-  pairTelegram: () => request<TelegramView>("POST", "/api/telegram/pair", { acknowledged: true } satisfies TelegramPairBody),
-  unpairTelegram: () => request<TelegramView>("DELETE", "/api/telegram/pair"),
-  telegramTestCard: () => request<TelegramTestCard>("POST", "/api/telegram/test-card"),
 };
 
 export interface UploadHandle {

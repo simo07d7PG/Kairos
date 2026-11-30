@@ -44,14 +44,6 @@ pub struct Notable {
     pub text: String,
     /// The settings and the user's presence say this should be announced.
     pub show: bool,
-    /// The card it is about, for a channel that can answer it (Telegram).
-    #[serde(skip)]
-    #[cfg_attr(test, ts(skip))]
-    pub decision: Option<u64>,
-    /// The whole text, for a channel with room for it (Telegram); `text` is cut for a toast.
-    #[serde(skip)]
-    #[cfg_attr(test, ts(skip))]
-    pub full: String,
 }
 
 /// How many tasks are working and how many wait for the user.
@@ -194,19 +186,6 @@ impl Activity {
 
     /// Announces something about a task, deciding whether it should be shown.
     pub(crate) fn emit(&self, task_id: &str, title: &str, kind: Kind, text: &str) {
-        self.emit_full(task_id, title, kind, text, None);
-    }
-
-    /// Like [`Activity::emit`], about card `decision` when there is one; `text` is kept whole
-    /// for the channels that have room for it.
-    pub(crate) fn emit_full(
-        &self,
-        task_id: &str,
-        title: &str,
-        kind: Kind,
-        text: &str,
-        decision: Option<u64>,
-    ) {
         let verdict = {
             let settings = self.settings.read().unwrap_or_else(PoisonError::into_inner);
             notify::verdict(&settings, kind, chrono::Local::now().time())
@@ -233,8 +212,6 @@ impl Activity {
             kind: kind.as_str().to_owned(),
             text: short(text),
             show,
-            decision,
-            full: text.chars().take(3500).collect(),
         });
     }
 }

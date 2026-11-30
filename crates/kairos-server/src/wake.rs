@@ -28,9 +28,6 @@ pub enum WakeKind {
         text: String,
         #[serde(default)]
         attachments: Vec<AttachmentInfo>,
-        /// Where he wrote it when not in the app: `telegram`. The reply goes back there.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        via: Option<String>,
     },
     /// A job ended; the host already drew its report. The desk takes note without a request.
     JobReport { job: String, text: String },
@@ -207,10 +204,7 @@ impl WakeQueue {
         let taken: Vec<Wake> = inner
             .queue
             .iter()
-            .filter(|wake| {
-                // Words from Telegram get their own turn, so the reply goes back there.
-                wake.id != current && matches!(wake.kind, WakeKind::Owner { via: None, .. })
-            })
+            .filter(|wake| wake.id != current && matches!(wake.kind, WakeKind::Owner { .. }))
             .cloned()
             .collect();
         inner.queue.retain(|wake| !taken.iter().any(|t| t.id == wake.id));
@@ -231,7 +225,7 @@ mod tests {
     use super::*;
 
     fn owner(seq: u64, text: &str) -> WakeKind {
-        WakeKind::Owner { seq, text: text.to_owned(), attachments: Vec::new(), via: None }
+        WakeKind::Owner { seq, text: text.to_owned(), attachments: Vec::new() }
     }
 
     #[test]
@@ -250,6 +244,15 @@ mod tests {
                 missed: false,
             }
         );
+    }
+
+    #[test]
+    fn an_owner_wake_with_the_via_of_an_earlier_version_still_loads() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let old = r#"{"wake":{"id":5,"at":"2026-11-26T09:00:00+09:00","kind":"owner","seq":3,"text":"안녕","via":"telegram"}}"#;
+        fs::write(dir.path().join(FILE), format!("{old}\n")).expect("write");
+        let queue = WakeQueue::load(dir.path());
+        assert_eq!(queue.peek().expect("kept").kind, owner(3, "안녕"));
     }
 
     #[tokio::test]

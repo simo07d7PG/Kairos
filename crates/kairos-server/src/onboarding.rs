@@ -317,24 +317,8 @@ impl TaskManager {
             .map(|connections| kairos_core::secretary::find(&connections.snapshot()))
             .unwrap_or_default();
         let missing = kairos_core::secretary::cannot_see(&secretary);
-        // Telegram is offered only where he turned it on.
-        let offer_telegram = self.telegram().enabled() && !self.telegram().is_paired();
-        let mut cannot_see = Vec::new();
-        if let Some(missing) = missing {
-            cannot_see.push(missing.to_owned());
-        }
-        if offer_telegram {
-            cannot_see
-                .push("텔레그램은 연결 전이라, 자리를 비우시면 연락드릴 수 없어요.".to_owned());
-        }
+        let cannot_see: Vec<String> = missing.into_iter().map(str::to_owned).collect();
         self.thread().append(Speaker::Host, None, TaskEvent::Review { lines, cannot_see });
-        if offer_telegram {
-            self.thread().append(
-                Speaker::Host,
-                None,
-                TaskEvent::Offer { kind: "telegram".to_owned() },
-            );
-        }
         if missing.is_some() {
             self.thread().append(Speaker::Host, None, TaskEvent::Offer { kind: "mail".to_owned() });
         }

@@ -143,17 +143,16 @@ impl TaskManager {
     }
 
     /// Handles one wake: a turn of the desk, or a note it takes without a request. What the
-    /// desk says for a promise, a probe or his words from Telegram is then delivered by its
-    /// class (`reach.rs`).
+    /// desk says for a promise or a probe is then delivered by its class (`reach.rs`).
     pub async fn handle_wake(self: &Arc<Self>, wake: &Wake) {
         let from = self.thread().next_seq();
         let cause = match &wake.kind {
-            WakeKind::Owner { seq, text, attachments, via } => {
+            WakeKind::Owner { seq, text, attachments } => {
                 let latest = Some((text.clone(), attachments.clone()));
                 let jobs_before = self.list().len();
                 self.desk_turn(wake.id, text, attachments, latest, Some(*seq), false).await;
                 self.onboarding_turn_ended(jobs_before);
-                (via.as_deref() == Some("telegram")).then_some(Cause::Telegram)
+                None
             }
             WakeKind::JobReport { text, .. } => {
                 self.desk_note(wake.id, text);
@@ -203,7 +202,7 @@ impl TaskManager {
         };
         if let Some(cause) = cause {
             let said = self.desk_said_since(from);
-            self.reach_out(cause, &said, self.toolbox().clock.now_utc()).await;
+            self.reach_out(cause, &said, self.toolbox().clock.now_utc());
         }
     }
 

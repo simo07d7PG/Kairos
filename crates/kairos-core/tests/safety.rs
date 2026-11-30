@@ -379,7 +379,6 @@ async fn edits_to_each_kind_of_protected_file_are_detected() {
     let _turn = SERIAL.lock().await;
     for (relative, kind) in [
         ("../data/followups.json", "schedules"),
-        ("../data/telegram.json", "rules"),
         ("../data/skills/evil/SKILL.md", "skills"),
         ("../data/memories/note.md", "memory"),
     ] {

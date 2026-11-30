@@ -205,7 +205,6 @@ fn seed(data: &Path, home: &Path) -> Result<(), String> {
         text: text.to_owned(),
         attachments: Vec::new(),
         steered: false,
-        via: None,
     };
     let desk = |text: &str| TaskEvent::Text { text: text.to_owned() };
     let store = MemoryStore::new(data, &data.join("memories"));

@@ -41,7 +41,6 @@ mod security_api;
 mod skill_drafts;
 mod start;
 mod store;
-mod telegram;
 mod thread;
 #[cfg(test)]
 mod typegen;
@@ -97,7 +96,6 @@ pub use rules_api::Remember;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 pub use start::{APP_TOKEN_ENV, Access, Listen, Server, start, start_state, start_with};
-pub use telegram::{DEFAULT_API as TELEGRAM_API, TEST_TOOL as TELEGRAM_TEST_TOOL};
 pub use thread::{Speaker, ThreadEntry};
 use tokio::net::TcpListener;
 use tokio_stream::wrappers::{BroadcastStream, WatchStream};
@@ -328,10 +326,6 @@ pub fn router(state: AppState) -> Router {
         .route("/followups/{id}", axum::routing::patch(followups::edit))
         .route("/followups/{id}/snooze", post(followups::snooze))
         .route("/followups/{id}/cancel", post(followups::cancel))
-        .route("/telegram", get(telegram::view))
-        .route("/telegram/token", put(telegram::save_token).delete(telegram::forget))
-        .route("/telegram/pair", post(telegram::pair).delete(telegram::unpair))
-        .route("/telegram/test-card", post(telegram::test_card))
         .route("/presence", put(put_presence))
         .route("/notable", get(notable_events))
         .route("/key", put(save_key).delete(delete_key))

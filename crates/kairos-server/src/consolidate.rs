@@ -3,7 +3,7 @@
 //! learn from) with the journal of that time, and may propose at most three lines for his
 //! profile. They are drawn in the thread with [맞아요] [틀렸어]; nothing is kept until he says a
 //! line is right, a line he rejects is not proposed again, and one left unanswered lapses after
-//! three days. Proposals never interrupt him (no toast, no Telegram).
+//! three days. Proposals never interrupt him (no toast).
 //!
 //! The request is small and bounded: no tools, low effort, at most 24,000 characters of thread
 //! and 6,000 of journal, 800 output tokens, recorded in the spending ledger, and skipped when the

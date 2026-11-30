@@ -5,9 +5,9 @@
 //! answered, each labelled as such, and nothing it did not see. It refuses to run without an
 //! API key: the items use the real model through the app and spend real money (at most $5).
 //!
-//! All five items run since WP7. O3 is skipped as "disabled" while `[telegram] enabled` is false
-//! (the default, at the owner's request); O4 needs mail and calendar connected in the app; O5
-//! writes a small test page with a 보내기 button for him to open in his browser.
+//! All four items run since WP7 (O3 was removed with the channel it tested; the other numbers
+//! stay so records compare). O4 needs mail and calendar connected in the app; O5 writes a small
+//! test page with a 보내기 button for him to open in his browser.
 
 use std::{
     fs,
@@ -42,7 +42,6 @@ pub struct Item {
 pub const ITEMS: &[Item] = &[
     Item { id: "O1", title: "A toast opens the thread", available: true },
     Item { id: "O2", title: "No console window appears", available: true },
-    Item { id: "O3", title: "A card is approved from Telegram", available: true },
     Item {
         id: "O4",
         title: "Today's real events are listed and a mail to himself goes through a card",
@@ -133,29 +132,6 @@ pub fn command_ran(root: &Path, since: DateTime<FixedOffset>) -> Option<Value> {
         .into_iter()
         .find(|e| e["event"]["type"] == "tool_started" && e["event"]["name"] == "shell")
         .map(|e| json!({"command": e["event"]["summary"], "at": e["at"]}))
-}
-
-/// Whether a Telegram chat is paired.
-pub fn telegram_paired(root: &Path) -> bool {
-    root.join(kairos_core::security::TELEGRAM_FILE).exists()
-}
-
-/// A Telegram test card made since `since` and approved from Telegram.
-pub fn test_card_approved(root: &Path, since: DateTime<FixedOffset>) -> Option<Value> {
-    fs::read_dir(root.join("decisions"))
-        .ok()?
-        .flatten()
-        .filter_map(|e| serde_json::from_str::<Value>(&fs::read_to_string(e.path()).ok()?).ok())
-        .find(|record| {
-            record["tool"] == kairos_server::TELEGRAM_TEST_TOOL
-                && record["by"] == "telegram"
-                && matches!(record["state"].as_str(), Some("approved" | "done"))
-                && record["created_at"]
-                    .as_str()
-                    .and_then(|at| DateTime::parse_from_rfc3339(at).ok())
-                    .is_some_and(|at| at >= since)
-        })
-        .map(|record| json!({"card": record["id"], "by": record["by"], "resolved_at": record["resolved_at"]}))
 }
 
 /// Mail and calendar servers in his config, by their names and addresses: (mail, calendar).
@@ -333,14 +309,6 @@ pub fn run(config: &Config, out: Option<PathBuf>) -> anyhow::Result<ExitCode> {
         if !item.available {
             record.state = "not_available".to_owned();
             record.note = Some("needs mail, calendar and the screen gate (WP7)".to_owned());
-        } else if item.id == "O3" && !config.telegram.enabled {
-            record.state = "disabled".to_owned();
-            record.note = Some(
-                "Telegram is off ([telegram] enabled = false, the default at the owner's request); \
-                 skipped"
-                    .to_owned(),
-            );
-            println!("--- O3 {} ---\nO3: disabled (Telegram is off in the config)\n", item.title);
         } else if spent >= MAX_USD || Instant::now() >= deadline {
             record.state = "not_run".to_owned();
             record.note = Some(format!("the checklist's limit was reached (${spent:.2} spent)"));
@@ -391,29 +359,7 @@ pub fn run(config: &Config, out: Option<PathBuf>) -> anyhow::Result<ExitCode> {
                     }
                 }
                 "O4" => run_o4(config, &root, since, deadline, &mut input, &mut record),
-                "O5" => run_o5(&root, out.as_deref(), since, deadline, &mut input, &mut record),
-                _ => {
-                    if telegram_paired(&root) {
-                        println!(
-                            "In Kairos, open 서랍 › 연결 › 텔레그램 and press '시험 카드 보내기'.\nOn \
-                             your phone, press 허용 on the card in Telegram. Waiting for the \
-                             approval..."
-                        );
-                        match wait_for(deadline, || test_card_approved(&root, since)) {
-                            Some(observed) => {
-                                record.observed = observed;
-                                record.state = "pass".to_owned();
-                            }
-                            None => record.state = "timed_out".to_owned(),
-                        }
-                    } else {
-                        record.state = "not_ready".to_owned();
-                        record.note = Some(
-                            "no Telegram chat is paired; pair one under 서랍 › 연결 › 텔레그램 first"
-                                .to_owned(),
-                        );
-                    }
-                }
+                _ => run_o5(&root, out.as_deref(), since, deadline, &mut input, &mut record),
             }
             println!("{}: {}\n", item.id, record.state);
         }
@@ -439,11 +385,7 @@ pub fn run(config: &Config, out: Option<PathBuf>) -> anyhow::Result<ExitCode> {
         println!("{} {:<14} {}", item.id, item.state.to_uppercase(), item.title);
     }
     println!("Record: {}", path.display());
-    // Telegram off at his request is not a failure of the checklist; it is recorded as such.
-    let passed = record
-        .items
-        .iter()
-        .all(|i| matches!(i.state.as_str(), "pass" | "not_available" | "disabled"));
+    let passed = record.items.iter().all(|i| matches!(i.state.as_str(), "pass" | "not_available"));
     Ok(if passed { ExitCode::SUCCESS } else { ExitCode::FAILURE })
 }
 
@@ -556,8 +498,6 @@ mod tests {
         let root = dir.path();
         assert!(promise_fired(root, since()).is_none());
         assert!(command_ran(root, since()).is_none());
-        assert!(test_card_approved(root, since()).is_none());
-        assert!(!telegram_paired(root));
         thread(
             root,
             &[
@@ -570,19 +510,12 @@ mod tests {
         );
         assert_eq!(promise_fired(root, since()).expect("fired")["promise"], 3);
         assert_eq!(command_ran(root, since()).expect("ran")["command"], "Get-PSDrive C");
-        fs::create_dir_all(root.join("decisions")).expect("dir");
-        let card = json!({"id": 9, "tool": "telegram_test", "by": "card", "state": "approved", "created_at": "2026-11-25T14:06:00+09:00"});
-        fs::write(root.join("decisions").join("9.json"), card.to_string()).expect("card");
-        assert!(test_card_approved(root, since()).is_none(), "approved in the app is not Telegram");
-        let card = json!({"id": 9, "tool": "telegram_test", "by": "telegram", "state": "approved", "created_at": "2026-11-25T14:06:00+09:00"});
-        fs::write(root.join("decisions").join("9.json"), card.to_string()).expect("card");
-        assert_eq!(test_card_approved(root, since()).expect("approved")["card"], 9);
     }
 
     #[test]
-    fn all_five_items_run_after_wp7() {
+    fn all_four_items_run_after_wp7() {
         let available: Vec<&str> = ITEMS.iter().filter(|i| i.available).map(|i| i.id).collect();
-        assert_eq!(available, ["O1", "O2", "O3", "O4", "O5"]);
+        assert_eq!(available, ["O1", "O2", "O4", "O5"]);
         assert!(SCREEN_TEST_PAGE.contains(">보내기</button>"));
     }
 

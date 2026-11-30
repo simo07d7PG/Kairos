@@ -1,14 +1,13 @@
 //! Message classes: what may interrupt the owner, and how.
 //!
 //! Everything Kairos says on its own is in the thread. Whether it also interrupts is its class:
-//! `now` (a toast while he is at the PC, Telegram while he is away), `digest` (held for his next
-//! return) or `log` (the thread only). Cards and due promises are `now`; a probe's message is
-//! `now` at most three times a day, and never while an earlier one of the same promise waits for
-//! his reply; a reply to words he wrote in Telegram goes back there; what Kairos says when he
-//! returns is `log`. The notification settings and quiet hours (`notify.rs`) hold the rest back,
-//! and promises and probes wait out quiet hours before they wake the model at all. With no way
-//! to reach him while he is away (Telegram is off unless he turns it on), a `now` message waits
-//! for his return like a `digest`.
+//! `now` (a toast while he is at the PC), `digest` (held for his next return) or `log` (the
+//! thread only). Cards and due promises are `now`; a probe's message is `now` at most three
+//! times a day, and never while an earlier one of the same promise waits for his reply; what
+//! Kairos says when he returns is `log`. The notification settings and quiet hours (`notify.rs`)
+//! hold the rest back, and promises and probes wait out quiet hours before they wake the model
+//! at all. Nothing reaches him while he is away, so a `now` message then waits for his return
+//! like a `digest`.
 
 use std::{
     fs,
@@ -41,8 +40,6 @@ pub enum Cause {
     Promise,
     /// A promise's probe saw a change: `now` within the day's share.
     Probe { id: u64 },
-    /// He wrote in Telegram: the reply goes there.
-    Telegram,
 }
 
 /// A message held for his return.
@@ -161,20 +158,15 @@ impl TaskManager {
     }
 
     /// What the desk said for a wake with `cause`, delivered by its class.
-    pub(crate) async fn reach_out(&self, cause: Cause, text: &str, now: DateTime<Utc>) {
+    pub(crate) fn reach_out(&self, cause: Cause, text: &str, now: DateTime<Utc>) {
         let text = text.trim();
         if text.is_empty() {
             return;
         }
         match cause {
-            Cause::Telegram => {
-                if let Err(error) = self.telegram().send_text(text).await {
-                    tracing::warn!(%error, "cannot send the reply to Telegram");
-                }
-            }
             Cause::Promise => {
-                if self.owner_away() && !self.telegram().can_send() {
-                    // No channel reaches him away from the PC: it waits for his return.
+                if self.owner_away() {
+                    // Nothing reaches him away from the PC: it waits for his return.
                     self.reach().hold(&now.to_rfc3339(), text);
                     tracing::info!("a due promise's message waits for the owner's return");
                     return;
@@ -190,7 +182,7 @@ impl TaskManager {
                 // "이런 건 알리지 마": his profile holds probe news back for his return.
                 let muted =
                     self.memory_on() && self.memory().muted(kairos_core::memory::Mute::ProbeNews);
-                let unreachable = self.owner_away() && !self.telegram().can_send();
+                let unreachable = self.owner_away();
                 if repeat
                     || muted
                     || unreachable
@@ -213,9 +205,9 @@ impl TaskManager {
         }
     }
 
-    /// A `now` message: a toast at the PC, Telegram away (the app's and the bridge's part).
+    /// A `now` message: a toast at the PC (the app's and the bridge's part).
     fn interrupt(&self, text: &str) {
-        self.activity().emit_full("~thread", "Kairos", Kind::Proactive, text, None);
+        self.activity().emit("~thread", "Kairos", Kind::Proactive, text);
     }
 }
 

@@ -3431,13 +3431,6 @@ button.k-row:hover .k-row-main b {
   font-size: var(--fs-1);
 }
 
-.k-via {
-  display: inline-block;
-  margin-top: 4px;
-  font-size: var(--fs-1);
-  color: var(--ink-3);
-}
-
 /* 오늘's 약속: each with 미루기, 고치기 and 취소 */
 .k-promise-row {
   display: grid;
@@ -3513,38 +3506,16 @@ button.k-row:hover .k-row-main b {
   color: var(--bad);
 }
 
-/* 연결 › 텔레그램 */
-.k-telegram {
+/* 연결 › 먼저 연락하는 때 */
+.k-reach {
   display: grid;
   gap: 12px;
 }
 
-.k-telegram-code {
-  display: inline-block;
-  padding: 6px 12px;
-  border-radius: var(--r-s);
-  background: var(--soft);
-  font: 600 var(--fs-6) / 1.2 var(--font-mono);
-  letter-spacing: 0.12em;
-  color: var(--ink);
-}
-
-.k-telegram ol {
-  margin: 0;
-  padding-left: 20px;
-  display: grid;
-  gap: 6px;
-  color: var(--ink-2);
-}
-
-.k-telegram > .conn-head + .hint {
+.k-reach > .conn-head + .hint {
   margin-top: 0;
 }
 
-.k-telegram > .conn-head:not(:first-child) {
+.k-reach > .conn-head:not(:first-child) {
   margin-top: 12px;
-}
-
-.k-telegram a {
-  color: var(--accent);
 }

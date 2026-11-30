@@ -767,9 +767,9 @@ async fn a_promise_that_comes_due_wakes_the_desk_in_the_thread() {
 }
 
 #[tokio::test]
-async fn away_with_no_channel_a_due_promise_waits_for_his_return() {
+async fn away_from_the_pc_a_due_promise_waits_for_his_return() {
     let fixture = Fixture::new().await;
-    // Telegram is off (the default) and the PC cannot tell idle time: he counts as away.
+    // The PC cannot tell idle time: he counts as away.
     let id = promise(&fixture, "세무사님 답장이 왔는지 봐줘", "2026-11-25T14:40");
     let mut notable = fixture.state.tasks().activity().subscribe();
     fixture.desk(vec![
@@ -784,7 +784,7 @@ async fn away_with_no_channel_a_due_promise_waits_for_his_return() {
     while let Ok(event) = notable.try_recv() {
         interrupted |= event.kind == "proactive";
     }
-    assert!(!interrupted, "no toast and nothing sent while he is away with no channel");
+    assert!(!interrupted, "no toast while he is away");
     assert!(of(&fixture.entries().await, "host", "promise").iter().any(|e| e["event"]["id"] == id));
     // His next first presence names the message that waited.
     yesterday_presence(&fixture);

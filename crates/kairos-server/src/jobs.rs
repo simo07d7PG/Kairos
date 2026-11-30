@@ -48,7 +48,6 @@ use crate::{
     reach::{IdleProbe, Reach},
     rules_api::{Remember, RuleOfferView},
     store::{self, FollowUp, JobState, TaskEntry},
-    telegram::Telegram,
     thread::{Speaker, ThreadStore},
     wake::{WakeKind, WakeQueue},
 };
@@ -198,7 +197,6 @@ pub struct TaskManager {
     scheduler: tokio::sync::Mutex<()>,
     /// What may interrupt the owner, and how often it did today.
     reach: Reach,
-    telegram: Telegram,
     /// One job is started at a time.
     lane: Mutex<()>,
     /// One consolidation at a time.
@@ -237,7 +235,6 @@ impl TaskManager {
         let promises = kairos_core::proactive::followups::FollowUpStore::new(&dirs.root);
         promises.migrate(toolbox.clock.now_utc(), &toolbox.clock.zone());
         let reach = Reach::new(&dirs.root);
-        let telegram = Telegram::new(&dirs.root);
         let toolbox = Toolbox { jobs: true, followups: true, ..toolbox };
         let manager = Self {
             settings: RwLock::new(Arc::new(settings)),
@@ -261,7 +258,6 @@ impl TaskManager {
             closing: watch::channel(false).0,
             scheduler: tokio::sync::Mutex::new(()),
             reach,
-            telegram,
             lane: Mutex::new(()),
             consolidation: tokio::sync::Mutex::new(()),
             onboarding: Mutex::new(()),
@@ -373,10 +369,6 @@ impl TaskManager {
         &self.reach
     }
 
-    pub fn telegram(&self) -> &Telegram {
-        &self.telegram
-    }
-
     pub(crate) fn scheduler_lock(&self) -> &tokio::sync::Mutex<()> {
         &self.scheduler
     }
@@ -397,14 +389,6 @@ impl TaskManager {
     #[must_use]
     pub fn with_user_folders(self, folders: kairos_core::config::UserFolders) -> Self {
         *self.folders.write().unwrap_or_else(PoisonError::into_inner) = Some(folders);
-        self
-    }
-
-    /// Keeps the Telegram bot token in `vault` and talks to the Bot API at `api`. Without it
-    /// no token can be saved (tests never touch the real credential store).
-    #[must_use]
-    pub fn with_telegram(self, vault: Arc<dyn kairos_tools::mcp::vault::Vault>, api: &str) -> Self {
-        self.telegram.configure(vault, api);
         self
     }
 
@@ -463,9 +447,8 @@ impl TaskManager {
         self.me()
     }
 
-    /// Starts the desk's consumer, the promise scheduler, Telegram and the line of jobs. They
-    /// run until the handles are aborted (the scheduler and Telegram also end when the server
-    /// starts to close).
+    /// Starts the desk's consumer, the promise scheduler and the line of jobs. They run until
+    /// the handles are aborted (the scheduler also ends when the server starts to close).
     pub fn spawn_loops(self: &Arc<Self>) -> Vec<JoinHandle<()>> {
         self.bind();
         self.start_next();
@@ -488,16 +471,13 @@ impl TaskManager {
                 }
             })
         };
-        let telegram = tokio::spawn(self.clone().telegram_loop());
-        let forward = tokio::spawn(self.clone().telegram_forward());
-        vec![desk, scheduler, telegram, forward]
+        vec![desk, scheduler]
     }
 
     /// Lets the settings screen edit the config file at `path`, which was loaded as `config`.
     #[must_use]
     pub fn with_config(self, config: Config, path: PathBuf) -> Self {
         security::register(&self.dirs, Some(&path));
-        self.telegram.set_enabled(config.telegram.enabled);
         *self.config.lock().unwrap_or_else(PoisonError::into_inner) =
             Some(ConfigState { path, saved: config.clone(), running: config });
         self
@@ -570,7 +550,6 @@ impl TaskManager {
             Arc::new(Settings::from_config(&running));
         self.rebuild_toolbox(&running);
         self.activity.set_settings(running.notifications.clone());
-        self.telegram.set_enabled(running.telegram.enabled);
         state.saved = saved;
         state.running = running;
         Some(Ok(state.clone()))
@@ -706,16 +685,6 @@ impl TaskManager {
     /// He writes in the thread: the message is stored with its files, then wakes the desk.
     /// Returns its number in the thread.
     pub fn post_message(&self, text: &str, uploads: &[String]) -> Result<u64, TaskError> {
-        self.post_from(text, uploads, None)
-    }
-
-    /// Like [`TaskManager::post_message`], from `via` (`telegram`) when not from the app.
-    pub(crate) fn post_from(
-        &self,
-        text: &str,
-        uploads: &[String],
-        via: Option<&str>,
-    ) -> Result<u64, TaskError> {
         let text = checked_message(text)?;
         (self.client)().map_err(TaskError::Unavailable)?;
         let staged = self.staging.find(uploads).map_err(upload_error)?;
@@ -728,7 +697,6 @@ impl TaskManager {
             text: text.clone(),
             attachments: files.clone(),
             steered: false,
-            via: via.map(str::to_owned),
         };
         // A short yes right after the only card answers that card: the harness takes it, not
         // the model.
@@ -743,12 +711,7 @@ impl TaskManager {
                 Err(error) => tracing::info!(id, ?error, "a typed yes did not decide the card"),
             }
         }
-        self.wakes.push(WakeKind::Owner {
-            seq,
-            text,
-            attachments: files,
-            via: via.map(str::to_owned),
-        });
+        self.wakes.push(WakeKind::Owner { seq, text, attachments: files });
         self.state_changed();
         Ok(seq)
     }
@@ -1247,7 +1210,6 @@ impl TaskManager {
                     text: message.text,
                     attachments: message.attachments,
                     steered: true,
-                    via: None,
                 });
             }
             for words in owner_words {
@@ -1256,12 +1218,7 @@ impl TaskManager {
                     .unwrap_or(&words)
                     .trim()
                     .to_owned();
-                entry.push(TaskEvent::UserMessage {
-                    text,
-                    attachments: Vec::new(),
-                    steered: true,
-                    via: None,
-                });
+                entry.push(TaskEvent::UserMessage { text, attachments: Vec::new(), steered: true });
             }
             entry.lock().run
         };
@@ -1776,11 +1733,6 @@ impl TaskManager {
 
     /// He answered question `id` (an empty answer skips it).
     pub fn answer(&self, id: u64, text: &str) -> Result<(), TaskError> {
-        self.answer_by(id, text, "card")
-    }
-
-    /// Like [`TaskManager::answer`], from `by` (`card` or `telegram`).
-    pub(crate) fn answer_by(&self, id: u64, text: &str, by: &str) -> Result<(), TaskError> {
         let card = self.decisions.get(id).ok_or(TaskError::NotFound)?;
         let Ask::Question { question } = &card.ask else {
             return Err(TaskError::Conflict("이 확인은 허용이나 거절로 답해 주세요.".to_owned()));
@@ -1788,7 +1740,7 @@ impl TaskManager {
         let question = question.clone();
         let text = Some(text.trim().to_owned()).filter(|t| !t.is_empty());
         let answer = text.clone();
-        let card = self.decisions.resolve(id, State::Answered, by, |record| {
+        let card = self.decisions.resolve(id, State::Answered, "card", |record| {
             record.answer = answer;
         })?;
         let resolved = TaskEvent::QuestionAnswered { id, answer: text.clone() };

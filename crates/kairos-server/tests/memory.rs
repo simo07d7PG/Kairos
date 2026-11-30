@@ -779,7 +779,7 @@ async fn a_fresh_data_directory_reaches_a_finished_first_job() {
         .iter()
         .filter_map(|e| e["event"]["kind"].as_str().map(str::to_owned))
         .collect();
-    assert_eq!(offers, ["mail"], "Telegram is off, so it is not offered");
+    assert_eq!(offers, ["mail"]);
     fixture
         .until("the tomorrow question", |e| {
             has_text(e, "desk", "내일 아침에 뭐부터 알려 드릴까요?")

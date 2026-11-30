@@ -179,7 +179,6 @@ export function Thread({ messages, state, hasMore, loadingOlder, onLoadOlder, da
             text={message.text}
             attachments={message.attachments}
             at={message.at}
-            via={message.via}
             onPreview={(item) => actions.preview(THREAD, attachmentTarget(item.name, item.size, THREAD, dataDir))}
           />,
         );
@@ -317,6 +316,8 @@ export function Thread({ messages, state, hasMore, loadingOlder, onLoadOlder, da
         );
         break;
       case "offer":
+        // An offer of a connection this version no longer has is not drawn.
+        if (!OFFER_TEXT[message.offer]) break;
         nodes.push(
           <Slot key={message.key}>
             <OfferCard message={message} onConnect={actions.openConnections} />
@@ -383,15 +384,12 @@ export function OwnerMessage({
   text,
   attachments,
   at,
-  via = null,
   taskId = THREAD,
   onPreview,
 }: {
   text: string;
   attachments: AttachmentInfo[];
   at: number | null;
-  /** Where he wrote it when not in the app (`telegram`). */
-  via?: string | null;
   taskId?: string;
   onPreview: (item: AttachmentInfo) => void;
 }) {
@@ -401,7 +399,6 @@ export function OwnerMessage({
       <div className="k-owner-body">
         <SentAttachments taskId={taskId} items={attachments} onPreview={onPreview} />
         {text && <p className="k-owner-text">{text}</p>}
-        {via === "telegram" && <span className="k-via">텔레그램에서</span>}
         {at !== null && <time className="k-owner-at num">{clock(at)}</time>}
       </div>
     </article>
@@ -701,10 +698,6 @@ const OFFER_TEXT: Record<string, { title: string; body: string }> = {
   mail: {
     title: "메일과 일정",
     body: "메일과 일정을 연결하면 그 내용도 보면서 일할 수 있어요. 보내거나 바꾸는 일은 늘 먼저 여쭤봐요.",
-  },
-  telegram: {
-    title: "텔레그램",
-    body: "자리를 비우셨을 때 확인할 일과 약속을 텔레그램으로 보내 드릴 수 있어요. 오가는 글은 이 PC를 떠나요.",
   },
 };
 

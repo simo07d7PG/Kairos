@@ -43,10 +43,6 @@ use crate::{
         Location, OpenChange, ResolveBody, SecurityEvent, SecurityInfo, SecurityView, TokenInfo,
     },
     skill_drafts::DraftBody,
-    telegram::{
-        PairBody as TelegramPairBody, PairedView, PairingView, TelegramView,
-        TestCard as TelegramTestCard, TokenBody as TelegramTokenBody,
-    },
     thread::{Speaker, ThreadEntry},
 };
 
@@ -112,12 +108,6 @@ fn render() -> String {
         FollowUpsView::decl(&cfg),
         FollowUpPatch::decl(&cfg),
         SnoozeBody::decl(&cfg),
-        PairedView::decl(&cfg),
-        PairingView::decl(&cfg),
-        TelegramView::decl(&cfg),
-        TelegramTokenBody::decl(&cfg),
-        TelegramPairBody::decl(&cfg),
-        TelegramTestCard::decl(&cfg),
         RuleView::decl(&cfg),
         RuleOfferView::decl(&cfg),
         Remember::decl(&cfg),

@@ -32,7 +32,9 @@ pub struct Config {
     pub app: AppConfig,
     pub notifications: NotificationsConfig,
     pub voice: VoiceConfig,
-    pub telegram: TelegramConfig,
+    /// Telegram of earlier versions; removed.
+    #[serde(skip_serializing)]
+    pub telegram: Retired,
     /// The heartbeat of earlier versions; removed.
     #[serde(skip_serializing)]
     pub proactive: Retired,
@@ -115,15 +117,6 @@ impl Default for AppConfig {
             update_url: Retired,
         }
     }
-}
-
-/// Telegram, the channel for when the owner is away. Off unless he turns it on: with it off
-/// there is no polling, no token is read or asked for, and nothing is sent; what would have
-/// gone there waits for his return.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct TelegramConfig {
-    pub enabled: bool,
 }
 
 /// When Kairos tells the user something with a toast (or a browser
@@ -1014,11 +1007,13 @@ hosts = ["pc.tailnet.example"]
     }
 
     #[test]
-    fn telegram_is_off_unless_the_file_turns_it_on() {
-        assert!(!Config::default().telegram.enabled);
-        assert!(!parse(BEFORE_WP3).expect("old file").telegram.enabled);
-        assert!(parse("[telegram]\nenabled = true").expect("on").telegram.enabled);
-        assert!(parse("[telegram]\ntoken = \"x\"").is_err(), "no token in the file");
+    fn a_telegram_section_of_an_earlier_version_still_loads() {
+        let text = "[telegram]\nenabled = true\n";
+        let old = parse(text).expect("the old file loads");
+        assert_eq!(old, Config::default(), "the retired section changes nothing");
+        assert!(Config::issues_in_toml_str(text).is_empty());
+        let saved = toml::to_string(&old).expect("serializes");
+        assert!(!saved.contains("[telegram]"), "{saved}");
     }
 
     #[test]

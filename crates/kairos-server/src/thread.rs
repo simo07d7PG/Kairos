@@ -423,12 +423,7 @@ mod tests {
     use super::*;
 
     fn said(text: &str) -> TaskEvent {
-        TaskEvent::UserMessage {
-            text: text.to_owned(),
-            attachments: Vec::new(),
-            steered: false,
-            via: None,
-        }
+        TaskEvent::UserMessage { text: text.to_owned(), attachments: Vec::new(), steered: false }
     }
 
     #[test]
@@ -486,6 +481,21 @@ mod tests {
             docs.iter().map(|d| d.cite.as_str()).collect::<Vec<_>>(),
             ["thread #1, owner", "thread #2, Kairos", "thread #3, owner"]
         );
+    }
+
+    #[test]
+    fn entries_with_the_telegram_fields_of_an_earlier_version_still_load() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        fs::create_dir_all(dir.path().join(DIR)).expect("dir");
+        let old = [
+            r#"{"seq":1,"at":"2026-11-26T09:00:00+09:00","from":"owner","event":{"type":"user_message","text":"안녕","via":"telegram"}}"#,
+            r#"{"seq":2,"at":"2026-11-26T09:01:00+09:00","from":"owner","event":{"type":"approval_resolved","id":4,"approved":true,"by":"telegram"}}"#,
+            r#"{"seq":3,"at":"2026-11-26T09:02:00+09:00","from":"host","event":{"type":"offer","kind":"telegram"}}"#,
+        ];
+        fs::write(dir.path().join(DIR).join("2026-11.jsonl"), old.join("\n")).expect("write");
+        let all = ThreadStore::load(dir.path(), kairos_core::testing::clock()).all();
+        assert_eq!(all.len(), 3);
+        assert_eq!(all[0].event, said("안녕"));
     }
 
     fn card(id: u64) -> TaskEvent {
