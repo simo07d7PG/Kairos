@@ -9,6 +9,7 @@ import { AuthError, api } from "./api";
 import { CardHead } from "./Cards";
 import { formatDateTime } from "./format";
 import { Icon } from "./icons";
+import { LinesSkeleton } from "./Skeleton";
 import { SkillsEditor } from "./SkillsEditor";
 import { dayLabel } from "./threadView";
 import type { Info, JournalEntryView, LineView, MemoryView, ProposalView, Skill, VersionView } from "./types";
@@ -176,7 +177,7 @@ function LineRow({ line, onChanged, onAuthError }: { line: LineView; onChanged: 
       {mode === "history" && (
         <div className="k-history">
           {versions === null ? (
-            <p className="k-empty">불러오는 중…</p>
+            <LinesSkeleton rows={2} />
           ) : (
             <ol>
               {versions.map((version) => (
@@ -326,74 +327,84 @@ export function Memory({ info, onAuthError }: { info: Info | null; onAuthError: 
     <div className="k-page">
       <header className="k-page-head">
         <h1>제가 알고 있는 것</h1>
-        <p>대표님에 대해 적어 둔 것, 메모, 배운 방법, 한 일의 일지예요. 줄마다 어디서 알게 됐는지 적혀 있어요. 틀린 건 고치거나 잊게 해 주세요.</p>
+        <p>적어 둔 것마다 어디서 알게 됐는지 적혀 있어요. 틀린 건 고치거나 잊게 해 주세요.</p>
       </header>
       {error && <p className="k-error">{error}</p>}
       {view && !view.on && <p className="k-brief">기억은 지금 꺼져 있어요. 아래 내용은 일할 때 읽지 않아요.</p>}
-      {empty && <p className="k-brief">아직 적어 둔 게 없어요. 대화에서 알려 주시는 건 여기에 출처와 함께 적어 둘게요.</p>}
+      {empty && (
+        <div className="k-empty-note is-memory">
+          <b>아직 적어 둔 게 없어요.</b>
+          <span>부르는 이름, 하시는 일, 보고 방식처럼 알려 주시면 출처와 함께 여기 적어 둘게요.</span>
+          <small>“보고는 짧게, 숫자는 표로 해 줘”처럼 말해 보세요.</small>
+        </div>
+      )}
 
       {view && view.proposals.length > 0 && <Proposals proposals={view.proposals} onChanged={load} onAuthError={onAuthError} />}
 
-      <section className="k-mem-section" aria-labelledby="k-mem-profile">
-        <div className="k-section-head">
-          <h2 id="k-mem-profile" className="k-label">
-            대표님에 대해 <span className="num">{profile.length}</span>
-          </h2>
-          {view && profile.length > 0 && (
-            <small className="k-meta num" title="세션마다 처음에 읽는 분량이에요">
-              {Math.min(100, Math.round((view.tokens / view.max_tokens) * 100))}% 찼어요
-            </small>
+      {!empty && (
+        <section className="k-mem-section" aria-labelledby="k-mem-profile">
+          <div className="k-section-head">
+            <h2 id="k-mem-profile" className="k-label">
+              대표님에 대해 {view && <span className="num">{profile.length}</span>}
+            </h2>
+            {view && profile.length > 0 && (
+              <small className="k-meta num" title="세션마다 처음에 읽는 분량이에요">
+                {Math.min(100, Math.round((view.tokens / view.max_tokens) * 100))}% 찼어요
+              </small>
+            )}
+          </div>
+          {view === null ? (
+            <LinesSkeleton rows={2} />
+          ) : profile.length === 0 ? (
+            <p className="k-empty">아직 없어요. 부르는 말, 하시는 일, 보고 방식 같은 걸 말씀해 주시면 적어 둘게요.</p>
+          ) : (
+            Object.keys(SECTION_LABEL)
+              .filter((section) => profile.some((line) => line.section === section))
+              .map((section) => (
+                <article key={section} className="k-mem">
+                  <header className="k-mem-head">
+                    <h3>{SECTION_LABEL[section]}</h3>
+                  </header>
+                  <ul className="k-lines">
+                    {profile
+                      .filter((line) => line.section === section)
+                      .map((line) => (
+                        <LineRow key={`${line.id}-${line.at}`} line={line} onChanged={load} onAuthError={onAuthError} />
+                      ))}
+                  </ul>
+                </article>
+              ))
           )}
-        </div>
-        {view === null ? (
-          <p className="k-empty">불러오는 중…</p>
-        ) : profile.length === 0 ? (
-          <p className="k-empty">아직 없어요. 부르는 말, 하시는 일, 보고 방식 같은 걸 말씀해 주시면 적어 둘게요.</p>
-        ) : (
-          Object.keys(SECTION_LABEL)
-            .filter((section) => profile.some((line) => line.section === section))
-            .map((section) => (
-              <article key={section} className="k-mem">
+        </section>
+      )}
+
+      {!empty && (
+        <section className="k-mem-section" aria-labelledby="k-mem-notes">
+          <h2 id="k-mem-notes" className="k-label">
+            메모 {view && <span className="num">{notes.length}</span>}
+          </h2>
+          {view === null ? (
+            <LinesSkeleton rows={2} />
+          ) : notes.length === 0 ? (
+            <p className="k-empty">적어 둔 메모가 없어요.</p>
+          ) : (
+            topics.map((topic) => (
+              <article key={topic} className="k-mem">
                 <header className="k-mem-head">
-                  <h3>{SECTION_LABEL[section]}</h3>
+                  <h3>{topic === "general" ? "그 밖의 메모" : topic}</h3>
                 </header>
                 <ul className="k-lines">
-                  {profile
-                    .filter((line) => line.section === section)
-                    .map((line) => (
-                      <LineRow key={`${line.id}-${line.at}`} line={line} onChanged={load} onAuthError={onAuthError} />
+                  {notes
+                    .filter((note) => (note.topic ?? "general") === topic)
+                    .map((note) => (
+                      <LineRow key={`${note.id}-${note.at}`} line={note} onChanged={load} onAuthError={onAuthError} />
                     ))}
                 </ul>
               </article>
             ))
-        )}
-      </section>
-
-      <section className="k-mem-section" aria-labelledby="k-mem-notes">
-        <h2 id="k-mem-notes" className="k-label">
-          메모 <span className="num">{notes.length}</span>
-        </h2>
-        {view === null ? (
-          <p className="k-empty">불러오는 중…</p>
-        ) : notes.length === 0 ? (
-          <p className="k-empty">적어 둔 메모가 없어요.</p>
-        ) : (
-          topics.map((topic) => (
-            <article key={topic} className="k-mem">
-              <header className="k-mem-head">
-                <h3>{topic === "general" ? "그 밖의 메모" : topic}</h3>
-              </header>
-              <ul className="k-lines">
-                {notes
-                  .filter((note) => (note.topic ?? "general") === topic)
-                  .map((note) => (
-                    <LineRow key={`${note.id}-${note.at}`} line={note} onChanged={load} onAuthError={onAuthError} />
-                  ))}
-              </ul>
-            </article>
-          ))
-        )}
-      </section>
+          )}
+        </section>
+      )}
 
       <section className="k-mem-section" aria-labelledby="k-mem-skills">
         <div className="k-section-head">
@@ -405,9 +416,9 @@ export function Memory({ info, onAuthError }: { info: Info | null; onAuthError: 
           </button>
         </div>
         {skills === null ? (
-          <p className="k-empty">불러오는 중…</p>
+          <LinesSkeleton rows={2} />
         ) : skills.length === 0 ? (
-          <p className="k-empty">아직 배운 방법이 없어요.</p>
+          !empty && <p className="k-empty">아직 배운 방법이 없어요.</p>
         ) : (
           <ul className="k-skill-list">
             {skills.map((skill) => (
@@ -420,22 +431,24 @@ export function Memory({ info, onAuthError }: { info: Info | null; onAuthError: 
         )}
       </section>
 
-      <section className="k-mem-section" aria-labelledby="k-mem-journal">
-        <h2 id="k-mem-journal" className="k-label">
-          일지 {view && <span className="num">{view.days.length}일</span>}
-        </h2>
-        {view === null ? (
-          <p className="k-empty">불러오는 중…</p>
-        ) : view.days.length === 0 ? (
-          <p className="k-empty">아직 끝낸 일이 없어요. 일과 확인, 약속이 끝날 때마다 여기에 적혀요.</p>
-        ) : (
-          <ul className="k-journal-days">
-            {view.days.map((day) => (
-              <JournalDayRow key={day.day} day={day.day} count={day.count} onAuthError={onAuthError} />
-            ))}
-          </ul>
-        )}
-      </section>
+      {!empty && (
+        <section className="k-mem-section" aria-labelledby="k-mem-journal">
+          <h2 id="k-mem-journal" className="k-label">
+            일지 {view && <span className="num">{view.days.length}일</span>}
+          </h2>
+          {view === null ? (
+            <LinesSkeleton rows={2} />
+          ) : view.days.length === 0 ? (
+            <p className="k-empty">아직 끝낸 일이 없어요. 일과 확인, 약속이 끝날 때마다 여기에 적혀요.</p>
+          ) : (
+            <ul className="k-journal-days">
+              {view.days.map((day) => (
+                <JournalDayRow key={day.day} day={day.day} count={day.count} onAuthError={onAuthError} />
+              ))}
+            </ul>
+          )}
+        </section>
+      )}
     </div>
   );
 }

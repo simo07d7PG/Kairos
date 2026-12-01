@@ -3,9 +3,12 @@
 // until 저장, because the fields depend on each other (effort on the model, the per-task limit
 // on the day's); a save applies at once to the next answer and the next job.
 
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ApiError, AuthError, api } from "./api";
 import { EFFORT_LABEL, modelLabel } from "./format";
+import { Icon } from "./icons";
+import { SAVED_MS } from "./KeyForm";
+import { PageSkeleton } from "./Skeleton";
 import { won } from "./Spend";
 import type { ConfigView, ModelOption, Usage } from "./types";
 
@@ -62,12 +65,23 @@ function costWords(ratio: number | null): string {
   return `값은 기본 모델의 ${Math.round(1 / ratio)}분의 1`;
 }
 
-/** The parts of a model's line: what it is good at, its price, and what it cannot do. */
-export function modelLine(option: ModelOption): string[] {
+/** The price against the default model, short, for the right edge of a row. */
+export function costShort(option: ModelOption): string {
+  const ratio = option.cost_ratio;
+  if (option.recommended) return "기준 값";
+  if (ratio === null) return "가격 모름";
+  if (Math.abs(ratio - 1) < 0.005) return "같은 값";
+  if (ratio > 1) return `${Number(ratio.toFixed(2))}배`;
+  if (Math.abs(ratio - 0.5) < 0.005) return "절반";
+  if (ratio > 0.2) return `${Math.round(ratio * 100)}%`;
+  return `${Math.round(1 / ratio)}분의 1`;
+}
+
+/** One line on a model: what it is good at, and what it cannot do. */
+export function modelNote(option: ModelOption): string {
   const parts = [FAMILY_LINE[option.family] ?? "Kairos가 자세히 모르는 모델이에요"];
-  parts.push(option.recommended ? "Kairos의 기본 모델" : costWords(option.cost_ratio));
   if (!option.screen) parts.push("화면 조작은 못 해요");
-  return parts;
+  return parts.join(" · ");
 }
 
 function draftOf(view: ConfigView): Draft {
@@ -103,7 +117,7 @@ function check(draft: Draft): Record<string, string> {
   const positive = "0보다 큰 금액을 적어 주세요.";
   if (!(daily > 0)) problems["budget.daily_usd"] = positive;
   if (!(perTask > 0)) problems["budget.per_task_usd"] = positive;
-  else if (daily > 0 && perTask > daily) problems["budget.per_task_usd"] = "한 일 한도는 하루 한도보다 클 수 없어요.";
+  else if (daily > 0 && perTask > daily) problems["budget.per_task_usd"] = "일 하나 한도는 하루 한도보다 클 수 없어요.";
   if (!(rate > 0)) problems["budget.won_per_usd"] = "0보다 큰 숫자를 적어 주세요.";
   if (!Number.isInteger(maxTokens) || maxTokens < 1 || maxTokens > 128_000) {
     problems["llm.max_tokens"] = "1 이상 128,000 이하의 정수로 적어 주세요.";
@@ -144,13 +158,18 @@ function changes(draft: Draft, base: Draft): Values {
 
 const DETAIL_MODEL = ["llm.max_tokens", "llm.compact_at_tokens", "llm.refusal_fallback"];
 
+/** A limit a link can open 모델과 예산 on. */
+export type LimitField = "daily" | "per_task";
+
 interface Props {
   onChanged: () => void;
   onAuthError: () => void;
   onOpenSpend: () => void;
+  /** Opened to raise a limit: that limit's field takes the focus once the page has loaded. */
+  focusLimit?: LimitField | null;
 }
 
-export function ModelBudget({ onChanged, onAuthError, onOpenSpend }: Props) {
+export function ModelBudget({ onChanged, onAuthError, onOpenSpend, focusLimit = null }: Props) {
   const [view, setView] = useState<ConfigView | null>(null);
   const [usage, setUsage] = useState<Usage | null>(null);
   const [base, setBase] = useState<Draft | null>(null);
@@ -159,6 +178,7 @@ export function ModelBudget({ onChanged, onAuthError, onOpenSpend }: Props) {
   const [saveError, setSaveError] = useState<string | null>(null);
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState(false);
+  // The save button reads "저장했어요" for a moment after a save.
   const [saved, setSaved] = useState(false);
   const [effortNote, setEffortNote] = useState<string | null>(null);
   const [showOlder, setShowOlder] = useState(false);
@@ -198,6 +218,24 @@ export function ModelBudget({ onChanged, onAuthError, onOpenSpend }: Props) {
 
   const problems = useMemo(() => (draft ? check(draft) : {}), [draft]);
 
+  const loaded = draft !== null;
+  const focused = useRef(false);
+  useEffect(() => {
+    if (!focusLimit || !loaded || focused.current) return;
+    focused.current = true;
+    const field = document.getElementById(focusLimit === "daily" ? "mb-daily" : "mb-per-task");
+    if (!(field instanceof HTMLInputElement)) return;
+    field.scrollIntoView({ block: "center" });
+    field.focus({ preventScroll: true });
+    field.select();
+  }, [focusLimit, loaded]);
+
+  useEffect(() => {
+    if (!saved) return;
+    const timer = window.setTimeout(() => setSaved(false), SAVED_MS);
+    return () => window.clearTimeout(timer);
+  }, [saved]);
+
   if (loadError) {
     return (
       <p className="banner bad" role="alert">
@@ -205,7 +243,7 @@ export function ModelBudget({ onChanged, onAuthError, onOpenSpend }: Props) {
       </p>
     );
   }
-  if (!view || !draft || !base) return <p className="hint">불러오는 중…</p>;
+  if (!view || !draft || !base) return <PageSkeleton />;
 
   const valid = Object.keys(problems).length === 0;
   const pending = valid ? changes(draft, base) : null;
@@ -269,21 +307,20 @@ export function ModelBudget({ onChanged, onAuthError, onOpenSpend }: Props) {
     setEffortNote(null);
   }
 
-  const card = (option: ModelOption) => (
-    <label key={option.id} className={`k-model${draft.model === option.id ? " is-on" : ""}`}>
+  const row = (option: ModelOption) => (
+    <label key={option.id} className={`k-mrow${draft.model === option.id ? " is-on" : ""}`}>
       <input type="radio" name="model" checked={draft.model === option.id} disabled={busy} onChange={() => pickModel(option)} />
-      <span className="k-model-name">
-        {option.name}
-        {option.recommended && <span className="k-model-tag">기본</span>}
-        {option.id === savedModel && draft.model !== savedModel && <span className="k-model-tag is-quiet">지금 쓰는 모델</span>}
+      <i className="k-radio" aria-hidden="true" />
+      <span className="k-mrow-main">
+        <span className="k-mrow-name">
+          {option.name}
+          {option.recommended && <span className="k-model-tag">기본</span>}
+          {option.id === savedModel && draft.model !== savedModel && <span className="k-model-tag is-quiet">지금 쓰는 모델</span>}
+        </span>
+        <small>{modelNote(option)}</small>
       </span>
-      <span className="k-model-line">
-        {modelLine(option).map((part, index, parts) => (
-          <span key={part}>
-            {part}
-            {index < parts.length - 1 && " ·"}
-          </span>
-        ))}
+      <span className="k-mrow-cost num" title={option.recommended ? "Kairos의 기본 모델" : costWords(option.cost_ratio)}>
+        {costShort(option)}
       </span>
     </label>
   );
@@ -334,6 +371,36 @@ export function ModelBudget({ onChanged, onAuthError, onOpenSpend }: Props) {
     </div>
   );
 
+  /** A limit in its box: the label, the amount typed in won, and what is wrong with it. */
+  const limitBox = (key: string, id: string, label: string, text: string, onText: (value: string) => void) => (
+    <div className={`k-bx is-edit ${errorOf(key) ? "is-bad" : ""}`}>
+      <label htmlFor={id}>{label}</label>
+      <span className="k-bx-input">
+        <input
+          id={id}
+          type="text"
+          inputMode="numeric"
+          autoComplete="off"
+          value={text}
+          disabled={busy}
+          aria-invalid={errorOf(key) ? true : undefined}
+          aria-describedby={errorOf(key) ? `${id}-error` : "mb-budget-hint"}
+          onChange={(event) => onText(event.target.value)}
+          onBlur={() => {
+            const amount = parseAmount(text);
+            if (Number.isFinite(amount) && grouped(amount) !== text) onText(grouped(amount));
+          }}
+        />
+        <small>원</small>
+      </span>
+      {errorOf(key) && (
+        <span className="field-error" id={`${id}-error`}>
+          {errorOf(key)}
+        </span>
+      )}
+    </div>
+  );
+
   return (
     <div className="settings-general k-model-budget">
       {saveError && Object.keys(fieldErrors).length === 0 && (
@@ -342,19 +409,22 @@ export function ModelBudget({ onChanged, onAuthError, onOpenSpend }: Props) {
         </p>
       )}
 
-      <section className="setting-group" aria-labelledby="mb-model">
+      <section className="k-sgrp" aria-labelledby="mb-model">
         <h3 id="mb-model">모델</h3>
-        <p className="hint">제가 생각하고 일할 때 쓰는 Claude 모델이에요. 바로 답하는 대화와 맡기신 일 모두 이 모델로 해요.</p>
-        <div className="k-models" role="radiogroup" aria-labelledby="mb-model">
+        <div className="k-mlist" role="radiogroup" aria-labelledby="mb-model">
           {unlisted && (
-            <label className="k-model is-on">
+            <label className="k-mrow is-on">
               <input type="radio" name="model" checked readOnly />
-              <span className="k-model-name">{modelLabel(draft.model)}</span>
-              <span className="k-model-line">목록에 없는 모델이에요. 그대로 두거나 아래에서 다른 모델을 골라 주세요.</span>
+              <i className="k-radio" aria-hidden="true" />
+              <span className="k-mrow-main">
+                <span className="k-mrow-name">{modelLabel(draft.model)}</span>
+                <small>목록에 없는 모델이에요. 그대로 두거나 다른 모델을 골라 주세요.</small>
+              </span>
+              <span className="k-mrow-cost" />
             </label>
           )}
-          {latest.map(card)}
-          {showOlder && older.map(card)}
+          {latest.map(row)}
+          {showOlder && older.map(row)}
         </div>
         {older.length > 0 && (
           <button type="button" className="k-link" aria-expanded={showOlder} onClick={() => setShowOlder((open) => !open)}>
@@ -362,38 +432,34 @@ export function ModelBudget({ onChanged, onAuthError, onOpenSpend }: Props) {
           </button>
         )}
         {errorOf("llm.model") && <p className="field-error">{errorOf("llm.model")}</p>}
+      </section>
 
-        <div className="setting-row">
-          <span className="setting-label" id="mb-effort">
-            사고 강도
-          </span>
-          {selected && selected.efforts.length === 0 ? (
-            <p className="hint">이 모델은 사고 강도를 고를 수 없어요.</p>
-          ) : (
-            <div className="k-segments" role="radiogroup" aria-labelledby="mb-effort">
-              {EFFORT_ORDER.filter((level) => !selected || selected.efforts.includes(level)).map((level) => (
-                <label key={level} className={draft.effort === level ? "is-on" : undefined}>
-                  <input
-                    type="radio"
-                    name="effort"
-                    checked={draft.effort === level}
-                    disabled={busy}
-                    onChange={() => {
-                      setEffortNote(null);
-                      edit({ effort: level }, ["llm.effort"]);
-                    }}
-                  />
-                  {EFFORT_LABEL[level] ?? level}
-                </label>
-              ))}
-            </div>
-          )}
-          {effortNote && <p className="hint">{effortNote}</p>}
-          {errorOf("llm.effort") && <p className="field-error">{errorOf("llm.effort")}</p>}
-          <p className="hint">
-            맡기신 일을 할 때 얼마나 깊이 생각할지예요. 높을수록 어려운 일을 더 잘하지만 느려지고 돈이 더 들어요. 바로 답하는 대화는 늘 &lsquo;낮음&rsquo;으로 해요.
-          </p>
-        </div>
+      <section className="k-sgrp" aria-labelledby="mb-effort">
+        <h3 id="mb-effort">맡긴 일의 사고 강도</h3>
+        {selected && selected.efforts.length === 0 ? (
+          <p className="hint">이 모델은 사고 강도를 고를 수 없어요.</p>
+        ) : (
+          <div className="k-segments" role="radiogroup" aria-labelledby="mb-effort">
+            {EFFORT_ORDER.filter((level) => !selected || selected.efforts.includes(level)).map((level) => (
+              <label key={level} className={draft.effort === level ? "is-on" : undefined}>
+                <input
+                  type="radio"
+                  name="effort"
+                  checked={draft.effort === level}
+                  disabled={busy}
+                  onChange={() => {
+                    setEffortNote(null);
+                    edit({ effort: level }, ["llm.effort"]);
+                  }}
+                />
+                {EFFORT_LABEL[level] ?? level}
+              </label>
+            ))}
+          </div>
+        )}
+        {effortNote && <p className="hint">{effortNote}</p>}
+        {errorOf("llm.effort") && <p className="field-error">{errorOf("llm.effort")}</p>}
+        <p className="hint">높을수록 어려운 일을 잘하지만 느리고 비싸요. 바로 답하는 대화는 늘 낮음이에요.</p>
 
         <details className="k-more-settings" open={modelDetails} onToggle={(event) => setModelDetails(event.currentTarget.open)}>
           <summary>자세히</summary>
@@ -441,56 +507,46 @@ export function ModelBudget({ onChanged, onAuthError, onOpenSpend }: Props) {
         </details>
       </section>
 
-      <section className="setting-group" aria-labelledby="mb-budget">
+      <section className="k-sgrp" aria-labelledby="mb-budget">
         <h3 id="mb-budget">예산</h3>
-        {usage && limitWon > 0 && (
-          <div className={`k-budget-today${reached ? " is-reached" : ""}`}>
-            <div className="k-budget-figures">
-              <span>
-                오늘 쓴 돈 <b className="num">{won(usage.today_usd, rate > 0 ? rate : usage.won_per_usd)}</b>
+        <div className="k-budget">
+          <div className={`k-bx ${reached ? "is-reached" : ""}`}>
+            <span>오늘 쓴 돈</span>
+            <b className="num">{usage ? won(usage.today_usd, rate > 0 ? rate : usage.won_per_usd) : "알 수 없어요"}</b>
+            {usage && limitWon > 0 && (
+              <span
+                className="k-bar"
+                role="meter"
+                aria-label="하루 한도 중 오늘 쓴 몫"
+                aria-valuemin={0}
+                aria-valuemax={100}
+                aria-valuenow={Math.round(share * 100)}
+              >
+                <i style={{ width: `${Math.max(share > 0 ? 2 : 0, Math.round(share * 100))}%` }} />
               </span>
-              <span className="num">하루 한도 {grouped(limitWon)}원</span>
-            </div>
-            <div
-              className="k-budget-bar"
-              role="meter"
-              aria-label="하루 한도 중 오늘 쓴 몫"
-              aria-valuemin={0}
-              aria-valuemax={100}
-              aria-valuenow={Math.round(share * 100)}
-            >
-              <i style={{ width: `${Math.max(share > 0 ? 2 : 0, Math.round(share * 100))}%` }} />
-            </div>
-            <p className="hint">
-              {reached && previewing
-                ? "이 한도면 오늘 쓴 돈이 이미 넘어서, 저장하면 자정까지 답도 일도 하지 않아요."
-                : reached
-                  ? "오늘 한도에 닿았어요. 한도를 올리면 바로 다시 할 수 있어요."
-                : `하루 한도의 ${Math.round(share * 100)}%를 썼어요. 날짜는 이 PC의 시각으로 바뀌어요.`}
-            </p>
+            )}
           </div>
-        )}
-        {amountField(
-          "budget.daily_usd",
-          "mb-daily",
-          "하루 한도",
-          draft.daily,
-          (value) => edit({ daily: value }, ["budget.daily_usd", "budget.per_task_usd"]),
-          "원",
-          "오늘 쓴 돈이 이 금액에 닿으면 하던 일을 멈추고, 한도를 올리거나 자정이 지날 때까지 답도 일도 하지 않아요.",
-        )}
-        {amountField(
-          "budget.per_task_usd",
-          "mb-per-task",
-          "한 일 한도",
-          draft.perTask,
-          (value) => edit({ perTask: value }, ["budget.per_task_usd"]),
-          "원",
-          "맡기신 일 하나가 이 금액을 쓸 때마다 멈추고 계속할지 여쭤보며, 바로 답하는 대화는 한 번에 이 금액에서 멈춰요.",
-        )}
+          {limitBox("budget.daily_usd", "mb-daily", "하루 한도", draft.daily, (value) => edit({ daily: value }, ["budget.daily_usd", "budget.per_task_usd"]))}
+          {limitBox("budget.per_task_usd", "mb-per-task", "일 하나 한도", draft.perTask, (value) => edit({ perTask: value }, ["budget.per_task_usd"]))}
+        </div>
+        <p className={`hint ${reached ? "is-bad" : ""}`} id="mb-budget-hint">
+          {reached && previewing
+            ? "이 한도면 오늘 쓴 돈이 이미 넘어서, 저장하면 자정까지 답도 일도 하지 않아요."
+            : reached
+              ? "오늘 한도에 닿았어요. 한도를 올리면 바로 다시 해요."
+              : "하루 한도에 닿으면 자정까지 멈추고, 일 하나가 한도를 쓰면 계속할지 여쭤봐요."}
+        </p>
 
         <details className="k-more-settings" open={budgetDetails} onToggle={(event) => setBudgetDetails(event.currentTarget.open)}>
           <summary>자세히</summary>
+          <div className="setting-row">
+            <p className="hint">
+              <b>하루 한도</b>: 오늘 쓴 돈이 이 금액에 닿으면 하던 일을 멈추고, 한도를 올리거나 자정이 지날 때까지 답도 일도 하지 않아요. 날짜는 이 PC의 시각으로 바뀌어요.
+            </p>
+            <p className="hint">
+              <b>일 하나 한도</b>: 맡기신 일 하나가 이 금액을 쓸 때마다 멈추고 계속할지 여쭤봐요. 바로 답하는 대화는 한 번에 이 금액에서 멈춰요.
+            </p>
+          </div>
           {amountField(
             "budget.won_per_usd",
             "mb-rate",
@@ -501,7 +557,7 @@ export function ModelBudget({ onChanged, onAuthError, onOpenSpend }: Props) {
             <>
               Anthropic은 달러로 청구해요. 쓴 돈을 원으로 보여 줄 때와 위 한도를 달러로 바꿔 저장할 때 이 값을 써요.
               {rate > 0 && dailyWon > 0 && perTaskWon > 0
-                ? ` 지금 값이면 하루 한도는 ${(dailyWon / rate).toFixed(2)}달러, 한 일 한도는 ${(perTaskWon / rate).toFixed(2)}달러로 저장돼요.`
+                ? ` 지금 값이면 하루 한도는 ${(dailyWon / rate).toFixed(2)}달러, 일 하나 한도는 ${(perTaskWon / rate).toFixed(2)}달러로 저장돼요.`
                 : ""}
             </>,
           )}
@@ -514,23 +570,29 @@ export function ModelBudget({ onChanged, onAuthError, onOpenSpend }: Props) {
 
       {(dirty || saved) && (
         <div className="k-save-bar" role="status">
-          <span className="k-save-note">
-            {saved && !dirty
-              ? "저장했어요. 다음 답과 새로 맡기시는 일부터 바로 적용돼요."
-              : valid
-                ? "저장하면 다시 시작하지 않아도 바로 적용돼요. 하던 일은 멈췄다 이어 갈 때부터 새 설정을 써요."
-                : "고칠 곳이 있어요."}
-          </span>
+          <span className="k-save-note">{dirty ? (valid ? "저장하면 바로 적용돼요. 하던 일은 이어 갈 때부터 써요." : "고칠 곳이 있어요.") : ""}</span>
           {dirty && (
-            <>
-              <button type="button" className="k-btn is-small" onClick={cancel} disabled={busy}>
-                취소
-              </button>
-              <button type="button" className="k-btn is-small is-primary" onClick={() => void save()} disabled={busy || !valid}>
-                {busy ? "저장 중…" : "저장"}
-              </button>
-            </>
+            <button type="button" className="k-btn is-small" onClick={cancel} disabled={busy}>
+              취소
+            </button>
           )}
+          <button
+            type="button"
+            className={`k-btn is-small is-primary ${saved && !dirty ? "is-saved" : ""}`}
+            onClick={() => void save()}
+            disabled={busy || !valid || !dirty}
+          >
+            {busy ? (
+              "저장 중…"
+            ) : saved && !dirty ? (
+              <>
+                <Icon name="check" size={14} />
+                저장했어요
+              </>
+            ) : (
+              "저장"
+            )}
+          </button>
         </div>
       )}
     </div>

@@ -18,6 +18,8 @@ export interface ThreadData {
   offline: boolean;
   loadingOlder: boolean;
   loadOlder: () => void;
+  /** Drops the current try and connects again at once, instead of waiting for the next retry. */
+  reconnect: () => void;
 }
 
 /** Adds an entry, or grows the entry a piece of streamed text belongs to. */
@@ -55,6 +57,7 @@ export function useThread(onAuthError: () => void): ThreadData {
   const [loaded, setLoaded] = useState(false);
   const [offline, setOffline] = useState(false);
   const [loadingOlder, setLoadingOlder] = useState(false);
+  const [attempt, setAttempt] = useState(0);
   const authError = useRef(onAuthError);
   authError.current = onAuthError;
   const current = useRef<ThreadEntry[]>([]);
@@ -85,7 +88,7 @@ export function useThread(onAuthError: () => void): ThreadData {
       if (error instanceof AuthError) authError.current();
     });
     // The follower retries by itself; a failed state request says the server is away.
-    const probe = window.setInterval(() => {
+    const check = () =>
       api.threadState().then(
         () => alive && setOffline(false),
         (error: unknown) => {
@@ -94,13 +97,16 @@ export function useThread(onAuthError: () => void): ThreadData {
           else setOffline(true);
         },
       );
-    }, 10_000);
+    if (attempt > 0) void check();
+    const probe = window.setInterval(check, 10_000);
     return () => {
       alive = false;
       controller.abort();
       window.clearInterval(probe);
     };
-  }, []);
+  }, [attempt]);
+
+  const reconnect = useCallback(() => setAttempt((value) => value + 1), []);
 
   const loadOlder = useCallback(() => {
     const first = current.current[0];
@@ -121,5 +127,5 @@ export function useThread(onAuthError: () => void): ThreadData {
       .finally(() => setLoadingOlder(false));
   }, [loadingOlder]);
 
-  return { entries, hasMore, state, loaded, offline, loadingOlder, loadOlder };
+  return { entries, hasMore, state, loaded, offline, loadingOlder, loadOlder, reconnect };
 }

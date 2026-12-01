@@ -6,6 +6,7 @@ import { ApiError, AuthError, api } from "./api";
 import { APPROVAL_LABEL, ConnectionDialog, type Preset } from "./ConnectionDialog";
 import { Icon } from "./icons";
 import { ReachSection } from "./Reach";
+import { PageSkeleton } from "./Skeleton";
 import type { ConnectionView, ConnectionsView, Info, RecommendedView, ToolView } from "./types";
 
 interface Props {
@@ -120,13 +121,12 @@ export function Connections({ onChanged, onAuthError }: Props) {
   if (view === null) {
     return (
       <section>
-        <h3>연결</h3>
         {error ? (
           <p className="banner bad" role="alert">
             {error}
           </p>
         ) : (
-          <p className="hint">불러오는 중…</p>
+          <PageSkeleton />
         )}
       </section>
     );
@@ -138,11 +138,7 @@ export function Connections({ onChanged, onAuthError }: Props) {
 
   return (
     <section className="connections">
-      <h3>연결</h3>
-      <p className="hint">
-        제가 쓸 수 있게 연결해 두신 서비스예요. 새로 연결한 서비스는 다음 일부터 쓰고, 하고 있는 일은 시작할 때의 도구를 그대로 써요. 설정은 설정 파일에 적히고, 토큰 같은
-        비밀 값은 Windows 자격 증명 관리자에 따로 저장돼요. 연결은 여기서만 바꿀 수 있고 제가 바꿀 수는 없어요.
-      </p>
+      <p className="hint">새 연결은 다음 일부터 써요. 토큰 같은 비밀 값은 자격 증명 관리자에 따로 저장돼요.</p>
       {error && (
         <p className="banner bad" role="alert">
           {error}

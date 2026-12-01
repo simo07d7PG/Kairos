@@ -5,6 +5,7 @@
 import { useEffect, useState } from "react";
 import { AuthError, api } from "./api";
 import { formatDateTime } from "./format";
+import { PageSkeleton } from "./Skeleton";
 import type { Info, Usage } from "./types";
 
 const DAYS = 30;
@@ -42,7 +43,7 @@ export function Spend({ info, onAuthError, onOpenTask, onOpenLimits }: Props) {
   }, [onAuthError]);
 
   if (error) return <p className="banner bad">{error}</p>;
-  if (!usage) return <p className="hint">불러오는 중…</p>;
+  if (!usage) return <PageSkeleton />;
   const rate = usage.won_per_usd || info.won_per_usd;
   const days = usage.days.filter((day) => day.cost_usd > 0).reverse();
   const most = Math.max(...days.map((day) => day.cost_usd), 0);
@@ -62,7 +63,7 @@ export function Spend({ info, onAuthError, onOpenTask, onOpenLimits }: Props) {
         <p className="hint">1달러를 {rate.toLocaleString("ko-KR")}원으로 계산했어요. 실제 청구액은 Anthropic 콘솔에서 확인해 주세요.</p>
         <p className="k-spend-limits">
           <span className="num">
-            하루 한도 {won(usage.daily_limit_usd, rate)} · 한 일 한도 {won(usage.per_task_usd, rate)}
+            하루 한도 {won(usage.daily_limit_usd, rate)} · 일 하나 한도 {won(usage.per_task_usd, rate)}
           </span>
           <button type="button" className="k-link" onClick={onOpenLimits}>
             한도 바꾸기

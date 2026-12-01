@@ -3,6 +3,7 @@
 // resolved card folds to one line with its seal. Steps wait behind "어떻게 했는지".
 
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { AuthError, api } from "./api";
 import { SentAttachments } from "./Attachments";
 import { AutoApprovedLine, CardHead, type Tone } from "./Cards";
 import { ChangeActions } from "./ChangeActions";
@@ -12,15 +13,18 @@ import { MISMATCH_LABEL } from "./format";
 import { Icon } from "./icons";
 import { Markdown } from "./Markdown";
 import { Mark, Seal } from "./Mark";
+import { planProgress, type PlanStep } from "./plan";
 import { PlanSummary } from "./PlanView";
 import { attachmentTarget, workFileTarget, type PreviewTarget } from "./previewKind";
 import { ScreenStrip } from "./Screens";
+import { OlderSkeleton } from "./Skeleton";
 import { StepList } from "./Steps";
 import {
   cardAnchor,
   clock,
   dayKey,
   dayLabel,
+  doingDetail,
   doingOf,
   headline,
   jobAnchor,
@@ -70,8 +74,18 @@ export interface ThreadActions {
   answerSkillDraft: (id: number, save: boolean) => void;
   /** Opens the 기억 tab, to correct a line. */
   openMemory: () => void;
-  /** Opens 서랍 › 연결. */
+  /** Opens 설정 › 연결. */
   openConnections: () => void;
+  /** Opens 설정 › 모델과 예산, to change a limit. */
+  openBudget: () => void;
+}
+
+/** Words he sent while the server was away; they go when it is back. */
+export interface QueuedWords {
+  id: number;
+  text: string;
+  /** Why the last try failed; it waits for 다시 보내기. */
+  failed: string | null;
 }
 
 interface Props {
@@ -91,9 +105,29 @@ interface Props {
   onFocused: () => void;
   /** Shown when the thread is empty. */
   empty: ReactNode;
+  /** His words waiting for the connection, faded at the end. */
+  queued?: QueuedWords[];
+  onRetryQueued?: (id: number) => void;
+  onDropQueued?: (id: number) => void;
 }
 
-export function Thread({ messages, state, hasMore, loadingOlder, onLoadOlder, dataDir, actions, keeping, replying, focus, onFocused, empty }: Props) {
+export function Thread({
+  messages,
+  state,
+  hasMore,
+  loadingOlder,
+  onLoadOlder,
+  dataDir,
+  actions,
+  keeping,
+  replying,
+  focus,
+  onFocused,
+  empty,
+  queued = [],
+  onRetryQueued,
+  onDropQueued,
+}: Props) {
   const scroller = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
   // Until then a jump's smooth scroll is under way, and passing near the bottom does not stick.
@@ -150,9 +184,15 @@ export function Thread({ messages, state, hasMore, loadingOlder, onLoadOlder, da
     return last;
   }, [messages]);
 
+  // The last plan seen for each job, so a report can say how far the job got.
+  const plans = useRef(new Map<string, PlanStep[]>());
+  for (const job of state?.jobs ?? []) if (job.plan.length > 0) plans.current.set(job.id, job.plan);
+
   function onScroll() {
     const element = scroller.current;
     if (!element) return;
+    // Near the top an older page loads by itself.
+    if (hasMore && !loadingOlder && element.scrollTop < 120 && element.scrollHeight > element.clientHeight) onLoadOlder();
     const near = element.scrollHeight - element.scrollTop - element.clientHeight < 96;
     stick.current = near && Date.now() > jumping.current;
     height.current = element.scrollHeight;
@@ -189,7 +229,9 @@ export function Thread({ messages, state, hasMore, loadingOlder, onLoadOlder, da
         break;
       case "desk": {
         const live = deskBusy && message === deskOpen;
-        nodes.push(<DeskMessage key={message.key} message={message} live={live} doing={doingOf(state?.desk.step)} actions={actions} />);
+        nodes.push(
+          <DeskMessage key={message.key} message={message} live={live} doing={doingOf(state?.desk.step)} detail={doingDetail(state?.desk.step)} actions={actions} />,
+        );
         break;
       }
       case "job": {
@@ -249,6 +291,8 @@ export function Thread({ messages, state, hasMore, loadingOlder, onLoadOlder, da
             message={message}
             canResume={latest && !active && RESUMABLE.has(message.status)}
             canReview={latest && !active && !message.reviewed && needsLook(message.status)}
+            plan={latest ? (plans.current.get(message.job) ?? null) : null}
+            onLimits={actions.openBudget}
             onResume={() => actions.resume(message.job)}
             onOpen={() => actions.openJob(message.job)}
             onPreview={(target) => actions.preview(message.job, target)}
@@ -330,9 +374,34 @@ export function Thread({ messages, state, hasMore, loadingOlder, onLoadOlder, da
       <article key="k-pending" className="k-turn">
         <Mark size={28} className="k-turn-mark is-live" />
         <div className="k-turn-body">
-          <p className="k-by">Kairos</p>
-          <LiveLine text={doingOf(state?.desk.step)} />
+          <p className="k-by">
+            Kairos <time>지금</time>
+          </p>
+          <LiveLine text={doingOf(state?.desk.step)} detail={doingDetail(state?.desk.step)} />
         </div>
+      </article>,
+    );
+  }
+  for (const words of queued) {
+    nodes.push(
+      <article key={`q-${words.id}`} className={`k-owner is-queued ${words.failed ? "is-failed" : ""}`} aria-label="보낼 말">
+        <div className="k-owner-body">
+          <p className="k-owner-text">{words.text}</p>
+        </div>
+        <p className="k-owner-note">
+          <Icon name={words.failed ? "x" : "clock"} size={13} />
+          <span>{words.failed ? `보내지 못했어요: ${words.failed}` : "연결되면 바로 보낼게요"}</span>
+          {words.failed && onRetryQueued && (
+            <button type="button" className="k-link" onClick={() => onRetryQueued(words.id)}>
+              다시 보내기
+            </button>
+          )}
+          {onDropQueued && (
+            <button type="button" className="k-link" onClick={() => onDropQueued(words.id)}>
+              빼기
+            </button>
+          )}
+        </p>
       </article>,
     );
   }
@@ -341,14 +410,17 @@ export function Thread({ messages, state, hasMore, loadingOlder, onLoadOlder, da
     <div className="k-thread-wrap">
       <div className="k-thread" ref={scroller} onScroll={onScroll}>
         <div className="k-thread-col">
-          {hasMore && (
-            <p className="k-older">
-              <button type="button" className="k-link" onClick={onLoadOlder} disabled={loadingOlder}>
-                {loadingOlder ? "불러오는 중…" : "이전 이야기 더 보기"}
-              </button>
-            </p>
-          )}
-          {messages.length === 0 && !deskBusy ? empty : nodes}
+          {hasMore &&
+            (loadingOlder ? (
+              <OlderSkeleton />
+            ) : (
+              <p className="k-older">
+                <button type="button" className="k-link" onClick={onLoadOlder}>
+                  이전 이야기 더 보기
+                </button>
+              </p>
+            ))}
+          {messages.length === 0 && !deskBusy && queued.length === 0 ? empty : nodes}
         </div>
       </div>
       {showJump && (
@@ -681,7 +753,7 @@ function OfferCard({ message, onConnect }: { message: Extract<Message, { kind: "
     return (
       <p className="k-jobline">
         <Icon name="plug" size={14} />
-        <span>{text.title} 연결은 나중에 서랍 › 연결에서 할 수 있어요.</span>
+        <span>{text.title} 연결은 나중에 설정 › 연결에서 할 수 있어요.</span>
       </p>
     );
   }
@@ -701,11 +773,21 @@ function OfferCard({ message, onConnect }: { message: Extract<Message, { kind: "
   );
 }
 
-export function LiveLine({ text, waiting = false }: { text: string; waiting?: boolean }) {
+/** What Kairos is doing right now: three dots, the step in words, and what it is on. */
+export function LiveLine({ text, detail = null, waiting = false }: { text: string; detail?: string | null; waiting?: boolean }) {
   return (
     <p className={`k-live ${waiting ? "is-waiting" : ""}`} role="status" aria-live="polite">
-      <span className="k-pulse" aria-hidden="true" />
+      {waiting ? (
+        <span className="k-pulse" aria-hidden="true" />
+      ) : (
+        <span className="k-dots" aria-hidden="true">
+          <i />
+          <i />
+          <i />
+        </span>
+      )}
       <span>{text}</span>
+      {detail && <small className="k-live-step">· {detail}</small>}
     </p>
   );
 }
@@ -809,11 +891,13 @@ function DeskMessage({
   message,
   live,
   doing,
+  detail,
   actions,
 }: {
   message: Extract<Message, { kind: "desk" }>;
   live: boolean;
   doing: string;
+  detail: string | null;
   actions: ThreadActions;
 }) {
   // A turn that only parked a card says nothing of its own: the card follows it.
@@ -839,7 +923,7 @@ function DeskMessage({
           onPreview={(target) => actions.preview(THREAD, target)}
           onOpenScreen={(file, all) => actions.openScreen(THREAD, file, all)}
         />
-        {live && <LiveLine text={doing} />}
+        {live && <LiveLine text={doing} detail={detail} />}
         {!live && message.undo && <UndoBar undo={message.undo} onUndo={actions.undo} />}
       </div>
     </article>
@@ -892,26 +976,97 @@ function JobCard({
 }) {
   const ended = !line && report;
   const state = line ? line.doing : report ? outcomeLabel(report.status) : "끝났어요";
+  const status = line?.view.status ?? null;
+  const plan = line?.view.plan ?? [];
+  const progress = line?.progress && line.progress.total > 0 ? line.progress : null;
+  // The chip says where the job is while it lasts; once it ended the report card says the rest.
+  const chip: { label: string; tone: Tone; lead?: ReactNode } = !line
+    ? { label: "일을 맡았어요", tone: "neutral" }
+    : status === "running" && !line.view.pausing
+      ? { label: "하는 중", tone: "brand", lead: <i className="k-spin is-small" aria-hidden="true" /> }
+      : line.waiting
+        ? { label: line.waiting === "approval" ? "허락을 기다려요" : "답을 기다려요", tone: "turn" }
+        : status === "queued"
+          ? { label: "차례를 기다려요", tone: "neutral" }
+          : { label: line.paused ? "쉬는 중" : "곧 쉬어요", tone: "neutral" };
+  // With a checklist the running step is in the list; the state line stays for anything else.
+  const showState = !line || plan.length === 0 || status !== "running" || line.view.pausing;
   return (
-    <section id={jobAnchor(message.job)} className={`k-card k-jobcard ${line ? (line.view.status === "queued" ? "is-queued" : line.waiting ? "is-active is-waiting" : "is-active") : ended ? `is-${outcomeOf(report.status)}` : ""}`} aria-label="맡은 일">
-      <CardHead chip="일을 맡았어요" icon="list" title={message.title} at={message.at} />
-      <p className="k-jobcard-state">
-        {line && line.view.status !== "queued" && !line.waiting && <span className="k-pulse" aria-hidden="true" />}
-        <span>{state}</span>
-        {line?.progress && line.progress.total > 0 && (
-          <b className="num">
-            {line.progress.finished}/{line.progress.total}
-          </b>
-        )}
-      </p>
+    <section id={jobAnchor(message.job)} className={`k-card k-jobcard ${line ? (status === "queued" ? "is-queued" : line.waiting ? "is-active is-waiting" : "is-active") : ended ? `is-${outcomeOf(report.status)}` : ""}`} aria-label="맡은 일">
+      <CardHead
+        chip={chip.label}
+        tone={chip.tone}
+        lead={chip.lead}
+        icon={line ? undefined : "list"}
+        title={message.title}
+        sub={progress ? <span className="num">{progress.finished}/{progress.total} 단계</span> : undefined}
+        at={message.at}
+      />
+      {line && plan.length > 0 && <StepChecklist steps={plan} live={status === "running" && !line.waiting} />}
+      {showState && (
+        <p className="k-jobcard-state">
+          {line && status !== "queued" && !line.waiting && <span className="k-pulse" aria-hidden="true" />}
+          <span>{state}</span>
+          {progress && plan.length === 0 && (
+            <b className="num">
+              {progress.finished}/{progress.total}
+            </b>
+          )}
+        </p>
+      )}
       <div className="k-acts">
         <button type="button" className="k-btn is-small" onClick={onOpen}>
-          {line ? "하는 일 보기" : "자세히"}
+          자세히
         </button>
         {line && <JobControls line={line} onPause={onPause} onResume={onResume} onMove={onMove} />}
-        {line && <StopButton onStop={onStop} label={line.view.status === "queued" ? "빼기" : "중지"} />}
+        {line && <StopButton onStop={onStop} label={status === "queued" ? "빼기" : "멈추기"} />}
       </div>
     </section>
+  );
+}
+
+/** A job's plan as a checklist: done, the step at work, and what is left. Long lists fold what
+ *  is done into one line. */
+export function StepChecklist({ steps, live }: { steps: PlanStep[]; live: boolean }) {
+  const [all, setAll] = useState(false);
+  const firstOpen = steps.findIndex((step) => step.status !== "done" && step.status !== "skipped");
+  const foldable = !all && steps.length > 6 && firstOpen > 2;
+  const hidden = foldable ? firstOpen - 1 : 0;
+  const shown = steps.slice(hidden);
+  return (
+    <ol className="k-stepsl" aria-label="단계">
+      {hidden > 0 && (
+        <li className="is-done is-fold">
+          <span className="k-stepsl-mark" aria-hidden="true">
+            <Icon name="check" size={11} />
+          </span>
+          <button type="button" className="k-link" onClick={() => setAll(true)}>
+            끝난 단계 <span className="num">{hidden}</span>개
+          </button>
+        </li>
+      )}
+      {shown.map((step, index) => {
+        const state = step.status === "done" ? "is-done" : step.status === "in_progress" ? "is-now" : step.status === "skipped" ? "is-skipped" : "is-todo";
+        return (
+          <li key={hidden + index} className={state}>
+            {step.status === "done" ? (
+              <span className="k-stepsl-mark" role="img" aria-label="끝남">
+                <Icon name="check" size={11} />
+              </span>
+            ) : step.status === "in_progress" ? (
+              <i className={`k-spin ${live ? "" : "is-still"}`} role="img" aria-label="하는 중" />
+            ) : step.status === "skipped" ? (
+              <span className="k-stepsl-skip" role="img" aria-label="건너뜀">
+                –
+              </span>
+            ) : (
+              <i className="k-stepsl-todo" role="img" aria-label="남음" />
+            )}
+            <span>{step.text}</span>
+          </li>
+        );
+      })}
+    </ol>
   );
 }
 
@@ -983,7 +1138,7 @@ function JobLineView({ message }: { message: Extract<Message, { kind: "jobline" 
   );
 }
 
-export function StopButton({ onStop, label = "중지", compact = false }: { onStop: () => void; label?: string; compact?: boolean }) {
+export function StopButton({ onStop, label = "멈추기", compact = false }: { onStop: () => void; label?: string; compact?: boolean }) {
   const [armed, setArmed] = useState(false);
   useEffect(() => {
     if (!armed) return;
@@ -1138,6 +1293,11 @@ export function endWords(status: Status): string {
   }
 }
 
+/** A budget stop in the server's own words, which name the limit and the spend in won. */
+function budgetWords(status: Status, message: string): string | null {
+  return status === "budget_exceeded" && message.includes("원") ? message : null;
+}
+
 /** A run's report: the outcome, what it did, what it checked and did not, its files. */
 export function ReportBody({
   status,
@@ -1174,7 +1334,7 @@ export function ReportBody({
           {outcomeLabel(status)}
         </p>
       )}
-      <p className="k-report-did">{report?.did ? report.did : reportable ? message : endWords(status)}</p>
+      <p className="k-report-did">{report?.did ? report.did : reportable ? message : budgetWords(status, message) ?? endWords(status)}</p>
       {facts.some(([, list]) => list.length > 0) && (
         <dl className="k-facts">
           {facts.map(
@@ -1193,7 +1353,7 @@ export function ReportBody({
         </dl>
       )}
       <FileChips files={files} extra={report?.files ?? []} onPreview={onPreview} />
-      {(!reportable || (status === "needs_confirmation" && !report)) && message && (
+      {(!reportable || (status === "needs_confirmation" && !report)) && message && !budgetWords(status, message) && (
         <>
           <button type="button" className="k-link" aria-expanded={details} onClick={() => setDetails((value) => !value)}>
             {details ? "접기" : "자세히"}
@@ -1205,10 +1365,55 @@ export function ReportBody({
   );
 }
 
+/** Plans fetched for reports of jobs this page never saw at work, by job. */
+const fetchedPlans = new Map<string, Promise<PlanStep[]>>();
+
+/** The last plan of a job that stopped, for "how far it got": the one seen live, else the job's
+ *  own snapshot, fetched once. */
+function useLastPlan(job: string, known: PlanStep[] | null, wanted: boolean): PlanStep[] | null {
+  const [plan, setPlan] = useState<PlanStep[] | null>(known);
+  useEffect(() => {
+    if (known) {
+      setPlan(known);
+      return;
+    }
+    if (!wanted) return;
+    let live = true;
+    let request = fetchedPlans.get(job);
+    if (!request) {
+      request = api.task(job).then((snapshot) => snapshot.plan);
+      fetchedPlans.set(job, request);
+      request.catch((error: unknown) => {
+        // A refused token is the shell's to handle; a missing job just has no plan to show.
+        if (!(error instanceof AuthError)) return;
+        fetchedPlans.delete(job);
+      });
+    }
+    request.then(
+      (steps) => live && setPlan(steps),
+      () => undefined,
+    );
+    return () => {
+      live = false;
+    };
+  }, [job, known, wanted]);
+  return plan;
+}
+
+/** "4단계 중 2단계까지 했어요 · ‘금액을 표로 옮기기’에서 멈췄어요" */
+function howFar(steps: PlanStep[]): string | null {
+  const progress = planProgress(steps);
+  if (progress.total === 0 || progress.complete) return null;
+  const where = progress.current ? ` · ‘${headline(progress.current, 32)}’에서 멈췄어요` : "";
+  return `${progress.total}단계 중 ${progress.finished}단계까지 했어요${where}`;
+}
+
 function ReportMessage({
   message,
   canResume,
   canReview,
+  plan: known,
+  onLimits,
   onResume,
   onOpen,
   onPreview,
@@ -1218,6 +1423,9 @@ function ReportMessage({
   message: Extract<Message, { kind: "report" }>;
   canResume: boolean;
   canReview: boolean;
+  /** The job's last plan, if this page saw it at work. */
+  plan: PlanStep[] | null;
+  onLimits: () => void;
   onResume: () => void;
   onOpen: () => void;
   onPreview: (target: PreviewTarget) => void;
@@ -1225,9 +1433,14 @@ function ReportMessage({
   onReviewed: () => void;
 }) {
   const outcome = outcomeOf(message.status);
+  const stoppedShort = outcome === "stopped" || outcome === "failed" || outcome === "partial" || outcome === "blocked";
+  const plan = useLastPlan(message.job, known, canResume && stoppedShort);
+  const far = stoppedShort && plan ? howFar(plan) : null;
+  const budget = message.status === "budget_exceeded";
   return (
     <section id={reportAnchor(message.seq)} className={`k-card k-report is-${outcome}`} aria-label={`결과: ${outcomeLabel(message.status)}`}>
       <CardHead chip={outcomeLabel(message.status)} tone={OUTCOME_TONE[outcome]} icon={OUTCOME_ICON[outcome]} title={message.title} at={message.at} />
+      {far && <p className="k-report-far">{far}</p>}
       <ReportBody status={message.status} message={message.message} report={message.report} chip={false} onPreview={onPreview} />
       {message.undo?.done && <UndoBar undo={message.undo} onUndo={onUndo} />}
       <div className="k-acts">
@@ -1244,8 +1457,13 @@ function ReportMessage({
           </button>
         )}
         <button type="button" className="k-btn is-small" onClick={onOpen}>
-          어떻게 했는지 보기
+          {stoppedShort ? "여기까지 보기" : "어떻게 했는지 보기"}
         </button>
+        {budget && (
+          <button type="button" className="k-btn is-small is-quiet" onClick={onLimits}>
+            한도 바꾸기
+          </button>
+        )}
       </div>
     </section>
   );

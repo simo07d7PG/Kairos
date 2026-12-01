@@ -3,7 +3,7 @@
 // speech recognition and shows the words live. Nothing is sent: the user reads the text and
 // presses Enter.
 
-import { useCallback, useEffect, useReducer, useRef, type KeyboardEvent, type RefObject } from "react";
+import { useCallback, useEffect, useReducer, useRef, useState, type KeyboardEvent, type RefObject } from "react";
 import { AuthError, api } from "./api";
 import { Icon } from "./icons";
 import type { Info } from "./types";
@@ -264,8 +264,34 @@ export function VoiceButton({ voice, disabled }: { voice: Voice; disabled?: bool
   );
 }
 
-/** What voice input is doing, or why it stopped. */
+/** "0:04": how long it has been listening. */
+function elapsed(ms: number): string {
+  const seconds = Math.max(0, Math.floor(ms / 1000));
+  return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
+}
+
+/** Seconds since listening began, ticking while it lasts. */
+function useListeningTime(listening: boolean): number {
+  const [since, setSince] = useState<number | null>(null);
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!listening) {
+      setSince(null);
+      return;
+    }
+    const start = Date.now();
+    setSince(start);
+    setNow(start);
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [listening]);
+  return since === null ? 0 : now - since;
+}
+
+/** What voice input is doing, or why it stopped: while listening, a red dot and the time. */
 export function VoiceStatus({ voice }: { voice: Voice }) {
+  const listening = voice.route !== null && voice.state.phase === "listening";
+  const time = useListeningTime(listening);
   if (voice.route === null) return null;
   const { phase, error } = voice.state;
   if (phase === "error" && error) {
@@ -288,9 +314,15 @@ export function VoiceStatus({ voice }: { voice: Voice }) {
   }
   if (phase === "listening") {
     return (
-      <p className="voice-status" role="status">
+      <p className="voice-status is-listening" role="status">
         <span className="voice-dot on" aria-hidden="true" />
-        {voice.route === "windows" ? WINDOWS_PANEL_NOTE : "듣는 중… 말씀하세요. Esc나 마이크 단추로 멈춰요. 보내시려면 Enter를 눌러 주세요."}
+        <b>듣는 중</b>
+        <span className="num" aria-label={`${Math.floor(time / 1000)}초`}>
+          {elapsed(time)}
+        </span>
+        <span className="voice-how" title={voice.route === "windows" ? WINDOWS_PANEL_NOTE : undefined}>
+          {voice.route === "windows" ? "Windows 음성 입력 · Win+H로 닫아요" : "Esc로 멈추고 Enter로 보내요"}
+        </span>
       </p>
     );
   }

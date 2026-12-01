@@ -7,6 +7,7 @@ import { useEffect, useState } from "react";
 import { pictureUrl, screenPath } from "./api";
 import { Icon } from "./icons";
 import { Mark } from "./Mark";
+import { Delayed, Sk } from "./Skeleton";
 import { won } from "./Spend";
 import { JobControls, StopButton } from "./Thread";
 import {
@@ -265,12 +266,14 @@ export function DayTimeline({
             </button>
           </li>
         ) : appointments === null ? (
-          <li className="k-tl-note">약속을 불러오는 중이에요</li>
+          <li className="k-tl-note" aria-label="약속을 불러오는 중">
+            <RailSkeletonRow />
+          </li>
         ) : null}
       </ol>
 
       {quiet && (
-        <div className="k-day-empty">
+        <div className="k-empty-note">
           <b>오늘은 아직 비어 있어요.</b>
           <span>맡긴 일과 약속이 시간 순서대로 여기 쌓여요.</span>
           <small>“5시에 거래처 회신 확인하라고 알려 줘”처럼 말해 보세요.</small>
@@ -282,6 +285,19 @@ export function DayTimeline({
         </p>
       )}
     </>
+  );
+}
+
+/** One grey row while the promises load. */
+function RailSkeletonRow() {
+  return (
+    <Delayed>
+      <span className="k-sk-row">
+        <Sk w={34} h={10} style={{ justifySelf: "end" }} />
+        <Sk w={10} h={10} r="50%" style={{ marginLeft: 4 }} />
+        <Sk w="60%" h={12} />
+      </span>
+    </Delayed>
   );
 }
 

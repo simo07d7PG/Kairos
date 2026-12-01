@@ -164,6 +164,36 @@ const PATHS: Record<string, ReactNode> = {
   moon: <path d="M19.5 14A7.9 7.9 0 1 1 10 4.5a6.2 6.2 0 0 0 9.5 9.5z" />,
   today: <path d="M3.5 17.5h17M7 17.5a5 5 0 0 1 10 0M12 6v2.5M5.8 10l1.7 1.4M18.2 10l-1.7 1.4" />,
   talk: <path d="M4.5 6.5A1.8 1.8 0 0 1 6.3 4.7h11.4a1.8 1.8 0 0 1 1.8 1.8v7.2a1.8 1.8 0 0 1-1.8 1.8h-6.6L7 19.2v-3.7h-.7a1.8 1.8 0 0 1-1.8-1.8z" />,
+  cpu: (
+    <>
+      <rect x="5" y="5" width="14" height="14" rx="2" />
+      <path d="M9 9h6v6H9zM9 2v3M15 2v3M9 19v3M15 19v3M2 9h3M2 15h3M19 9h3M19 15h3" />
+    </>
+  ),
+  coin: (
+    <>
+      <circle cx="12" cy="12" r="9" />
+      <path d="M7.6 8l2.2 8 2.2-6.2 2.2 6.2 2.2-8M6.8 11.2h10.4M6.8 13.6h10.4" />
+    </>
+  ),
+  app: (
+    <>
+      <rect x="3" y="4" width="18" height="13" rx="2" />
+      <path d="M8 21h8M12 17v4" />
+    </>
+  ),
+  lock: (
+    <>
+      <rect x="5" y="10.5" width="14" height="10" rx="2" />
+      <path d="M8.5 10.5V7.5a3.5 3.5 0 0 1 7 0v3" />
+    </>
+  ),
+  history: (
+    <>
+      <path d="M3.5 12a8.5 8.5 0 1 0 2.5-6" />
+      <path d="M3.5 4v4h4M12 7.5V12l3 2" />
+    </>
+  ),
   drawer: (
     <>
       <rect x="3.5" y="4.5" width="17" height="15" rx="2.5" />

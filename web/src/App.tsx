@@ -5,27 +5,30 @@
 // from the server's thread and state.
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { AuthError, api, clearToken, initToken } from "./api";
+import { ApiError, AuthError, api, clearToken, initToken } from "./api";
 import { useBlockStrayDrops } from "./Attachments";
-import { CardHead } from "./Cards";
 import { Composer } from "./Composer";
 import { DayHead, DayTimeline, Presence, SpendMeter, Tray, presenceOf, type JobHandlers, type PromiseActions } from "./Day";
-import { Drawer, type DrawerPage } from "./Drawer";
+import { FirstRun, Hello } from "./Hello";
 import { Icon } from "./icons";
-import { KeyForm } from "./KeyForm";
 import { Mark } from "./Mark";
 import { Memory } from "./Memory";
+import type { LimitField } from "./ModelBudget";
 import { PreviewPanel } from "./Preview";
 import type { PreviewTarget } from "./previewKind";
 import { Record } from "./Record";
 import { ScreenViewer } from "./Screens";
+import { Settings, type SettingsPage } from "./Settings";
 import { effectiveTheme, toggleTheme, type Theme } from "./shell";
-import { Thread, type ThreadActions } from "./Thread";
+import { RailSkeleton, ThreadSkeleton } from "./Skeleton";
+import { won } from "./Spend";
+import { Thread, type QueuedWords, type ThreadActions } from "./Thread";
 import {
   appointments,
   cardAnchor,
   doneToday,
   dueToday,
+  headline,
   jobLines,
   messagesOf,
   needsOf,
@@ -93,7 +96,8 @@ function Shell({ onAuthError }: { onAuthError: () => void }) {
   const [reply, setReply] = useState<{ id: number; question: string } | null>(null);
   const [focusSignal, setFocusSignal] = useState(0);
   const [jump, setJump] = useState<{ anchor: string; nonce: number } | null>(null);
-  const [drawer, setDrawer] = useState<DrawerPage | null>(null);
+  // Open with the page to show; `null` inside opens the list (a phone) or the first page.
+  const [settings, setSettings] = useState<{ page: SettingsPage | null; limit?: LimitField } | null>(null);
   const [preview, setPreview] = useState<{ taskId: string; target: PreviewTarget } | null>(null);
   const [viewer, setViewer] = useState<{ taskId: string; files: string[]; start: string } | null>(null);
   const [sendError, setSendError] = useState<string | null>(null);
@@ -104,6 +108,9 @@ function Shell({ onAuthError }: { onAuthError: () => void }) {
   const [starting, setStarting] = useState<"idle" | "busy" | "failed">("idle");
   const [startError, setStartError] = useState<string | null>(null);
   const [now, setNow] = useState(() => Date.now());
+  const [fill, setFill] = useState<{ text: string; nonce: number } | null>(null);
+  const [queue, setQueue] = useState<(QueuedWords & { uploads: string[] })[]>([]);
+  const [toast, setToast] = useState<Toast | null>(null);
 
   // The time line's "지금" moves with the clock.
   useEffect(() => {
@@ -169,6 +176,35 @@ function Shell({ onAuthError }: { onAuthError: () => void }) {
   const state = thread.state;
   const messages = useMemo(() => messagesOf(thread.entries), [thread.entries]);
 
+  // A job or an answer that changed files, arriving while he watches, offers 되돌리기 for a few
+  // seconds; what was already in the thread when the page opened (or an older page loaded on
+  // scroll) does not.
+  const seenUndo = useRef<{ floor: number; keys: Set<string> } | null>(null);
+  useEffect(() => {
+    if (!thread.loaded) return;
+    if (seenUndo.current === null) {
+      seenUndo.current = { floor: messages.reduce((top, message) => Math.max(top, message.seq), -Infinity), keys: new Set() };
+      return;
+    }
+    const { floor, keys: seen } = seenUndo.current;
+    const offers = messages.flatMap((message) =>
+      (message.kind === "report" || message.kind === "desk") &&
+      message.seq > floor &&
+      message.undo &&
+      !message.undo.done &&
+      message.undo.ref.reversible > 0
+        ? [{ key: message.undo.ref.key, count: message.undo.ref.reversible, title: message.kind === "report" ? message.title : null }]
+        : [],
+    );
+    const fresh = offers.filter((offer) => !seen.has(offer.key));
+    for (const offer of fresh) seen.add(offer.key);
+    const last = fresh[fresh.length - 1];
+    if (last) {
+      const what = last.title ? `‘${headline(last.title, 18)}’ 끝났어요` : "말씀하신 대로 했어요";
+      setToast({ id: Date.now(), text: `${what} · 바꾼 것 ${last.count}개`, undoKey: last.key });
+    }
+  }, [messages, thread.loaded]);
+
   // The first run: once a key works on a fresh data directory, Kairos greets him and asks.
   useEffect(() => {
     api
@@ -229,13 +265,13 @@ function Shell({ onAuthError }: { onAuthError: () => void }) {
   const fail = useCallback(
     (error: unknown) => {
       if (error instanceof AuthError) onAuthError();
-      else setSendError(error instanceof Error ? error.message : String(error));
+      else setSendError(failureWords(error));
     },
     [onAuthError],
   );
 
   const openTask = useCallback((id: string) => {
-    setDrawer(null);
+    setSettings(null);
     setView("talk");
     // Notifications about the desk's own cards and promises name the thread.
     setOpen(id === "~thread" || id === "thread" ? null : id);
@@ -271,8 +307,18 @@ function Shell({ onAuthError }: { onAuthError: () => void }) {
     if (need.kind === "question") setReply({ id: need.id, question: need.title });
   }
 
+  const offline = thread.offline || (infoFailed && !thread.loaded);
+
   async function send(text: string, uploads: string[], answering: boolean): Promise<boolean> {
     setSendError(null);
+    // While the server is away plain words wait here and go once it is back; an answer to a card
+    // cannot wait, because the card may be gone by then.
+    if (offline && !(answering && reply)) {
+      setQueue((items) => [...items, { id: Date.now() + Math.random(), text, uploads, failed: null }]);
+      setOpen(null);
+      setView("talk");
+      return true;
+    }
     try {
       if (answering && reply) {
         await api.answer(reply.id, text);
@@ -294,7 +340,40 @@ function Shell({ onAuthError }: { onAuthError: () => void }) {
     action().catch(fail);
   };
 
-  const openDrawer = (page: DrawerPage) => setDrawer(page);
+  // Words that waited go one at a time, oldest first, once the thread is back.
+  const sending = useRef(false);
+  const [sendTick, setSendTick] = useState(0);
+  useEffect(() => {
+    const next = queue.find((item) => item.failed === null);
+    if (offline || !thread.loaded || !next || sending.current) return;
+    sending.current = true;
+    let retry: number | null = null;
+    api
+      .post(next.text, next.uploads)
+      .then(
+        () => setQueue((items) => items.filter((item) => item.id !== next.id)),
+        (error: unknown) => {
+          if (error instanceof AuthError) onAuthError();
+          else if (error instanceof ApiError) {
+            setQueue((items) => items.map((item) => (item.id === next.id ? { ...item, failed: error.message } : item)));
+          } else retry = window.setTimeout(() => setSendTick((value) => value + 1), 3000);
+        },
+      )
+      .finally(() => {
+        sending.current = false;
+        if (retry === null) setSendTick((value) => value + 1);
+      });
+  }, [queue, offline, thread.loaded, sendTick, onAuthError]);
+
+  const openSettings = (page: SettingsPage | null) => setSettings({ page });
+
+  const undoFromToast = (key: string) => {
+    setToast(null);
+    api.undo(key).then(
+      () => setToast({ id: Date.now(), text: "되돌렸어요. 자세한 건 카드에 있어요.", undoKey: null }),
+      fail,
+    );
+  };
 
   const actions: ThreadActions = {
     approve: (id, approved, choice) => run(() => api.approve(id, approved, choice)),
@@ -308,7 +387,11 @@ function Shell({ onAuthError }: { onAuthError: () => void }) {
     pause: (job) => run(() => api.pause(job)),
     resume: (job) => run(() => api.resume(job)),
     move: (job, by) => run(() => api.move(job, by)),
-    undo: (key) => api.undo(key).catch(fail),
+    undo: (key) =>
+      api.undo(key).then(
+        () => setToast((current) => (current?.undoKey === key ? null : current)),
+        fail,
+      ),
     reviewed: (job) => run(() => api.reviewed(job)),
     preview: (taskId, target) => setPreview({ taskId, target }),
     openScreen: (taskId, file, files) => setViewer({ taskId, files, start: file }),
@@ -320,7 +403,8 @@ function Shell({ onAuthError }: { onAuthError: () => void }) {
       setOpen(null);
       setView("memory");
     },
-    openConnections: () => openDrawer("connections"),
+    openConnections: () => openSettings("connections"),
+    openBudget: () => setSettings({ page: "budget", limit: "per_task" }),
   };
 
   const promiseActions: PromiseActions = {
@@ -342,13 +426,13 @@ function Shell({ onAuthError }: { onAuthError: () => void }) {
 
   const empty = (
     <Hello
-      info={info}
       records={records.length}
       starting={firstRun ? starting : "idle"}
       startError={startError}
       onRetry={startOnboarding}
-      onRecords={() => openDrawer("records")}
-      onChanged={() => void refresh()}
+      onChangeKey={() => openSettings("key")}
+      onRecords={() => openSettings("records")}
+      onSuggest={(text) => setFill({ text, nonce: Date.now() })}
     />
   );
   const talk = open ? (
@@ -363,8 +447,12 @@ function Shell({ onAuthError }: { onAuthError: () => void }) {
       onOpenScreen={(taskId, file, files) => setViewer({ taskId, files, start: file })}
     />
   ) : !thread.loaded ? (
-    <div className="k-thread is-loading" aria-busy="true">
-      <p className="k-quiet">{thread.offline ? "서버와 연결이 끊겼어요. 다시 잇는 중이에요." : "불러오는 중…"}</p>
+    <div className="k-thread-wrap" aria-busy="true">
+      <div className="k-thread">
+        <div className="k-thread-col">
+          <ThreadSkeleton />
+        </div>
+      </div>
     </div>
   ) : (
     <Thread
@@ -380,10 +468,15 @@ function Shell({ onAuthError }: { onAuthError: () => void }) {
       focus={jump}
       onFocused={() => setJump(null)}
       empty={empty}
+      queued={queue}
+      onRetryQueued={(id) => setQueue((items) => items.map((item) => (item.id === id ? { ...item, failed: null } : item)))}
+      onDropQueued={(id) => setQueue((items) => items.filter((item) => item.id !== id))}
     />
   );
 
-  const timeline = (
+  const timeline = !thread.loaded ? (
+    <RailSkeleton />
+  ) : (
     <DayTimeline
       now={now}
       done={done}
@@ -401,7 +494,7 @@ function Shell({ onAuthError }: { onAuthError: () => void }) {
       onJump={jumpTo}
     />
   );
-  const spend = <SpendMeter usage={usage} info={info} onOpen={() => openDrawer("budget")} />;
+  const spend = <SpendMeter usage={usage} info={info} onOpen={() => openSettings("budget")} />;
   const themeButton = (
     <button type="button" className="k-icon-btn" onClick={onTheme} aria-label={theme === "dark" ? "밝은 화면으로" : "어두운 화면으로"} title={theme === "dark" ? "밝은 화면으로" : "어두운 화면으로"}>
       <Icon name={theme === "dark" ? "sun" : "moon"} size={19} />
@@ -422,9 +515,20 @@ function Shell({ onAuthError }: { onAuthError: () => void }) {
       placeholder={open ? "대화에 이어서 말하기" : "Kairos에게 말하기"}
       focusSignal={focusSignal}
       error={sendError}
+      fill={fill}
+      offline={offline}
       onSend={send}
     />
   );
+  // The day's limit reached: nothing would answer, so the composer gives way to the reason and a
+  // way out (an answer to a question card still goes, so it stays while one is being answered).
+  const limitReached = !!usage && usage.daily_limit_usd > 0 && usage.today_usd >= usage.daily_limit_usd;
+  const bottom =
+    limitReached && !reply ? (
+      <LimitBar usage={usage} onRaise={() => setSettings({ page: "budget", limit: "daily" })} />
+    ) : (
+      composer
+    );
 
   const views = phone
     ? ([
@@ -436,6 +540,37 @@ function Shell({ onAuthError }: { onAuthError: () => void }) {
         ["talk", "대화", "talk"],
         ["memory", "기억", "bookmark"],
       ] as const);
+
+  const settingsPanel = settings && (
+    <Settings
+      info={info}
+      records={records}
+      initial={settings.page}
+      focusLimit={settings.limit}
+      phone={phone}
+      onClose={() => setSettings(null)}
+      onChanged={() => void refresh()}
+      onAuthError={onAuthError}
+      onOpenRecord={openTask}
+    />
+  );
+
+  // The first run: no key and nothing said yet. One field in the middle, nothing else around it.
+  const noKey = info !== null && !info.api_key;
+  if (noKey && thread.loaded && messages.length === 0) {
+    return (
+      <div className="k-app is-first">
+        <div className="k-first-tools">
+          {themeButton}
+          <button type="button" className="k-icon-btn" onClick={() => openSettings(null)} aria-label="설정 열기" title="설정">
+            <Icon name="gear" size={19} />
+          </button>
+        </div>
+        <FirstRun info={info} onChanged={() => void refresh()} />
+        {settingsPanel}
+      </div>
+    );
+  }
 
   return (
     <div className={`k-app is-${layout}`}>
@@ -451,7 +586,7 @@ function Shell({ onAuthError }: { onAuthError: () => void }) {
           <footer className="k-rail-foot">
             {spend}
             <div className="k-rail-btns">
-              <button type="button" className="k-rail-btn" onClick={() => openDrawer("permissions")}>
+              <button type="button" className="k-rail-btn" onClick={() => openSettings(null)}>
                 <Icon name="gear" size={16} />
                 설정
               </button>
@@ -471,11 +606,13 @@ function Shell({ onAuthError }: { onAuthError: () => void }) {
                 </button>
               ))}
             </nav>
-            <button type="button" className="k-icon-btn" onClick={() => openDrawer("permissions")} aria-label="설정 열기" title="설정: 권한, 연결, 고급">
+            <button type="button" className="k-icon-btn" onClick={() => openSettings(null)} aria-label="설정 열기" title="설정">
               <Icon name="gear" size={19} />
             </button>
           </header>
         )}
+        {offline && <OfflineBanner onRetry={thread.reconnect} />}
+        {!offline && noKey && <KeyBanner onOpen={() => openSettings("key")} />}
         <div className="k-view" key={shown}>
           {shown === "talk" && talk}
           {shown === "today" && (
@@ -490,8 +627,9 @@ function Shell({ onAuthError }: { onAuthError: () => void }) {
           )}
           {shown === "memory" && <Memory info={info} onAuthError={onAuthError} />}
         </div>
+        {toast && withComposer && <ToastView toast={toast} onDone={() => setToast(null)} onUndo={undoFromToast} />}
         {withComposer && <Tray needs={needs} short={phone} onJump={jumpTo} />}
-        {withComposer && composer}
+        {withComposer && bottom}
         {phone && (
           <nav className="k-tabbar" aria-label="보기">
             {views.map(([id, label, icon]) => (
@@ -501,7 +639,7 @@ function Shell({ onAuthError }: { onAuthError: () => void }) {
                 {id === "today" && needs.length > 0 && <i className="k-tab-dot" aria-label={`확인 ${needs.length}개`} />}
               </button>
             ))}
-            <button type="button" onClick={() => openDrawer("permissions")}>
+            <button type="button" onClick={() => openSettings(null)}>
               <Icon name="gear" size={22} />
               <span>설정</span>
             </button>
@@ -509,17 +647,7 @@ function Shell({ onAuthError }: { onAuthError: () => void }) {
         )}
       </main>
 
-      {drawer && (
-        <Drawer
-          info={info}
-          records={records}
-          initial={drawer}
-          onClose={() => setDrawer(null)}
-          onChanged={() => void refresh()}
-          onAuthError={onAuthError}
-          onOpenRecord={openTask}
-        />
-      )}
+      {settingsPanel}
       {preview && (
         <div className="k-preview">
           <PreviewPanel taskId={preview.taskId} target={preview.target} onClose={() => setPreview(null)} />
@@ -530,69 +658,100 @@ function Shell({ onAuthError }: { onAuthError: () => void }) {
   );
 }
 
-/** The empty thread: a first word, and the API key when there is none. On a fresh data
- *  directory the key is the first step of the first run: once it works, Kairos greets him. */
-function Hello({
-  info,
-  records,
-  starting,
-  startError,
-  onRetry,
-  onRecords,
-  onChanged,
-}: {
-  info: Info | null;
-  records: number;
-  starting: "idle" | "busy" | "failed";
-  startError: string | null;
-  onRetry: () => void;
-  onRecords: () => void;
-  onChanged: () => void;
-}) {
-  const noKey = info !== null && !info.api_key;
+interface Toast {
+  id: number;
+  text: string;
+  /** The changes 되돌리기 takes back; none for a plain note. */
+  undoKey: string | null;
+}
+
+const TOAST_MS = 5000;
+
+/** A few seconds at the bottom centre: what just happened, and 되돌리기 when it can be. It waits
+ *  while the pointer or the focus is on it. */
+function ToastView({ toast, onDone, onUndo }: { toast: Toast; onDone: () => void; onUndo: (key: string) => void }) {
+  const [held, setHeld] = useState(false);
+  const done = useRef(onDone);
+  done.current = onDone;
+  useEffect(() => {
+    if (held) return;
+    const timer = window.setTimeout(() => done.current(), TOAST_MS);
+    return () => window.clearTimeout(timer);
+  }, [toast.id, held]);
   return (
-    <article className="k-turn">
-      <Mark size={28} className={`k-turn-mark ${starting === "busy" ? "is-live" : ""}`} />
-      <div className="k-turn-body">
-        <p className="k-by">Kairos</p>
-        <div className="k-say">
-          {noKey ? (
-            <p>처음 뵙겠어요, Kairos예요. 이 PC에서 대표님 일을 거들어 드릴게요. 먼저 Claude API 키 하나만 알려 주세요.</p>
-          ) : starting === "busy" ? (
-            <p>키를 확인하고 있어요. 곧 인사드릴게요.</p>
-          ) : starting === "failed" ? (
-            <p>처음 뵙겠어요, Kairos예요. 받은 키로 Claude API에 물어봤는데 답이 오지 않았어요.</p>
-          ) : (
-            <p>안녕하세요, Kairos예요. 맡기실 일이나 궁금한 걸 아래에 적어 주세요. 파일은 끌어다 놓으시면 돼요.</p>
-          )}
-        </div>
-        {starting === "failed" && (
-          <div className="k-card k-ask is-turn k-key">
-            <p className="k-ask-text">키가 맞는지, 인터넷에 연결돼 있는지 확인하고 다시 눌러 주세요.</p>
-            {startError && <p className="k-meta">{startError}</p>}
-            <div className="k-acts">
-              <button type="button" className="k-btn is-primary" onClick={onRetry}>
-                다시 확인하기
-              </button>
-            </div>
-          </div>
+    <div className="k-toast-slot">
+      <div
+        className="k-toast"
+        role="status"
+        key={toast.id}
+        onMouseEnter={() => setHeld(true)}
+        onMouseLeave={() => setHeld(false)}
+        onFocus={() => setHeld(true)}
+        onBlur={() => setHeld(false)}
+      >
+        <span>{toast.text}</span>
+        {toast.undoKey && (
+          <button type="button" onClick={() => toast.undoKey && onUndo(toast.undoKey)}>
+            되돌리기
+          </button>
         )}
-        {noKey && info && (
-          <div className="k-card k-ask is-turn k-key">
-            <CardHead chip="먼저 필요한 것" tone="turn" icon="key" />
-            <p className="k-ask-text">일을 시작하려면 Claude API 키가 필요해요.{info.can_save_key ? " 키는 이 PC의 자격 증명 관리자에만 저장돼요." : ""}</p>
-            <KeyForm info={info} onChanged={onChanged} />
-          </div>
-        )}
-        {records > 0 && (
-          <p className="k-quiet">
-            예전 대화와 끝난 일 {records}개는 서랍의 기록에 있어요.{" "}
-            <button type="button" className="k-link" onClick={onRecords}>
-              기록 열기
-            </button>
-          </p>
-        )}
+        <button type="button" className="k-toast-x" onClick={onDone} aria-label="알림 닫기">
+          <Icon name="x" size={14} />
+        </button>
       </div>
-    </article>
+    </div>
   );
+}
+
+/** A slim strip at the top while the server is away; the follower keeps retrying by itself. */
+function OfflineBanner({ onRetry }: { onRetry: () => void }) {
+  return (
+    <div className="k-banner is-off" role="status">
+      <i className="k-spin" aria-hidden="true" />
+      <span>
+        <b>Kairos와 연결이 끊겼어요.</b> 다시 잇는 중이에요.
+      </span>
+      <button type="button" className="k-btn is-small" onClick={onRetry}>
+        지금 다시 연결
+      </button>
+    </div>
+  );
+}
+
+/** No key, with a conversation already there: say why nothing will answer, and where to fix it. */
+function KeyBanner({ onOpen }: { onOpen: () => void }) {
+  return (
+    <div className="k-banner is-turn" role="status">
+      <Icon name="key" size={16} />
+      <span>
+        <b>API 키가 없어서 답할 수 없어요.</b> 키를 넣으면 바로 이어서 해요.
+      </span>
+      <button type="button" className="k-btn is-small is-primary" onClick={onOpen}>
+        키 넣기
+      </button>
+    </div>
+  );
+}
+
+/** The day's limit reached, in place of the composer. */
+function LimitBar({ usage, onRaise }: { usage: Usage; onRaise: () => void }) {
+  return (
+    <div className="k-limitbar" role="status">
+      <div>
+        <b>
+          오늘 한도 <span className="num">{won(usage.daily_limit_usd, usage.won_per_usd).replace(/^약 /, "")}</span>을 다 썼어요.
+        </b>
+        <span>자정에 다시 시작하거나, 한도를 올리면 바로 이어서 해요.</span>
+      </div>
+      <button type="button" className="k-btn is-primary" onClick={onRaise}>
+        한도 올리기
+      </button>
+    </div>
+  );
+}
+
+/** A failed request in words; a request that never reached the server says so. */
+function failureWords(error: unknown): string {
+  if (error instanceof TypeError) return "Kairos와 연결이 끊겨 보내지 못했어요. 다시 이어지면 한 번 더 보내 주세요.";
+  return error instanceof Error ? error.message : String(error);
 }

@@ -1,6 +1,7 @@
 // 정보: the version and build of this Kairos, where its data lives, and the keys it knows.
 
 import type { Info } from "./types";
+import pretendardLicense from "./fonts/Pretendard-OFL.txt?url";
 
 export function buildLine(info: Pick<Info, "commit" | "build_date">): { commit: string | null; date: string } {
   return { commit: info.commit && info.commit !== "unknown" ? info.commit : null, date: info.build_date };
@@ -22,9 +23,7 @@ export function About({ info }: { info: Info }) {
           <dt>데이터 폴더</dt>
           <dd>{info.data_dir}</dd>
         </dl>
-        <p className="hint">
-          대화, 맡은 일의 기록, 기억, 배운 방법이 데이터 폴더에 저장돼요. 프로그램을 지워도 데이터 폴더는 지워지지 않아요.
-        </p>
+        <p className="hint">대화, 기록, 기억, 배운 방법이 여기 있어요. 프로그램을 지워도 남아요.</p>
       </section>
       <section>
         <h3>단축키</h3>
@@ -47,6 +46,9 @@ export function About({ info }: { info: Info }) {
           )}
         </dl>
       </section>
+      <p className="hint">
+        글꼴: <a href={pretendardLicense} target="_blank" rel="noreferrer">Pretendard</a> (SIL OFL 1.1)
+      </p>
     </>
   );
 }

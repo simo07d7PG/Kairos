@@ -143,7 +143,7 @@ export function Quick() {
         <VoiceStatus voice={voice} />
         {noKey && (
           <p className="banner warn" role="alert">
-            API 키가 없어요. Kairos 창의 서랍 › 고급 › API 키에서 넣어 주세요.
+            API 키가 없어요. Kairos 창의 설정 › API 키에서 넣어 주세요.
           </p>
         )}
         {error && (

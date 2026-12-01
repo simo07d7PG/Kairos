@@ -290,7 +290,7 @@ export function DecisionCard({
           )}
           <p className="k-more-note">
             {message.grantable ? "앞으로 묻지 않는 범위" : "이 일 동안 묻지 않는 범위"}: {described.kind} <code>{described.what}</code>. {described.limits}
-            {message.grantable && " 웹 페이지나 문서를 읽은 뒤에는 이 허락이 있어도 다시 물어요. 서랍의 권한에서 언제든 거둘 수 있어요."}
+            {message.grantable && " 웹 페이지나 문서를 읽은 뒤에는 이 허락이 있어도 다시 물어요. 설정의 권한에서 언제든 거둘 수 있어요."}
           </p>
         </div>
       )}

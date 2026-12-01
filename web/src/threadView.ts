@@ -562,6 +562,26 @@ export function doingOf(step: { name: string; summary: string } | null | undefin
   return DOING[step.name] ?? "도구를 쓰고 있어요";
 }
 
+/** What a step is on, short: the file it reads, the words it searches. None for commands and
+ *  services, whose summaries are not for reading. */
+export function doingDetail(step: { name: string; summary: string } | null | undefined): string | null {
+  if (!step || !step.summary.trim()) return null;
+  const short = (text: string) => headline(text, 36);
+  const base = (path: string) => path.split(/[\\/]/).filter(Boolean).pop() ?? path;
+  switch (step.name) {
+    case "read_file":
+      return short(base(step.summary.trim()));
+    case "str_replace_based_edit_tool": {
+      const path = step.summary.replace(/^\w+\s+/, "").trim();
+      return path ? short(base(path)) : null;
+    }
+    case "웹 검색":
+      return `‘${short(step.summary.trim())}’`;
+    default:
+      return null;
+  }
+}
+
 export interface JobLine {
   view: JobView;
   /** The words for its state. */

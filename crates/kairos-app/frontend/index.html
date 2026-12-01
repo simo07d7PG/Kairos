@@ -4,11 +4,27 @@
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>Kairos</title>
 <style>
-  :root { color-scheme: light dark; --bg: #f4f6f5; --fg: #17211f; --muted: #5b6966; }
-  @media (prefers-color-scheme: dark) { :root { --bg: #0f1514; --fg: #e5ecea; --muted: #93a39f; } }
+  :root { color-scheme: light dark; --bg: #eef1f5; --fg: #18202c; --muted: #4a5568; --mark: #2d4a9a; --spark: #e09b1a; }
+  @media (prefers-color-scheme: dark) { :root { --bg: #101318; --fg: #e8ecf2; --muted: #a9b2c0; --mark: #3a56a8; --spark: #f0b44a; } }
   body { margin: 0; height: 100vh; display: grid; place-items: center; background: var(--bg); color: var(--fg);
-    font: 15px/1.6 "Segoe UI", "Malgun Gothic", system-ui, sans-serif; }
-  p { color: var(--muted); }
+    font: 15px/1.6 "Pretendard Variable", Pretendard, "Segoe UI", "Malgun Gothic", system-ui, sans-serif; }
+  main { display: grid; justify-items: center; gap: 4px; }
+  svg { margin-bottom: 10px; }
+  h1 { margin: 0; font-size: 22px; font-weight: 700; letter-spacing: -0.01em; }
+  p { margin: 0; color: var(--muted); font-size: 14px; }
+  .spark { fill: var(--spark); }
+  @media (prefers-reduced-motion: no-preference) { .spark { animation: spark 1.8s ease-in-out infinite; } }
+  @keyframes spark { 50% { opacity: .35; } }
 </style>
-<body><main><h1>Kairos</h1><p>시작하는 중…</p></main></body>
+<body>
+  <main>
+    <svg width="56" height="56" viewBox="0 0 48 48" aria-hidden="true">
+      <rect width="48" height="48" rx="13.5" fill="var(--mark)" />
+      <circle cx="24" cy="24" r="11" transform="rotate(-3 24 24)" fill="none" stroke="#fff" stroke-width="3.2" stroke-linecap="round" stroke-dasharray="52 17.1" />
+      <circle class="spark" cx="32.2" cy="15.8" r="3.4" />
+    </svg>
+    <h1>Kairos</h1>
+    <p>시작하는 중…</p>
+  </main>
+</body>
 </html>

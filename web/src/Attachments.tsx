@@ -255,7 +255,15 @@ export function StagedChips({ attachments }: { attachments: Attachments }) {
         <ul className="chips" aria-label="첨부한 파일">
           {items.map((item) => (
             <li key={item.key} className={`file-chip ${item.status}`}>
-              {item.preview ? (
+              {item.status === "uploading" ? (
+                <span className="file-icon" role="img" aria-label="올리는 중">
+                  <i className="k-spin" />
+                </span>
+              ) : item.status === "error" ? (
+                <span className="file-icon is-bad" role="img" aria-label="올리지 못함">
+                  <Icon name="x" size={16} />
+                </span>
+              ) : item.preview ? (
                 <img className="file-thumb" src={item.preview} alt="" />
               ) : (
                 <span className="file-icon">
@@ -266,7 +274,7 @@ export function StagedChips({ attachments }: { attachments: Attachments }) {
                 <span className="file-name" title={item.name}>
                   {item.name}
                 </span>
-                <span className="file-sub">
+                <span className="file-sub" title={item.status === "error" ? item.error : undefined}>
                   {item.status === "error"
                     ? item.error
                     : item.status === "uploading"
@@ -287,7 +295,7 @@ export function StagedChips({ attachments }: { attachments: Attachments }) {
         </ul>
       )}
       {notice && <p className="staged-note">{notice}</p>}
-      {attachments.failed && <p className="staged-note bad">올리지 못한 파일은 ✕로 뺀 뒤 보낼 수 있어요.</p>}
+      {attachments.failed && <p className="staged-note bad">올리지 못한 파일을 ✕로 빼면 나머지를 보낼 수 있어요.</p>}
     </div>
   );
 }

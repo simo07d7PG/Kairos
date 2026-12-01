@@ -5,6 +5,7 @@
 import { useCallback, useEffect, useState, type KeyboardEvent, type ReactNode } from "react";
 import { ApiError, AuthError, api } from "./api";
 import { askWebPermission, showWebNotification, webPermission, type WebPermission } from "./notifications";
+import { PageSkeleton } from "./Skeleton";
 import type { ConfigView, Info } from "./types";
 
 type Values = Record<string, string | number | boolean | string[] | null>;
@@ -114,7 +115,6 @@ export function AppOptions({ info, onChanged, onAuthError }: { info: Info; onCha
   if (loadError) {
     return (
       <section>
-        <h3>앱</h3>
         <p className="banner bad" role="alert">
           {loadError}
         </p>
@@ -124,8 +124,7 @@ export function AppOptions({ info, onChanged, onAuthError }: { info: Info; onCha
   if (!view) {
     return (
       <section>
-        <h3>앱</h3>
-        <p className="hint">불러오는 중…</p>
+        <PageSkeleton />
       </section>
     );
   }

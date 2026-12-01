@@ -5,6 +5,7 @@ import { useCallback, useEffect, useState } from "react";
 import { AuthError, api } from "./api";
 import { formatDateTime } from "./format";
 import { Icon } from "./icons";
+import { LinesSkeleton } from "./Skeleton";
 import type { HeldView, RestoredView } from "./types";
 
 function size(bytes: number): string {
@@ -109,14 +110,14 @@ export function Held({ onAuthError }: { onAuthError: () => void }) {
 
   return (
     <section className="k-held">
-      <p className="hint">저는 파일을 지우지 않고 여기에 넣어 둬요. 30일 동안 원래 자리로 되돌릴 수 있어요. 비우기는 영영 지우는 것이라 대표님만 할 수 있어요.</p>
+      <p className="hint">비우기는 영영 지우는 것이라 대표님만 할 수 있어요.</p>
       {error && (
         <p className="banner bad" role="alert">
           {error}
         </p>
       )}
       {holds === null ? (
-        <p className="hint">불러오는 중…</p>
+        <LinesSkeleton rows={3} />
       ) : holds.length === 0 ? (
         <p className="k-empty">보관함이 비어 있어요.</p>
       ) : (

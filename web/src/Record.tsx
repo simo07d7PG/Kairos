@@ -10,6 +10,7 @@ import { Mark, Seal } from "./Mark";
 import { PlanPinned } from "./PlanView";
 import { attachmentTarget, type PreviewTarget } from "./previewKind";
 import { clock, outcomeLabel, outcomeOf } from "./threadView";
+import { ThreadSkeleton } from "./Skeleton";
 import { LiveLine, OwnerMessage, ReportBody, RunBody, StopButton, isActive } from "./Thread";
 import { apply, build, emptyTimeline, type Item, type Timeline } from "./timeline";
 import type { PlanStep, TaskSummary } from "./types";
@@ -84,8 +85,14 @@ export function Record({
 
   if (!loaded) {
     return (
-      <div className="k-thread is-loading" aria-busy="true">
-        {error ? <p className="k-error">{error}</p> : <p className="k-quiet">불러오는 중…</p>}
+      <div className={`k-thread ${error ? "is-loading" : ""}`} aria-busy="true">
+        {error ? (
+          <p className="k-error">{error}</p>
+        ) : (
+          <div className="k-thread-col">
+            <ThreadSkeleton />
+          </div>
+        )}
       </div>
     );
   }

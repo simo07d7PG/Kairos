@@ -21,13 +21,17 @@ interface Props {
   /** Changes when something asks the composer to take the focus. */
   focusSignal: number;
   error: string | null;
+  /** Text to put in the box (a suggestion pressed), with a nonce so the same one can come again. */
+  fill?: { text: string; nonce: number } | null;
+  /** The server is away: plain words wait and go when it is back; an answer cannot wait. */
+  offline?: boolean;
   /** Shown above the input, e.g. that this is an older conversation. */
   context?: ReactNode;
   /** `answering`: the text answers the question card the composer is set to. */
   onSend: (text: string, uploads: string[], answering: boolean) => Promise<boolean>;
 }
 
-export function Composer({ info, reply, onPlainMessage, jobRunning, placeholder, focusSignal, error, context, onSend }: Props) {
+export function Composer({ info, reply, onPlainMessage, jobRunning, placeholder, focusSignal, error, fill = null, offline = false, context, onSend }: Props) {
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
   const input = useRef<HTMLTextAreaElement>(null);
@@ -39,6 +43,15 @@ export function Composer({ info, reply, onPlainMessage, jobRunning, placeholder,
   useEffect(() => {
     if (focusSignal > 0) input.current?.focus();
   }, [focusSignal]);
+
+  useEffect(() => {
+    if (!fill) return;
+    setText(fill.text);
+    const element = input.current;
+    if (!element) return;
+    element.focus();
+    window.requestAnimationFrame(() => element.setSelectionRange(fill.text.length, fill.text.length));
+  }, [fill]);
 
   const answering = reply !== null && attachments.items.length === 0;
 
@@ -67,7 +80,17 @@ export function Composer({ info, reply, onPlainMessage, jobRunning, placeholder,
 
   const blocked = blockedReason(attachments);
   let note: ReactNode = null;
-  if (reply && answering) {
+  if (reply && answering && offline) {
+    note = (
+      <p className="k-composer-note is-error">
+        <Icon name="clock" size={14} />
+        <span>연결이 끊겨 있어서 답은 다시 이어진 뒤에 보낼 수 있어요.</span>
+        <button type="button" className="k-link" onClick={onPlainMessage}>
+          답 말고 그냥 말하기
+        </button>
+      </p>
+    );
+  } else if (reply && answering) {
     note = (
       <p className="k-composer-note is-reply">
         <Icon name="ask" size={15} />
@@ -81,6 +104,13 @@ export function Composer({ info, reply, onPlainMessage, jobRunning, placeholder,
     );
   } else if (reply) {
     note = <p className="k-composer-note">파일이 있어서 답이 아니라 말로 보낼게요. 질문은 그대로 남아 있어요.</p>;
+  } else if (offline) {
+    note = (
+      <p className="k-composer-note is-offline">
+        <Icon name="clock" size={14} />
+        연결이 끊겨 있어요. 보내시면 다시 이어지는 대로 보낼게요.
+      </p>
+    );
   } else if (jobRunning) {
     note = <p className="k-composer-note">일하는 중에도 말씀하시면 바로 답해요.</p>;
   }
