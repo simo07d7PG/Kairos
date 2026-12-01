@@ -1,10 +1,10 @@
-// Kairos's mark: the day as a ring, and the moment as a point on it. Also the seal that marks
-// an answered request, so a resolved card reads at a glance.
+// Kairos's mark: the day as a ring, and the moment as a point on it, on a 쪽빛 tile. Also the
+// seal that marks an answered request, so a resolved card reads at a glance.
 
 export function Mark({ size = 32, className = "" }: { size?: number; className?: string }) {
   return (
     <svg className={`k-mark ${className}`} width={size} height={size} viewBox="0 0 48 48" aria-hidden="true" focusable="false">
-      <circle cx="24" cy="24" r="24" fill="var(--mark)" />
+      <rect width="48" height="48" rx="13.5" fill="var(--mark)" />
       <circle
         cx="24"
         cy="24"

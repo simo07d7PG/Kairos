@@ -1,18 +1,24 @@
 /* Kairos's face: one token sheet, the base, and the shell around the one conversation.
 
-   Tokens first. Everything else, including classic.css (the old shell, the quick-entry window
-   and the settings screens the drawer reuses), reads colours, type, space, radii, elevation and
-   motion from here. The old variable names are kept as aliases at the end of the sheet, so one
-   palette and one theme switch cover both shells.
+   Tokens first. Everything else, including parts.css (the older shell pieces, the quick-entry
+   window and the settings screens the drawer reuses), reads colours, type, space, radii,
+   elevation and motion from here. The old variable names are kept as aliases at the end of the
+   sheet, so one palette and one theme switch cover both.
 
-   Type: Pretendard (UI) and Gowun Dodum (Kairos's own voice), both SIL OFL 1.1, bundled as
-   woff2 files next to their licences in ./fonts. Scale 12 / 13 / 14 / 16 / 18 / 22 / 28.
+   Colour: each hue means one thing. 쪽빛 (brand) is Kairos itself, "now", the owner's own words,
+   links and focus. 치자 (turn) is only for "your turn": a yes or an answer waits for him. Red
+   (bad) is only failure and deletion. Primary buttons are ink, so they never read as danger.
+
+   Type: Pretendard only (SIL OFL 1.1), bundled as a woff2 file next to its licence in ./fonts.
+   Scale 13 / 15 / 16 / 18 / 22 / 28. Body UI 15, Kairos's words 16 / 1.7.
 
    Text contrast, measured (WCAG 2.x) on the sheet / the ground:
-     light  ink 15.2 / 12.4   ink-2 7.7 / 6.3   ink-3 5.8 / 4.7   accent 6.9 / 5.6
-            on-accent-fill 6.7   live-ink 6.6   ok 6.1   bad 6.3   accent on accent-soft 5.9
-     dark   ink 14.0 / 16.1   ink-2 8.5 / 9.7   ink-3 6.1 / 7.0   accent 7.5 / 8.5
-            on-accent-fill 5.6   live-ink 9.4   ok 8.8   bad 7.4   accent on accent-soft 6.8 */
+     light  ink 16.4 / 14.5   ink-2 7.5 / 6.6   ink-3 5.2 / 4.6   brand 8.2 / 7.2
+            on-primary 16.4   on-me 8.2   turn-ink on turn-soft 7.3   on-turn 6.9
+            ok 5.3 (4.6 on ok-soft)   bad 5.5 (4.6 on bad-soft)   brand on brand-soft 6.9
+     dark   ink 14.4 / 15.7   ink-2 8.0 / 8.7   ink-3 5.3 / 5.8   brand 7.4 / 8.1
+            on-primary 14.4   on-me 8.0   turn-ink on turn-soft 9.7   on-turn 10.0
+            ok 9.0 (7.5 on ok-soft)   bad 7.0 (6.0 on bad-soft)   brand on brand-soft 6.0 */
 
 @font-face {
   font-family: "Pretendard Variable";
@@ -22,75 +28,78 @@
   src: url("./fonts/PretendardVariable.woff2") format("woff2-variations"), url("./fonts/PretendardVariable.woff2") format("woff2");
 }
 
-@font-face {
-  font-family: "Gowun Dodum";
-  font-style: normal;
-  font-weight: 400;
-  font-display: swap;
-  src: url("./fonts/GowunDodum-Regular.woff2") format("woff2");
-}
-
 :root {
   /* Colour roles (light) */
-  --ground: #ece3dc;
-  --glow: rgb(249 200 150 / 55%);
-  --sheet: #fdfbf8;
+  --ground: #eef1f5;
+  --sheet: #ffffff;
   --raised: #ffffff;
-  --soft: #f4ede7;
-  --ink: #2a2124;
-  --ink-2: #5b4e51;
-  --ink-3: #6e6064;
-  --line: #e6dcd5;
-  --line-strong: #b5a59d;
-  --accent: #a32a3e;
-  --on-accent: #fff7f3;
-  --accent-fill: #a32a3e;
-  --on-accent-fill: #fff7f3;
-  --accent-soft: #f8e6e3;
-  --accent-line: #e3b4b4;
-  --live: #c7782a;
-  --live-ink: #8a4a12;
-  --live-soft: #f8ead9;
-  --ok: #2f6b4e;
-  --ok-soft: #e2efe6;
-  --bad: #b4232f;
-  --bad-soft: #fbe4e2;
-  --mark: #a32a3e;
-  --on-mark: #fff5f1;
-  --spark: #ffcb9c;
-  --scrim: rgb(42 33 37 / 34%);
-  --code-bg: #f2ebe5;
-  --hl-keyword: #a626a4;
-  --hl-string: #3b7d21;
+  --soft: #f3f5f8;
+  --soft-hover: #e9edf2;
+  --chosen: #ffffff;
+  --ink: #18202c;
+  --ink-2: #4a5568;
+  --ink-3: #636e7e;
+  --line: #e1e5ec;
+  --line-strong: #c8cfda;
+  --brand: #2d4a9a;
+  --brand-soft: #e7ecf8;
+  --brand-line: #b4c2e6;
+  --on-brand: #ffffff;
+  --turn: #e09b1a;
+  --turn-soft: #fcf1da;
+  --turn-ink: #6e4700;
+  --on-turn: #18202c;
+  --primary: #18202c;
+  --primary-hover: #2e3949;
+  --on-primary: #ffffff;
+  --me: #2d4a9a;
+  --on-me: #ffffff;
+  --ok: #1f7a55;
+  --ok-soft: #e3f2ea;
+  --bad: #c2352b;
+  --bad-soft: #fbe6e3;
+  --mark: #2d4a9a;
+  --on-mark: #ffffff;
+  --spark: #e09b1a;
+  --scrim: rgb(16 22 32 / 36%);
+  --code-bg: #f3f5f8;
+  --hl-keyword: #8a3ab9;
+  --hl-string: #2f7a2a;
   --hl-number: #a15200;
-  --hl-comment: #6e6064;
+  --hl-comment: #636e7e;
   --hl-title: #1f5fbf;
-  --hl-built: #0d7a8c;
-  --hl-attr: #986801;
-  --hl-add: #2f6b4e;
-  --hl-del: #b4232f;
+  --hl-built: #0b7285;
+  --hl-attr: #8a6100;
+  --hl-add: #1f7a55;
+  --hl-del: #c2352b;
+  /* Pictures and pages shown as they are: always on white, the viewer always dark */
+  --paper: #ffffff;
+  --viewer-bg: rgb(10 13 18 / 88%);
+  --viewer-ink: #e8ecf2;
+  --viewer-button: rgb(255 255 255 / 14%);
+  --viewer-button-hover: rgb(255 255 255 / 26%);
 
-  /* Elevation */
-  --elev-1: 0 1px 2px rgb(74 40 40 / 5%), 0 10px 26px -14px rgb(74 40 40 / 24%);
-  --elev-2: 0 1px 2px rgb(74 40 40 / 5%), 0 14px 34px -14px rgb(74 40 40 / 20%);
-  --elev-3: 0 2px 6px rgb(74 40 40 / 8%), 0 28px 60px -18px rgb(74 40 40 / 34%);
+  /* Elevation: cards on the sheet are flat with a hairline; only what floats over casts a shadow */
+  --elev-1: 0 0 0 1px var(--line);
+  --elev-2: 0 0 0 1px var(--line);
+  --elev-3: 0 2px 6px rgb(16 22 32 / 8%), 0 24px 56px -16px rgb(16 22 32 / 28%);
+  --elev-knob: 0 1px 2px rgb(16 22 32 / 24%);
 
   color-scheme: light;
 
   /* Type */
   --font-ui: "Pretendard Variable", Pretendard, -apple-system, "Segoe UI", "Apple SD Gothic Neo", "Malgun Gothic", system-ui, sans-serif;
-  --font-voice: "Gowun Dodum", "Pretendard Variable", "Apple SD Gothic Neo", "Malgun Gothic", sans-serif;
   --font-mono: "Cascadia Code", "Cascadia Mono", Consolas, "D2Coding", ui-monospace, monospace;
-  --fs-1: 12px;
+  --fs-1: 13px;
   --fs-2: 13px;
-  --fs-3: 14px;
+  --fs-3: 15px;
   --fs-4: 16px;
   --fs-5: 18px;
   --fs-6: 22px;
   --fs-7: 28px;
   --lh-tight: 1.3;
   --lh-ui: 1.55;
-  --lh-read: 1.75;
+  --lh-read: 1.7;
 
   /* Space (4px steps), radii, motion */
   --sp-1: 4px;
@@ -101,28 +110,30 @@
   --sp-6: 24px;
   --sp-8: 32px;
   --sp-10: 40px;
-  --r-s: 10px;
-  --r-m: 16px;
-  --r-l: 24px;
+  --r-s: 8px;
+  --r-m: 12px;
+  --r-l: 16px;
   --r-full: 999px;
   --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
   --t-fast: 120ms;
   --t: 200ms;
   --t-slow: 320ms;
-  --gutter: 40px;
+  --gutter: 28px;
 
-  /* Aliases for classic.css: the old names, one meaning each */
+  /* Aliases for parts.css: the old names, one meaning each */
   --bg: var(--ground);
   --canvas: var(--sheet);
   --surface: var(--raised);
   --surface-2: var(--soft);
   --fg: var(--ink);
   --muted: var(--ink-2);
-  --accent-fg: var(--on-accent);
+  --accent: var(--brand);
+  --accent-soft: var(--brand-soft);
+  --accent-fg: var(--on-brand);
   --bubble: var(--soft);
-  --attention: var(--accent);
-  --attention-soft: var(--accent-soft);
-  --attention-line: var(--accent-line);
+  --attention: var(--turn-ink);
+  --attention-soft: var(--turn-soft);
+  --attention-line: var(--turn);
   --good: var(--ok);
   --good-soft: var(--ok-soft);
   --shadow: var(--elev-1);
@@ -135,91 +146,99 @@
 
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
-    --ground: #141011;
-    --glow: rgb(150 78 40 / 26%);
-    --sheet: #251d1f;
-    --raised: #2c2326;
-    --soft: #30272a;
-    --ink: #f3ebe7;
-    --ink-2: #c4b7b6;
-    --ink-3: #a89a9b;
-    --line: #3f3436;
-    --line-strong: #6e5e60;
-    --accent: #f0959d;
-    --on-accent: #2a1418;
-    --accent-fill: #b3324a;
-    --on-accent-fill: #fff5f1;
-    --accent-soft: #3b1e24;
-    --accent-line: #743840;
-    --live: #efae6c;
-    --live-ink: #f2b97e;
-    --live-soft: #3a2817;
-    --ok: #8acba8;
-    --ok-soft: #1c3326;
-    --bad: #f4938b;
-    --bad-soft: #3d1c1b;
-    --mark: #b3324a;
-    --on-mark: #fff5f1;
-    --spark: #ffcb9c;
-    --scrim: rgb(8 5 6 / 62%);
-    --code-bg: #2e2527;
-    --hl-keyword: #d68ad9;
+    --ground: #101318;
+    --sheet: #181c24;
+    --raised: #1d222b;
+    --soft: #20252f;
+    --soft-hover: #2a303c;
+    --chosen: #3a4250;
+    --ink: #e8ecf2;
+    --ink-2: #a9b2c0;
+    --ink-3: #8590a1;
+    --line: #2a303c;
+    --line-strong: #3a4250;
+    --brand: #93a9ee;
+    --brand-soft: #222c47;
+    --brand-line: #3d4f84;
+    --on-brand: #0f1830;
+    --turn: #f0b44a;
+    --turn-soft: #33290f;
+    --turn-ink: #f6cf86;
+    --on-turn: #101318;
+    --primary: #e8ecf2;
+    --primary-hover: #ffffff;
+    --on-primary: #181c24;
+    --me: #2f4687;
+    --on-me: #eef2ff;
+    --ok: #6fcf9f;
+    --ok-soft: #17301f;
+    --bad: #f08a80;
+    --bad-soft: #3b2220;
+    --mark: #3a56a8;
+    --on-mark: #ffffff;
+    --spark: #f0b44a;
+    --scrim: rgb(4 6 10 / 64%);
+    --code-bg: #20252f;
+    --hl-keyword: #d19af0;
     --hl-string: #9bd47f;
     --hl-number: #f0b27a;
-    --hl-comment: #a89a9b;
-    --hl-title: #7fb2f5;
+    --hl-comment: #8590a1;
+    --hl-title: #93b8f5;
     --hl-built: #62cddd;
     --hl-attr: #e6c07b;
-    --hl-add: #8acba8;
-    --hl-del: #f4938b;
-    --elev-1: 0 1px 2px rgb(0 0 0 / 30%), 0 10px 26px -14px rgb(0 0 0 / 62%);
-    --elev-2: 0 1px 2px rgb(0 0 0 / 30%), 0 14px 34px -14px rgb(0 0 0 / 60%);
+    --hl-add: #6fcf9f;
+    --hl-del: #f08a80;
     --elev-3: 0 2px 6px rgb(0 0 0 / 40%), 0 28px 60px -18px rgb(0 0 0 / 80%);
+    --elev-knob: 0 1px 2px rgb(0 0 0 / 40%);
     color-scheme: dark;
   }
 }
 
 :root[data-theme="dark"] {
-  --ground: #141011;
-  --glow: rgb(150 78 40 / 26%);
-  --sheet: #251d1f;
-  --raised: #2c2326;
-  --soft: #30272a;
-  --ink: #f3ebe7;
-  --ink-2: #c4b7b6;
-  --ink-3: #a89a9b;
-  --line: #3f3436;
-  --line-strong: #6e5e60;
-  --accent: #f0959d;
-  --on-accent: #2a1418;
-  --accent-fill: #b3324a;
-  --on-accent-fill: #fff5f1;
-  --accent-soft: #3b1e24;
-  --accent-line: #743840;
-  --live: #efae6c;
-  --live-ink: #f2b97e;
-  --live-soft: #3a2817;
-  --ok: #8acba8;
-  --ok-soft: #1c3326;
-  --bad: #f4938b;
-  --bad-soft: #3d1c1b;
-  --mark: #b3324a;
-  --on-mark: #fff5f1;
-  --spark: #ffcb9c;
-  --scrim: rgb(8 5 6 / 62%);
-  --code-bg: #2e2527;
-  --hl-keyword: #d68ad9;
+  --ground: #101318;
+  --sheet: #181c24;
+  --raised: #1d222b;
+  --soft: #20252f;
+  --soft-hover: #2a303c;
+  --chosen: #3a4250;
+  --ink: #e8ecf2;
+  --ink-2: #a9b2c0;
+  --ink-3: #8590a1;
+  --line: #2a303c;
+  --line-strong: #3a4250;
+  --brand: #93a9ee;
+  --brand-soft: #222c47;
+  --brand-line: #3d4f84;
+  --on-brand: #0f1830;
+  --turn: #f0b44a;
+  --turn-soft: #33290f;
+  --turn-ink: #f6cf86;
+  --on-turn: #101318;
+  --primary: #e8ecf2;
+  --primary-hover: #ffffff;
+  --on-primary: #181c24;
+  --me: #2f4687;
+  --on-me: #eef2ff;
+  --ok: #6fcf9f;
+  --ok-soft: #17301f;
+  --bad: #f08a80;
+  --bad-soft: #3b2220;
+  --mark: #3a56a8;
+  --on-mark: #ffffff;
+  --spark: #f0b44a;
+  --scrim: rgb(4 6 10 / 64%);
+  --code-bg: #20252f;
+  --hl-keyword: #d19af0;
   --hl-string: #9bd47f;
   --hl-number: #f0b27a;
-  --hl-comment: #a89a9b;
-  --hl-title: #7fb2f5;
+  --hl-comment: #8590a1;
+  --hl-title: #93b8f5;
   --hl-built: #62cddd;
   --hl-attr: #e6c07b;
-  --hl-add: #8acba8;
-  --hl-del: #f4938b;
-  --elev-1: 0 1px 2px rgb(0 0 0 / 30%), 0 10px 26px -14px rgb(0 0 0 / 62%);
-  --elev-2: 0 1px 2px rgb(0 0 0 / 30%), 0 14px 34px -14px rgb(0 0 0 / 60%);
+  --hl-add: #6fcf9f;
+  --hl-del: #f08a80;
   --elev-3: 0 2px 6px rgb(0 0 0 / 40%), 0 28px 60px -18px rgb(0 0 0 / 80%);
+  --elev-knob: 0 1px 2px rgb(0 0 0 / 40%);
   color-scheme: dark;
 }
 
@@ -245,7 +264,7 @@ html {
 }
 
 body {
-  background: radial-gradient(64rem 36rem at 4% -12%, var(--glow), transparent 68%), var(--ground);
+  background: var(--ground);
   color: var(--ink);
   font: 400 var(--fs-3) / var(--lh-ui) var(--font-ui);
   /* Korean wraps between words, never inside one */
@@ -272,12 +291,12 @@ button:disabled {
 }
 
 :focus-visible {
-  outline: 2px solid var(--accent);
+  outline: 2px solid var(--brand);
   outline-offset: 2px;
 }
 
 ::selection {
-  background: color-mix(in srgb, var(--accent) 24%, transparent);
+  background: color-mix(in srgb, var(--brand) 24%, transparent);
 }
 
 code,
@@ -292,7 +311,7 @@ kbd {
   border: 1px solid var(--line);
   border-radius: 4px;
   background: var(--raised);
-  font-size: 11.5px;
+  font-size: 12px;
 }
 
 .num,
@@ -311,7 +330,7 @@ table {
 
 .k-mark {
   flex: none;
-  border-radius: 50%;
+  border-radius: 28%;
 }
 
 .k-mark.is-live {
@@ -323,8 +342,8 @@ table {
   align-items: center;
   gap: 6px;
   margin: 0;
-  font: 600 var(--fs-2) / var(--lh-tight) var(--font-ui);
-  color: var(--ink-2);
+  font: 700 var(--fs-4) / var(--lh-tight) var(--font-ui);
+  color: var(--ink);
 }
 
 .k-label .num {
@@ -356,9 +375,9 @@ table {
   gap: 6px;
   min-height: 40px;
   padding: 0 16px;
-  border: 1px solid var(--line-strong);
+  border: 1px solid transparent;
   border-radius: var(--r-s);
-  background: var(--sheet);
+  background: var(--soft);
   color: var(--ink);
   font: 600 var(--fs-3) / 1 var(--font-ui);
   white-space: nowrap;
@@ -369,7 +388,7 @@ table {
 }
 
 .k-btn:hover {
-  border-color: var(--ink-2);
+  background: var(--soft-hover);
 }
 
 .k-btn:active {
@@ -378,13 +397,14 @@ table {
 
 .k-btn.is-primary {
   padding-inline: 20px;
-  border-color: var(--accent-fill);
-  background: var(--accent-fill);
-  color: var(--on-accent-fill);
+  border-color: var(--primary);
+  background: var(--primary);
+  color: var(--on-primary);
 }
 
 .k-btn.is-primary:hover {
-  background: color-mix(in srgb, var(--accent-fill) 86%, var(--ink));
+  border-color: var(--primary-hover);
+  background: var(--primary-hover);
 }
 
 .k-btn.is-small {
@@ -395,12 +415,19 @@ table {
 
 .k-btn.is-quiet {
   background: transparent;
+  color: var(--ink-2);
 }
 
+.k-btn.is-quiet:hover {
+  background: var(--soft);
+  color: var(--ink);
+}
+
+/* Armed, a stop or a delete says what the second press does */
 .k-btn.is-armed {
-  border-color: var(--accent);
-  background: var(--accent-soft);
-  color: var(--accent);
+  border-color: var(--bad);
+  background: var(--bad-soft);
+  color: var(--bad);
 }
 
 .k-link {
@@ -412,15 +439,14 @@ table {
   border: 0;
   background: none;
   font: 500 var(--fs-2) / 1 var(--font-ui);
-  color: var(--ink-2);
+  color: var(--brand);
   text-decoration: underline;
-  text-decoration-color: var(--line-strong);
+  text-decoration-color: var(--brand-line);
   text-underline-offset: 4px;
 }
 
 .k-link:hover {
-  color: var(--ink);
-  text-decoration-color: var(--ink-2);
+  text-decoration-color: currentColor;
 }
 
 .k-icon-btn {
@@ -451,12 +477,12 @@ table {
 }
 
 .k-dot.is-working {
-  background: var(--live);
+  background: var(--brand);
 }
 
 .k-dot.is-approval,
 .k-dot.is-question {
-  background: var(--accent);
+  background: var(--turn);
 }
 
 .k-dot.is-offline,
@@ -473,7 +499,7 @@ table {
   width: 9px;
   height: 9px;
   border-radius: 50%;
-  background: var(--live);
+  background: var(--brand);
   animation: k-pulse 1.6s ease-out infinite;
 }
 
@@ -482,8 +508,8 @@ table {
   height: 26px;
   padding: 0 8px;
   border-radius: 13px;
-  background: var(--accent-fill);
-  color: var(--on-accent-fill);
+  background: var(--turn);
+  color: var(--on-turn);
   font: 700 var(--fs-2) / 26px var(--font-ui);
   text-align: center;
 }
@@ -495,11 +521,11 @@ table {
   width: 34px;
   height: 34px;
   margin: 3px;
-  border: 1.5px solid var(--accent);
+  border: 1.5px solid var(--brand);
   border-radius: 50%;
-  outline: 1px solid var(--accent);
+  outline: 1px solid var(--brand);
   outline-offset: 2px;
-  color: var(--accent);
+  color: var(--brand);
   font: 700 11px / 1 var(--font-ui);
   letter-spacing: -0.02em;
   transform: rotate(-9deg);
@@ -582,12 +608,12 @@ table {
 
 .k-saying {
   margin: 2px 0 6px;
-  font: 400 var(--fs-6) / 1.5 var(--font-voice);
+  font: 500 var(--fs-5) / 1.55 var(--font-ui);
   text-wrap: pretty;
 }
 
 .is-medium .k-saying {
-  font-size: var(--fs-5);
+  font-size: var(--fs-4);
 }
 
 .k-side-foot {
@@ -632,7 +658,7 @@ table {
 }
 
 .k-job.is-waiting {
-  box-shadow: var(--elev-1), inset 0 0 0 1.5px var(--accent-line);
+  box-shadow: inset 0 0 0 1px var(--turn), inset 4px 0 0 var(--turn);
 }
 
 .k-job-in {
@@ -687,7 +713,7 @@ table {
 }
 
 .k-job.is-waiting .k-job-step span {
-  color: var(--accent);
+  color: var(--turn-ink);
   font-weight: 600;
 }
 
@@ -702,7 +728,7 @@ table {
   display: block;
   height: 100%;
   border-radius: 3px;
-  background: var(--live);
+  background: var(--brand);
   transition: width 0.4s var(--ease);
 }
 
@@ -807,7 +833,7 @@ table {
 }
 
 .k-job.is-last.is-partial {
-  --outcome: var(--live);
+  --outcome: var(--turn);
 }
 
 .k-job.is-last.is-blocked,
@@ -816,7 +842,7 @@ table {
 }
 
 .k-job.is-last.is-check {
-  --outcome: var(--accent);
+  --outcome: var(--turn);
 }
 
 .k-job.is-last.is-stopped {
@@ -911,19 +937,23 @@ table {
 }
 
 .k-need.is-first {
-  box-shadow: var(--elev-1), inset 0 0 0 1.5px var(--accent-line);
+  box-shadow: inset 0 0 0 1px var(--turn), inset 4px 0 0 var(--turn);
 }
 
 .k-need:hover {
-  box-shadow: var(--elev-1), inset 0 0 0 1.5px var(--accent);
+  box-shadow: inset 0 0 0 1px var(--line-strong);
+}
+
+.k-need.is-first:hover {
+  box-shadow: inset 0 0 0 1px var(--turn), inset 4px 0 0 var(--turn);
 }
 
 .k-need-kind {
   display: flex;
   align-items: center;
   gap: 6px;
-  font: 600 var(--fs-2) / 1.3 var(--font-ui);
-  color: var(--accent);
+  font: 700 var(--fs-2) / 1.3 var(--font-ui);
+  color: var(--turn-ink);
   white-space: nowrap;
 }
 
@@ -983,7 +1013,7 @@ table {
   overflow: hidden;
   border-radius: var(--r-l);
   background: var(--sheet);
-  box-shadow: var(--elev-2);
+  box-shadow: 0 0 0 1px var(--line);
 }
 
 .k-sheet-head {
@@ -1026,17 +1056,17 @@ table {
   bottom: -5px;
   height: 2px;
   border-radius: 2px;
-  background: var(--accent);
+  background: var(--brand);
 }
 
 .k-tab-dot {
   position: absolute;
   top: 12px;
   right: 4px;
-  width: 7px;
-  height: 7px;
+  width: 8px;
+  height: 8px;
   border-radius: 50%;
-  background: var(--accent);
+  background: var(--turn);
 }
 
 .k-date {
@@ -1111,20 +1141,20 @@ table {
   gap: 6px;
   margin: 6px 0 -6px;
   font-size: var(--fs-1);
+  font-weight: 600;
   color: var(--ink-3);
 }
 
-.k-turn,
-.k-owner {
+/* Kairos: a small square mark, "Kairos · 14:20", then plain words */
+.k-turn {
   display: grid;
   grid-template-columns: var(--gutter) minmax(0, 1fr);
-  gap: 0 14px;
+  gap: 0 12px;
   animation: k-rise var(--t-slow) var(--ease) both;
 }
 
 .k-turn-mark {
-  justify-self: end;
-  margin-top: 2px;
+  margin-top: 1px;
 }
 
 .k-turn-body {
@@ -1137,9 +1167,10 @@ table {
 .k-by {
   display: flex;
   align-items: baseline;
-  gap: 8px;
-  margin: 0 0 -6px;
-  font: 600 var(--fs-2) / 1.4 var(--font-ui);
+  gap: 6px;
+  margin: 4px 0 -6px;
+  font: 600 var(--fs-1) / 1.4 var(--font-ui);
+  color: var(--ink-2);
 }
 
 .k-by time {
@@ -1148,20 +1179,20 @@ table {
   color: var(--ink-3);
 }
 
-/* Kairos speaks in its own face; emphasis, tables and code stay in the UI face. */
+.k-by time::before {
+  content: "·";
+  margin-right: 6px;
+}
+
 .k-say {
   position: relative;
   min-width: 0;
-  font: 400 var(--fs-5) / var(--lh-read) var(--font-voice);
+  font: 400 var(--fs-4) / var(--lh-read) var(--font-ui);
   text-wrap: pretty;
 }
 
-.k-say :is(strong, b, h1, h2, h3, h4, th, td, table, li::marker) {
-  font-family: var(--font-ui);
-}
-
 .k-say :is(h1, h2, h3, h4) {
-  font-size: var(--fs-4);
+  font-size: var(--fs-5);
   font-weight: 700;
 }
 
@@ -1187,64 +1218,51 @@ table {
   opacity: 1;
 }
 
-.k-gutter {
-  padding-top: 4px;
-  text-align: right;
-  font-size: var(--fs-1);
-  color: var(--ink-3);
+/* The owner's own words: a 쪽빛 bubble on the right, the time under it */
+.k-owner {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 4px;
+  animation: k-rise var(--t-slow) var(--ease) both;
 }
 
-/* The owner's own words: handed over, not a chat bubble */
 .k-owner-body {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 6px;
+  max-width: min(520px, 85%);
   min-width: 0;
-  padding: 2px 0 2px 16px;
-  border-left: 2px solid var(--line-strong);
 }
 
 .k-owner-text {
   margin: 0;
-  font: 500 var(--fs-4) / 1.65 var(--font-ui);
+  padding: 10px 16px;
+  border-radius: 16px 16px 4px 16px;
+  background: var(--me);
+  color: var(--on-me);
+  font: 400 var(--fs-3) / 1.6 var(--font-ui);
   white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.k-owner-at {
+  font-size: var(--fs-1);
+  color: var(--ink-3);
 }
 
 .k-owner-note {
   display: flex;
   align-items: center;
   gap: 8px;
-  margin: 0 0 4px;
+  margin: 0;
   font-size: var(--fs-1);
   color: var(--ink-3);
-}
-
-.k-owner-body .sent-attachments {
-  margin-bottom: 8px;
-}
-
-.k-owner-at {
-  display: none;
-}
-
-.is-phone .k-gutter time {
-  display: none;
-}
-
-.is-phone .k-owner-at {
-  display: block;
-  margin-top: 2px;
-  font-size: var(--fs-1);
-  color: var(--ink-3);
-}
-
-.k-owner.is-queued .k-owner-body {
-  border-left-style: dashed;
 }
 
 .k-owner.is-queued .k-owner-text {
-  color: var(--ink-2);
-}
-
-.k-owner.is-queued .k-owner-note {
-  margin: 4px 0 0;
+  opacity: 0.6;
 }
 
 /* A live line with what Kairos is doing right now */
@@ -1255,7 +1273,7 @@ table {
   gap: 4px 10px;
   margin: 0;
   font: 600 var(--fs-3) / 1.4 var(--font-ui);
-  color: var(--live-ink);
+  color: var(--brand);
 }
 
 .k-live-step {
@@ -1264,61 +1282,134 @@ table {
 }
 
 .k-live.is-waiting {
-  color: var(--accent);
+  color: var(--turn-ink);
 }
 
 .k-live.is-waiting .k-pulse {
-  background: var(--accent);
+  background: var(--turn);
   animation: none;
 }
 
-/* Requests: questions, approvals and changes to look at */
-.k-ask {
+/* Cards: one frame for every card in the thread. A role chip, a title and the time head it;
+   the body and the actions follow. Only a card that waits for him (a yes or an answer) wears
+   치자: its border and a stripe on the left. */
+.k-card {
   scroll-margin: 96px;
+  min-width: 0;
+  padding: 12px 16px 14px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-m);
+  background: var(--sheet);
 }
 
-.k-ask.is-open {
-  padding: 14px 20px 16px;
-  border-radius: 6px var(--r-m) var(--r-m) var(--r-m);
-  background: var(--accent-soft);
-  box-shadow: inset 0 0 0 1px var(--accent-line);
+.k-card.is-turn {
+  padding-left: 20px;
+  border-color: var(--turn);
+  box-shadow: inset 4px 0 0 var(--turn);
 }
 
-.k-ask.is-replying {
-  box-shadow: inset 0 0 0 2px var(--accent);
+.k-card.is-turn.is-replying {
+  box-shadow:
+    inset 4px 0 0 var(--turn),
+    0 0 0 3px var(--turn-soft);
 }
 
-.k-kind {
+.k-card-head {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 2px 6px;
-  margin: 0 0 6px;
-  font: 600 var(--fs-2) / 1.3 var(--font-ui);
-  color: var(--accent);
+  gap: 4px 8px;
+  margin: 0 0 8px;
+  font: 600 var(--fs-3) / 1.4 var(--font-ui);
+  color: var(--ink);
 }
 
+.k-card-title {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.k-card-sub,
 .k-kind-sub {
-  font-weight: 500;
-  color: var(--ink-2);
+  font-size: var(--fs-2);
+  font-weight: 400;
+  color: var(--ink-3);
 }
 
-.k-kind time {
+.k-card-head time {
   margin-left: auto;
   font-weight: 400;
   font-size: var(--fs-1);
   color: var(--ink-3);
 }
 
+.k-chip {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 6px;
+  background: var(--soft);
+  color: var(--ink-2);
+  font: 700 var(--fs-1) / 1.45 var(--font-ui);
+  white-space: nowrap;
+}
+
+.k-chip.is-ok {
+  background: var(--ok-soft);
+  color: var(--ok);
+}
+
+.k-chip.is-turn {
+  background: var(--turn-soft);
+  color: var(--turn-ink);
+}
+
+.k-chip.is-bad {
+  background: var(--bad-soft);
+  color: var(--bad);
+}
+
+.k-chip.is-brand {
+  background: var(--brand-soft);
+  color: var(--brand);
+}
+
+.k-chip .k-pulse {
+  width: 7px;
+  height: 7px;
+}
+
+.k-card-body {
+  margin: 0;
+  color: var(--ink-2);
+  overflow-wrap: anywhere;
+}
+
+.k-card-body + .k-card-body {
+  margin-top: 4px;
+}
+
+.k-card .k-meta {
+  margin: 6px 0 0;
+  color: var(--ink-3);
+}
+
+/* A question to him, or Kairos's words in a card */
+.k-ask {
+  scroll-margin: 96px;
+}
+
 .k-ask-text {
   margin: 0;
-  font: 400 var(--fs-5) / 1.7 var(--font-voice);
+  font: 400 var(--fs-4) / var(--lh-read) var(--font-ui);
   white-space: pre-wrap;
 }
 
 .k-ask-q {
   margin: 0 0 6px;
-  font: 400 var(--fs-4) / 1.6 var(--font-voice);
+  font: 400 var(--fs-3) / 1.6 var(--font-ui);
   color: var(--ink-2);
 }
 
@@ -1333,7 +1424,7 @@ table {
   padding: 10px 12px;
   border-radius: var(--r-s);
   background: var(--code-bg);
-  font-size: 12.5px;
+  font-size: var(--fs-2);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
@@ -1352,8 +1443,16 @@ table {
   margin-top: 14px;
 }
 
-.k-ask.is-open .k-btn:not(.is-primary) {
-  background: var(--sheet);
+.k-acts .k-link {
+  font-size: var(--fs-3);
+}
+
+.k-card .k-acts .k-btn {
+  min-height: 36px;
+}
+
+.k-acts .k-meta {
+  margin: 0;
 }
 
 .k-hint-inline {
@@ -1362,7 +1461,7 @@ table {
   gap: 6px;
   min-height: 40px;
   font: 600 var(--fs-2) / 1 var(--font-ui);
-  color: var(--accent);
+  color: var(--turn-ink);
 }
 
 .k-more {
@@ -1371,7 +1470,7 @@ table {
   gap: 8px;
   margin-top: 12px;
   padding-top: 12px;
-  border-top: 1px solid var(--accent-line);
+  border-top: 1px solid var(--line);
 }
 
 .k-more-note {
@@ -1381,6 +1480,7 @@ table {
   color: var(--ink-2);
 }
 
+/* An answered card folds to one line with its seal */
 .k-verdict {
   display: flex;
   align-items: center;
@@ -1412,57 +1512,33 @@ table {
   animation: k-flash 1.8s var(--ease);
 }
 
-/* Reports: 완료 / 일부 완료 / 막힘 / 확인 필요, in plain sentences */
+/* Reports: what was done, checked and not, in plain sentences; the outcome is the chip */
 .k-report {
-  --outcome: var(--ok);
-  padding: 2px 0 2px 16px;
-  border-left: 3px solid var(--outcome);
   scroll-margin: 96px;
-}
-
-.k-report.is-partial {
-  --outcome: var(--live);
-}
-
-.k-report.is-blocked,
-.k-report.is-failed {
-  --outcome: var(--bad);
-}
-
-.k-report.is-check {
-  --outcome: var(--accent);
-}
-
-.k-report.is-stopped {
-  --outcome: var(--line-strong);
 }
 
 .k-outcome {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  margin: 0 0 6px;
-  padding: 3px 10px 3px 8px;
-  border-radius: var(--r-full);
+  gap: 4px;
+  margin: 0 0 8px;
+  padding: 2px 8px;
+  border-radius: 6px;
   background: var(--ok-soft);
-  font: 700 var(--fs-2) / 1.3 var(--font-ui);
+  font: 700 var(--fs-1) / 1.45 var(--font-ui);
   color: var(--ok);
 }
 
-.is-partial > .k-outcome {
-  background: var(--live-soft);
-  color: var(--live-ink);
+.is-partial > .k-outcome,
+.is-check > .k-outcome {
+  background: var(--turn-soft);
+  color: var(--turn-ink);
 }
 
 .is-blocked > .k-outcome,
 .is-failed > .k-outcome {
   background: var(--bad-soft);
   color: var(--bad);
-}
-
-.is-check > .k-outcome {
-  background: var(--accent-soft);
-  color: var(--accent);
 }
 
 .is-stopped > .k-outcome {
@@ -1472,7 +1548,7 @@ table {
 
 .k-report-did {
   margin: 0;
-  font: 400 var(--fs-5) / 1.7 var(--font-voice);
+  font: 400 var(--fs-4) / var(--lh-read) var(--font-ui);
   white-space: pre-wrap;
 }
 
@@ -1496,7 +1572,8 @@ table {
 .k-fact dd {
   margin: 0;
   font-size: var(--fs-3);
-  line-height: 1.65;
+  line-height: 1.6;
+  color: var(--ink-2);
 }
 
 .k-fact dd p {
@@ -1508,10 +1585,6 @@ table {
 }
 
 .k-report .k-files {
-  margin-top: 12px;
-}
-
-.k-report .k-acts {
   margin-top: 12px;
 }
 
@@ -1536,7 +1609,7 @@ table {
   gap: 8px;
   min-height: 40px;
   padding: 6px 14px 6px 10px;
-  border: 1px solid var(--line-strong);
+  border: 1px solid var(--line);
   border-radius: var(--r-s);
   background: var(--sheet);
   font: 500 var(--fs-2) / 1.3 var(--font-ui);
@@ -1544,7 +1617,7 @@ table {
 }
 
 .k-file:hover {
-  border-color: var(--ink-2);
+  border-color: var(--line-strong);
 }
 
 .k-file .icon {
@@ -1557,18 +1630,8 @@ table {
   white-space: nowrap;
 }
 
-.k-note {
-  display: flex;
-  gap: 10px;
-  padding: 12px 14px;
-  border-radius: var(--r-m);
-  background: var(--soft);
-  font-family: var(--font-ui);
-}
-
 .k-note p {
-  margin: 2px 0 0;
-  color: var(--ink-2);
+  margin: 0;
 }
 
 .k-notice {
@@ -1660,28 +1723,34 @@ table {
   margin: 0;
 }
 
+.k-record-bar .k-label {
+  font-size: var(--fs-2);
+  font-weight: 600;
+  color: var(--ink-2);
+}
+
 /* The composer: present on every view, never disabled */
 .k-composer {
   position: relative;
   flex: none;
   margin: 0 28px 20px;
   padding: 6px;
-  border-radius: var(--r-m);
-  background: var(--soft);
-  box-shadow: inset 0 0 0 1px var(--line);
+  border-radius: 14px;
+  background: var(--sheet);
+  box-shadow: inset 0 0 0 1px var(--line-strong);
   transition: box-shadow var(--t-fast);
 }
 
 .k-composer:focus-within {
-  box-shadow: inset 0 0 0 1.5px var(--accent-line);
+  box-shadow: inset 0 0 0 1.5px var(--brand);
 }
 
 .k-composer.is-answering {
-  box-shadow: inset 0 0 0 1.5px var(--accent);
+  box-shadow: inset 0 0 0 1.5px var(--turn);
 }
 
 .k-composer.is-dragging {
-  box-shadow: inset 0 0 0 2px var(--accent);
+  box-shadow: inset 0 0 0 2px var(--brand);
 }
 
 .k-drop {
@@ -1693,8 +1762,8 @@ table {
   justify-content: center;
   gap: 8px;
   border-radius: inherit;
-  background: color-mix(in srgb, var(--accent-soft) 92%, transparent);
-  color: var(--accent);
+  background: color-mix(in srgb, var(--brand-soft) 92%, transparent);
+  color: var(--brand);
   font-weight: 600;
 }
 
@@ -1736,9 +1805,9 @@ table {
   height: 40px;
   margin-left: 2px;
   border: 0;
-  border-radius: 50%;
-  background: var(--ink);
-  color: var(--sheet);
+  border-radius: 10px;
+  background: var(--brand);
+  color: var(--on-brand);
   transition: opacity var(--t-fast);
 }
 
@@ -1760,7 +1829,7 @@ table {
   display: grid;
   grid-template-columns: 16px minmax(0, 1fr) auto;
   align-items: center;
-  color: var(--accent);
+  color: var(--turn-ink);
 }
 
 .is-phone .k-composer-note.is-reply {
@@ -1829,7 +1898,7 @@ table {
   padding: 14px 20px;
   border-radius: 6px var(--r-m) var(--r-m) var(--r-m);
   background: var(--soft);
-  font: 400 var(--fs-5) / 1.65 var(--font-voice);
+  font: 400 var(--fs-5) / 1.65 var(--font-ui);
 }
 
 .k-ledger-now {
@@ -1888,8 +1957,8 @@ button.k-row:hover .k-row-main b {
 }
 
 .k-row.is-partial .k-row-icon {
-  background: var(--live-soft);
-  color: var(--live-ink);
+  background: var(--turn-soft);
+  color: var(--turn-ink);
 }
 
 .k-row.is-blocked .k-row-icon,
@@ -1899,8 +1968,8 @@ button.k-row:hover .k-row-main b {
 }
 
 .k-row.is-check .k-row-icon {
-  background: var(--accent-soft);
-  color: var(--accent);
+  background: var(--turn-soft);
+  color: var(--turn-ink);
 }
 
 .k-row.is-stopped .k-row-icon {
@@ -1909,7 +1978,7 @@ button.k-row:hover .k-row-main b {
 }
 
 .k-row-icon.is-live {
-  background: var(--live-soft);
+  background: var(--brand-soft);
 }
 
 .k-row-main {
@@ -2521,14 +2590,14 @@ button.k-row:hover .k-row-main b {
 }
 
 .k-pill.is-waiting .k-pulse {
-  background: var(--accent);
+  background: var(--turn);
   animation: none;
 }
 
 .k-pill.is-ask {
-  background: var(--accent-soft);
-  box-shadow: inset 0 0 0 1px var(--accent-line);
-  color: var(--accent);
+  background: var(--turn-soft);
+  box-shadow: inset 0 0 0 1px var(--turn);
+  color: var(--turn-ink);
 }
 
 .k-pill.is-ask.is-calm {
@@ -2562,7 +2631,7 @@ button.k-row:hover .k-row-main b {
 }
 
 .k-ring .v {
-  stroke: var(--live);
+  stroke: var(--brand);
 }
 
 .is-phone .k-center {
@@ -2581,31 +2650,17 @@ button.k-row:hover .k-row-main b {
   gap: 22px;
 }
 
-.is-phone .k-turn,
-.is-phone .k-owner {
-  gap: 0 10px;
+.is-phone .k-turn {
+  grid-template-columns: minmax(0, 1fr);
 }
 
-.is-phone .k-turn-mark {
-  width: 28px;
-  height: 28px;
+.is-phone .k-turn-mark,
+.is-phone .k-turn.is-card > span {
+  display: none;
 }
 
-.is-phone .k-say,
-.is-phone .k-ask-text,
-.is-phone .k-report-did {
-  font-size: var(--fs-4);
-  line-height: 1.72;
-}
-
-.is-phone .k-owner-text {
-  font-size: var(--fs-4);
-}
-
-.is-phone .k-ask.is-open {
-  margin-left: calc(-1 * (var(--gutter) + 10px));
-  padding: 14px 16px 16px;
-  border-radius: var(--r-m);
+.is-phone .k-owner-body {
+  max-width: 85%;
 }
 
 .is-phone .k-fact {
@@ -2653,7 +2708,7 @@ button.k-row:hover .k-row-main b {
 }
 
 .k-tabbar button[aria-selected="true"] {
-  color: var(--accent);
+  color: var(--brand);
 }
 
 .k-tabbar .k-tab-dot {
@@ -2746,7 +2801,7 @@ button.k-row:hover .k-row-main b {
 
 @keyframes k-pulse {
   0% {
-    box-shadow: 0 0 0 0 color-mix(in srgb, var(--live) 55%, transparent);
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--brand) 55%, transparent);
   }
 
   100% {
@@ -2765,8 +2820,8 @@ button.k-row:hover .k-row-main b {
   0%,
   45% {
     box-shadow:
-      0 0 0 4px color-mix(in srgb, var(--accent) 35%, transparent),
-      inset 0 0 0 1px var(--accent-line);
+      0 0 0 4px color-mix(in srgb, var(--brand) 35%, transparent),
+      inset 0 0 0 1px var(--brand-line);
   }
 }
 
@@ -2814,44 +2869,21 @@ button.k-row:hover .k-row-main b {
   animation: k-rise var(--t-slow) var(--ease) both;
 }
 
-.k-jobcard {
-  scroll-margin: 96px;
-  padding: 14px 20px 16px;
-  border-radius: 6px var(--r-m) var(--r-m) var(--r-m);
-  background: var(--surface);
-  box-shadow: inset 0 0 0 1px var(--line);
-}
-
-.k-jobcard.is-active {
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--live) 45%, transparent);
-  background: var(--live-soft);
-}
-
-.k-jobcard .k-kind {
-  color: var(--ink-2);
-}
-
-.k-jobcard.is-active .k-kind {
-  color: var(--live-ink);
-}
-
-.k-jobcard-title {
-  margin: 0;
-  font: 600 var(--fs-5) / 1.5 var(--font-voice);
-  color: var(--ink);
-}
-
 .k-jobcard-state {
   display: flex;
   align-items: center;
   gap: 8px;
-  margin: 6px 0 0;
+  margin: 0;
   font: 500 var(--fs-3) / 1.4 var(--font-ui);
   color: var(--ink-2);
 }
 
 .k-jobcard.is-active .k-jobcard-state {
-  color: var(--live-ink);
+  color: var(--brand);
+}
+
+.k-jobcard.is-waiting .k-jobcard-state {
+  color: var(--turn-ink);
 }
 
 .k-jobcard-state b {
@@ -2860,7 +2892,7 @@ button.k-row:hover .k-row-main b {
 }
 
 .k-jobcard .k-acts {
-  margin-top: 10px;
+  margin-top: 12px;
 }
 
 .k-jobline {
@@ -2874,34 +2906,12 @@ button.k-row:hover .k-row-main b {
   text-align: center;
 }
 
-.k-report-of {
-  display: flex;
-  align-items: baseline;
-  gap: 8px;
-  margin: 0 0 6px;
-  font: 600 var(--fs-2) / 1.4 var(--font-ui);
-  color: var(--ink-2);
-}
-
-.k-report-of time,
-.k-note time {
-  margin-left: auto;
-  font-weight: 400;
-  font-size: var(--fs-1);
-  color: var(--ink-3);
-}
-
 .k-report .k-acts {
-  margin-top: 10px;
+  margin-top: 12px;
 }
 
 .k-notice.is-end {
   color: var(--ink-2);
-}
-
-.k-note > div {
-  flex: 1;
-  min-width: 0;
 }
 
 .k-record-bar-acts {
@@ -2980,7 +2990,7 @@ button.k-row:hover .k-row-main b {
 .k-spend-days i {
   height: 8px;
   border-radius: var(--r-full);
-  background: var(--accent-line);
+  background: var(--brand-line);
 }
 
 .k-spend-days.is-tasks li {
@@ -3011,7 +3021,7 @@ button.k-row:hover .k-row-main b {
 /* 모델과 예산 */
 .k-model-budget .setting-group > h3 {
   margin-bottom: 0;
-  font-size: var(--fs-4);
+  font-size: var(--fs-5);
 }
 
 .k-models {
@@ -3039,14 +3049,14 @@ button.k-row:hover .k-row-main b {
 }
 
 .k-models .k-model.is-on {
-  border-color: var(--accent);
-  background: var(--accent-soft);
-  box-shadow: inset 0 0 0 1px var(--accent);
+  border-color: var(--brand);
+  background: var(--brand-soft);
+  box-shadow: inset 0 0 0 1px var(--brand);
 }
 
 .k-models .k-model:has(input:focus-visible),
 .k-segments label:has(input:focus-visible) {
-  outline: 2px solid var(--accent);
+  outline: 2px solid var(--brand);
   outline-offset: 2px;
 }
 
@@ -3083,11 +3093,11 @@ button.k-row:hover .k-row-main b {
 }
 
 .k-model-tag {
-  padding: 2px 8px;
-  border-radius: var(--r-full);
-  background: var(--accent-fill);
-  color: var(--on-accent-fill);
-  font: 600 var(--fs-1) / 1.4 var(--font-ui);
+  padding: 1px 8px;
+  border-radius: 6px;
+  background: var(--brand-soft);
+  color: var(--brand);
+  font: 700 var(--fs-1) / 1.45 var(--font-ui);
 }
 
 .k-model-tag.is-quiet {
@@ -3107,9 +3117,8 @@ button.k-row:hover .k-row-main b {
   width: 100%;
   max-width: 460px;
   padding: 3px;
-  border: 1px solid var(--line-strong);
-  border-radius: var(--r-full);
-  background: var(--raised);
+  border-radius: 10px;
+  background: var(--soft);
 }
 
 .k-segments label {
@@ -3121,7 +3130,7 @@ button.k-row:hover .k-row-main b {
   min-height: 34px;
   padding: 0 8px;
   border: 1px solid transparent;
-  border-radius: var(--r-full);
+  border-radius: var(--r-s);
   font: 500 var(--fs-3) / 1 var(--font-ui);
   color: var(--ink-2);
   white-space: nowrap;
@@ -3129,15 +3138,14 @@ button.k-row:hover .k-row-main b {
 }
 
 .k-segments label:not(.is-on):hover {
-  background: var(--soft);
   color: var(--ink);
 }
 
 .k-segments label.is-on {
-  border-color: var(--accent-fill);
-  background: var(--accent-fill);
-  color: var(--on-accent-fill);
-  font-weight: 600;
+  border-color: var(--line);
+  background: var(--chosen);
+  color: var(--ink);
+  font-weight: 700;
 }
 
 .k-more-settings {
@@ -3219,7 +3227,7 @@ button.k-row:hover .k-row-main b {
   display: block;
   height: 100%;
   border-radius: inherit;
-  background: var(--accent);
+  background: var(--brand);
 }
 
 .k-budget-today.is-reached .k-budget-bar i {
@@ -3261,18 +3269,19 @@ button.k-row:hover .k-row-main b {
 }
 
 /* Decision cards: the exact call, what it does to the world, and when it lapses */
-.k-ask.is-decision.is-outward,
-.k-ask.is-decision.is-irreversible {
-  box-shadow: inset 0 0 0 1px var(--accent-line), inset 3px 0 0 var(--accent);
-}
-
 .k-effect {
   display: flex;
   align-items: center;
   gap: 6px;
   margin: 6px 0 0;
   font: 600 var(--fs-2) / 1.4 var(--font-ui);
-  color: var(--accent);
+  color: var(--ink-2);
+}
+
+.is-outward > .k-effect,
+.is-irreversible > .k-effect,
+.is-unchecked > .k-effect {
+  color: var(--turn-ink);
 }
 
 .k-call {
@@ -3281,7 +3290,7 @@ button.k-row:hover .k-row-main b {
 
 .k-call-head {
   margin: 8px 0 0;
-  font: 600 var(--fs-1) / 1.3 var(--font-ui);
+  font: 600 var(--fs-2) / 1.3 var(--font-ui);
   color: var(--ink-2);
 }
 
@@ -3291,12 +3300,13 @@ button.k-row:hover .k-row-main b {
 
 .k-call-fields {
   display: grid;
-  gap: 6px;
+  gap: 0;
   margin: 6px 0 0;
-  padding: 10px 12px;
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid var(--line);
   border-radius: var(--r-s);
   background: var(--sheet);
-  box-shadow: inset 0 0 0 1px var(--line);
 }
 
 .k-call-field {
@@ -3304,11 +3314,16 @@ button.k-row:hover .k-row-main b {
   grid-template-columns: 72px minmax(0, 1fr);
   gap: 10px;
   align-items: baseline;
+  padding: 7px 12px;
+}
+
+.k-call-field + .k-call-field {
+  border-top: 1px solid var(--line);
 }
 
 .k-call-field dt {
-  font: 600 var(--fs-1) / 1.5 var(--font-ui);
-  color: var(--ink-2);
+  font: 500 var(--fs-2) / 1.5 var(--font-ui);
+  color: var(--ink-3);
 }
 
 .k-call-field dd {
@@ -3337,7 +3352,7 @@ button.k-row:hover .k-row-main b {
 }
 
 .k-decision-note b {
-  color: var(--accent);
+  color: var(--turn-ink);
   font-weight: 600;
 }
 
@@ -3453,7 +3468,7 @@ button.k-row:hover .k-row-main b {
 }
 
 .k-hold.is-due {
-  box-shadow: inset 0 0 0 1px var(--live), inset 3px 0 0 var(--live);
+  box-shadow: inset 0 0 0 1px var(--turn), inset 4px 0 0 var(--turn);
 }
 
 .k-grant-what {
@@ -3548,75 +3563,19 @@ button.k-row:hover .k-row-main b {
   margin-bottom: 18px;
 }
 
-/* Promises in the thread: made (with 취소 while kept), come due, and why Kairos speaks first */
-.k-promise {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto;
-  grid-template-areas:
-    "icon main time"
-    "icon acts acts";
-  gap: 4px 10px;
-  padding: 12px 14px;
-  border: 1px solid var(--line);
-  border-radius: var(--r-m);
-  background: var(--raised);
-  font-family: var(--font-ui);
+/* Promises and kept lines in the thread: made (with 취소 while kept), come due */
+.k-promise.is-past .k-card-title {
+  color: var(--ink-2);
 }
 
-.k-promise > svg {
-  grid-area: icon;
-  margin-top: 2px;
-  color: var(--accent);
-}
-
-.k-promise.is-past > svg,
-.k-promise.is-past .k-kind {
-  color: var(--ink-3);
-}
-
-.k-promise-main {
-  grid-area: main;
-  min-width: 0;
-}
-
-.k-promise-main .k-kind {
-  margin: 0;
-}
-
-.k-promise-what {
-  margin: 2px 0 0;
-  color: var(--ink);
-  overflow-wrap: anywhere;
-}
-
-.k-promise .k-meta {
-  margin: 2px 0 0;
-  font-size: var(--fs-2);
-  color: var(--ink-3);
-}
-
-.k-promise > time {
-  grid-area: time;
-  font-size: var(--fs-1);
-  color: var(--ink-3);
-}
-
-.k-promise > .k-link,
-.k-promise > .k-meta,
-.k-promise-acts {
-  grid-area: acts;
-  justify-self: start;
-  margin: 2px 0 0;
+.k-promise .k-acts {
+  margin-top: 10px;
 }
 
 .k-promise-acts {
   display: inline-flex;
   align-items: center;
   gap: 8px;
-}
-
-.k-promise.is-memory .k-meta {
-  overflow-wrap: anywhere;
 }
 
 /* Onboarding in the thread: what Kairos understood, and connections it offers */
@@ -3636,8 +3595,8 @@ button.k-row:hover .k-row-main b {
   justify-content: space-between;
   gap: 2px 12px;
   padding: 4px 0;
-  border-bottom: 1px solid var(--accent-line);
-  font: 400 var(--fs-4) / 1.6 var(--font-voice);
+  border-bottom: 1px solid var(--line);
+  font: 400 var(--fs-3) / 1.6 var(--font-ui);
 }
 
 .k-review li:last-child {
@@ -3667,12 +3626,6 @@ button.k-row:hover .k-row-main b {
 
 .k-review-blind li::before {
   content: "· ";
-}
-
-.k-note.is-promise > svg {
-  flex: none;
-  margin-top: 2px;
-  color: var(--live-ink);
 }
 
 .k-returned {

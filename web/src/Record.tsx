@@ -9,7 +9,7 @@ import { Icon } from "./icons";
 import { Mark, Seal } from "./Mark";
 import { PlanPinned } from "./PlanView";
 import { attachmentTarget, type PreviewTarget } from "./previewKind";
-import { clock, outcomeLabel } from "./threadView";
+import { clock, outcomeLabel, outcomeOf } from "./threadView";
 import { LiveLine, OwnerMessage, ReportBody, RunBody, StopButton, isActive } from "./Thread";
 import { apply, build, emptyTimeline, type Item, type Timeline } from "./timeline";
 import type { PlanStep, TaskSummary } from "./types";
@@ -130,7 +130,7 @@ export function Record({
     if (steps.length === 0 && cards.length === 0 && results.length === 0 && !live) return;
     nodes.push(
       <article key={`k-${index}`} className="k-turn">
-        <Mark size={32} className={`k-turn-mark ${live ? "is-live" : ""}`} />
+        <Mark size={28} className={`k-turn-mark ${live ? "is-live" : ""}`} />
         <div className="k-turn-body">
           <p className="k-by">Kairos</p>
           <RunBody taskId={id} items={steps} live={live} onPreview={preview} onOpenScreen={screen} />
@@ -138,7 +138,7 @@ export function Record({
             <CardLine key={`c-${at}`} item={item} active={active} />
           ))}
           {results.map((item, at) => (
-            <section key={`r-${at}`} className={`k-report`}>
+            <section key={`r-${at}`} className={`k-card k-report is-${outcomeOf(item.status)}`}>
               <ReportBody status={item.status} message={item.message} report={item.report} files={at === results.length - 1 ? files : []} onPreview={preview} />
             </section>
           ))}

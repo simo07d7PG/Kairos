@@ -3,7 +3,8 @@
 // the act does to the world is said plainly, and once decided the card folds to one line with
 // where the act went: run once, failed, expired, or unknown after a crash.
 
-import { useState, type ReactNode } from "react";
+import { useState } from "react";
+import { CardHead } from "./Cards";
 import { actionLabel, describeRule } from "./format";
 import { Icon } from "./icons";
 import { Seal } from "./Mark";
@@ -173,7 +174,7 @@ export function DecisionCard({
   anchor,
   waiting,
   typed,
-  from,
+  jobTitle,
   onAnswer,
 }: {
   message: Approval;
@@ -181,7 +182,8 @@ export function DecisionCard({
   waiting: boolean;
   /** He may answer with a short yes in the thread. */
   typed: boolean;
-  from: ReactNode;
+  /** The job that asks; none for the desk's own. */
+  jobTitle: string | null;
   onAnswer: (approved: boolean, choice?: { grant?: boolean; remember?: Remember }) => void;
 }) {
   const [more, setMore] = useState(false);
@@ -222,13 +224,8 @@ export function DecisionCard({
   }
   if (checkpoint) {
     return (
-      <div id={anchor} className="k-ask is-open" role="group" aria-label="계속할지 확인">
-        <p className="k-kind">
-          <Icon name="clock" size={16} />
-          계속할까요?
-          {from}
-          {message.at > 0 && <time className="num">{clock(message.at)}</time>}
-        </p>
+      <div id={anchor} className="k-card k-ask is-turn" role="group" aria-label="계속할지 확인">
+        <CardHead chip="확인 필요" tone="turn" icon="clock" title="계속할까요?" sub={jobTitle} at={message.at} />
         <p className="k-ask-text">{message.action}</p>
         <div className="k-acts">
           <button type="button" className="k-btn is-primary" onClick={() => onAnswer(true)}>
@@ -250,14 +247,15 @@ export function DecisionCard({
   const described = offer ? describeRule(offer.rule) : null;
   const effect = message.effect ? EFFECT_WORDS[message.effect] : null;
   return (
-    <div id={anchor} className={`k-ask is-open is-decision ${message.effect ? `is-${message.effect}` : ""}`} role="group" aria-label="허락 요청">
-      <p className="k-kind">
-        <Icon name="stamp" size={16} />
-        허락해 주세요
-        {label && <span className="k-kind-sub num">{label}</span>}
-        {from}
-        {message.at > 0 && <time className="num">{clock(message.at)}</time>}
-      </p>
+    <div id={anchor} className={`k-card k-ask is-turn is-decision ${message.effect ? `is-${message.effect}` : ""}`} role="group" aria-label="허락 요청">
+      <CardHead
+        chip="확인 필요"
+        tone="turn"
+        icon="stamp"
+        title={approvalNoun(message)}
+        sub={[label, jobTitle].filter(Boolean).join(" · ")}
+        at={message.at}
+      />
       <p className="k-ask-text">{approvalSentences(message).join(". ")}.</p>
       {effect && (
         <p className="k-effect">

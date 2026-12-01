@@ -6,6 +6,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { AuthError, api, clearToken, initToken } from "./api";
 import { useBlockStrayDrops } from "./Attachments";
+import { CardHead } from "./Cards";
 import { Composer } from "./Composer";
 import { Drawer, type DrawerPage } from "./Drawer";
 import { Icon } from "./icons";
@@ -623,7 +624,7 @@ function Hello({
   const noKey = info !== null && !info.api_key;
   return (
     <article className="k-turn">
-      <Mark size={32} className={`k-turn-mark ${starting === "busy" ? "is-live" : ""}`} />
+      <Mark size={28} className={`k-turn-mark ${starting === "busy" ? "is-live" : ""}`} />
       <div className="k-turn-body">
         <p className="k-by">Kairos</p>
         <div className="k-say">
@@ -638,7 +639,7 @@ function Hello({
           )}
         </div>
         {starting === "failed" && (
-          <div className="k-ask is-open k-key">
+          <div className="k-card k-ask is-turn k-key">
             <p className="k-ask-text">키가 맞는지, 인터넷에 연결돼 있는지 확인하고 다시 눌러 주세요.</p>
             {startError && <p className="k-meta">{startError}</p>}
             <div className="k-acts">
@@ -649,11 +650,8 @@ function Hello({
           </div>
         )}
         {noKey && info && (
-          <div className="k-ask is-open k-key">
-            <p className="k-kind">
-              <Icon name="key" size={16} />
-              먼저 필요한 것
-            </p>
+          <div className="k-card k-ask is-turn k-key">
+            <CardHead chip="먼저 필요한 것" tone="turn" icon="key" />
             <p className="k-ask-text">일을 시작하려면 Claude API 키가 필요해요.{info.can_save_key ? " 키는 이 PC의 자격 증명 관리자에만 저장돼요." : ""}</p>
             <KeyForm info={info} onChanged={onChanged} />
           </div>

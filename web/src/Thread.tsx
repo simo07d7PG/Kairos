@@ -4,7 +4,7 @@
 
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { SentAttachments } from "./Attachments";
-import { AutoApprovedLine } from "./Cards";
+import { AutoApprovedLine, CardHead, type Tone } from "./Cards";
 import { ChangeActions } from "./ChangeActions";
 import { CopyButton } from "./CodeBlock";
 import { DecisionCard } from "./Decision";
@@ -31,6 +31,7 @@ import {
   reportAnchor,
   wordAnchor,
   type Message,
+  type Outcome,
 } from "./threadView";
 import type { Item, Step } from "./timeline";
 import { ACTIVE, RESUMABLE, type AttachmentInfo, type ChangedFile, type Remember, type ReportView, type Status, type ThreadState } from "./types";
@@ -217,7 +218,7 @@ export function Thread({ messages, state, hasMore, loadingOlder, onLoadOlder, da
             anchor={cardAnchor(message.id)}
             waiting={message.resolved === null && open.has(message.id)}
             typed={typed.has(message.id)}
-            from={<From jobTitle={message.jobTitle} />}
+            jobTitle={message.jobTitle}
             onAnswer={(approved, choice) => actions.approve(message.id, approved, choice)}
           />
           </Slot>,
@@ -258,14 +259,9 @@ export function Thread({ messages, state, hasMore, loadingOlder, onLoadOlder, da
       case "note":
         nodes.push(
           <Slot key={message.key}>
-            <div className="k-note">
-              <Icon name="bell" size={16} />
-              <div>
-                <strong>{message.title}</strong>
-                {message.jobTitle && <span className="k-kind-sub"> · {message.jobTitle}</span>}
-                {message.body && <p>{message.body}</p>}
-              </div>
-              <time className="num">{clock(message.at)}</time>
+            <div className="k-card k-note" role="note">
+              <CardHead chip="알림" icon="bell" title={message.title} sub={message.jobTitle} at={message.at} />
+              {message.body && <p className="k-card-body">{message.body}</p>}
             </div>
           </Slot>,
         );
@@ -329,7 +325,7 @@ export function Thread({ messages, state, hasMore, loadingOlder, onLoadOlder, da
   if (deskBusy && !deskOpen) {
     nodes.push(
       <article key="k-pending" className="k-turn">
-        <Mark size={32} className="k-turn-mark is-live" />
+        <Mark size={28} className="k-turn-mark is-live" />
         <div className="k-turn-body">
           <p className="k-by">Kairos</p>
           <LiveLine text={doingOf(state?.desk.step)} />
@@ -395,12 +391,11 @@ export function OwnerMessage({
 }) {
   return (
     <article className="k-owner" aria-label="보낸 말">
-      <div className="k-gutter">{at !== null && <time className="num">{clock(at)}</time>}</div>
       <div className="k-owner-body">
         <SentAttachments taskId={taskId} items={attachments} onPreview={onPreview} />
         {text && <p className="k-owner-text">{text}</p>}
-        {at !== null && <time className="k-owner-at num">{clock(at)}</time>}
       </div>
+      {at !== null && <time className="k-owner-at num">{clock(at)}</time>}
     </article>
   );
 }
@@ -422,32 +417,29 @@ function PromiseMessage({ message, kept, onCancel }: { message: PromiseItem; kep
   const when = promiseWhen(message.next, message.every, message.watch);
   if (message.action === "made") {
     return (
-      <div className={`k-promise ${kept ? "" : "is-past"}`} aria-label="약속">
-        <Icon name="clock" size={16} />
-        <div className="k-promise-main">
-          <p className="k-kind">약속했어요</p>
-          <p className="k-promise-what">{message.what}</p>
-          {when && <p className="k-meta num">{when}</p>}
-        </div>
-        {kept ? (
-          confirm ? (
-            <span className="k-promise-acts">
-              <button type="button" className="k-btn is-quiet" onClick={onCancel}>
-                정말 취소
+      <div className={`k-card k-promise ${kept ? "" : "is-past"}`} aria-label="약속">
+        <CardHead chip="약속했어요" icon="clock" title={message.what} at={message.at} />
+        {when && <p className="k-card-body num">{when}</p>}
+        <div className="k-acts">
+          {kept ? (
+            confirm ? (
+              <span className="k-promise-acts">
+                <button type="button" className="k-btn is-small is-armed" onClick={onCancel}>
+                  정말 취소
+                </button>
+                <button type="button" className="k-link" onClick={() => setConfirm(false)}>
+                  두기
+                </button>
+              </span>
+            ) : (
+              <button type="button" className="k-link" onClick={() => setConfirm(true)}>
+                취소
               </button>
-              <button type="button" className="k-link" onClick={() => setConfirm(false)}>
-                두기
-              </button>
-            </span>
+            )
           ) : (
-            <button type="button" className="k-link" onClick={() => setConfirm(true)}>
-              취소
-            </button>
-          )
-        ) : (
-          <span className="k-meta">끝난 약속이에요</span>
-        )}
-        <time className="num">{clock(message.at)}</time>
+            <span className="k-meta">끝난 약속이에요</span>
+          )}
+        </div>
       </div>
     );
   }
@@ -459,15 +451,11 @@ function PromiseMessage({ message, kept, onCancel }: { message: PromiseItem; kep
           ? `${dayLabel(message.setFor)} ${clock(message.setFor)} 약속이었는데, 그때 앱이 꺼져 있었어요`
           : `약속한 시간이에요${message.setFor !== null ? ` · ${clock(message.setFor)}` : ""}`;
     return (
-      <div className="k-note is-promise" role="note">
-        <Icon name="bell" size={16} />
-        <div>
-          <strong>{head}</strong>
-          <p>
-            {message.change ? `${message.change} · ` : ""}‘{message.what}’
-          </p>
-        </div>
-        <time className="num">{clock(message.at)}</time>
+      <div className="k-card k-note is-promise" role="note">
+        <CardHead chip="약속" tone="brand" icon="bell" title={head} at={message.at} />
+        <p className="k-card-body">
+          {message.change ? `${message.change} · ` : ""}‘{message.what}’
+        </p>
       </div>
     );
   }
@@ -541,33 +529,28 @@ function RememberedMessage({ message, onCancel }: { message: Remembered; onCance
   }
   const replaced = message.action === "replaced";
   return (
-    <div className={`k-promise is-memory ${message.cancelled ? "is-past" : ""}`} aria-label="기억">
-      <Icon name="bookmark" size={16} />
-      <div className="k-promise-main">
-        <p className="k-kind">
-          {replaced ? "고쳐 적어 둘게요" : "기억해 둘게요"}
-          <span className="k-kind-sub">{where}</span>
-        </p>
-        <p className="k-promise-what">{message.text}</p>
-        {replaced && message.before && <p className="k-meta">전에는: {message.before}</p>}
+    <div className={`k-card k-promise is-memory ${message.cancelled ? "is-past" : ""}`} aria-label="기억">
+      <CardHead chip="기억" icon="bookmark" title={replaced ? "고쳐 적어 둘게요" : "기억해 둘게요"} sub={where} at={message.at} />
+      <p className="k-card-body">{message.text}</p>
+      {replaced && message.before && <p className="k-meta">전에는: {message.before}</p>}
+      <div className="k-acts">
+        {message.cancelled ? (
+          <span className="k-meta">취소하셨어요</span>
+        ) : confirm ? (
+          <span className="k-promise-acts">
+            <button type="button" className="k-btn is-small is-armed" onClick={onCancel}>
+              {replaced ? "전 내용으로" : "적지 않기"}
+            </button>
+            <button type="button" className="k-link" onClick={() => setConfirm(false)}>
+              두기
+            </button>
+          </span>
+        ) : (
+          <button type="button" className="k-link" onClick={() => setConfirm(true)}>
+            취소
+          </button>
+        )}
       </div>
-      {message.cancelled ? (
-        <span className="k-meta">취소하셨어요</span>
-      ) : confirm ? (
-        <span className="k-promise-acts">
-          <button type="button" className="k-btn is-quiet" onClick={onCancel}>
-            {replaced ? "전 내용으로" : "적지 않기"}
-          </button>
-          <button type="button" className="k-link" onClick={() => setConfirm(false)}>
-            두기
-          </button>
-        </span>
-      ) : (
-        <button type="button" className="k-link" onClick={() => setConfirm(true)}>
-          취소
-        </button>
-      )}
-      <time className="num">{clock(message.at)}</time>
     </div>
   );
 }
@@ -586,13 +569,8 @@ function ProposalCard({ message, onAnswer }: { message: Extract<Message, { kind:
     );
   }
   return (
-    <div id={wordAnchor("proposal", message.id)} className="k-ask is-open is-proposal" role="group" aria-label="맞는지 봐 주세요">
-      <p className="k-kind">
-        <Icon name="bookmark" size={16} />
-        이렇게 이해했는데 맞나요?
-        <span className="k-kind-sub">{SECTION_WORD[message.section] ?? message.section}</span>
-        <time className="num">{clock(message.at)}</time>
-      </p>
+    <div id={wordAnchor("proposal", message.id)} className="k-card k-ask is-proposal" role="group" aria-label="맞는지 봐 주세요">
+      <CardHead chip="제안" icon="bookmark" title="이렇게 이해했는데 맞나요?" sub={SECTION_WORD[message.section] ?? message.section} at={message.at} />
       <p className="k-ask-text">{message.text}</p>
       {message.why && <p className="k-meta">{message.why}</p>}
       <div className="k-acts">
@@ -622,19 +600,14 @@ function SkillDraftCard({ message, onAnswer }: { message: Extract<Message, { kin
     );
   }
   return (
-    <div id={wordAnchor("skill", message.id)} className="k-ask is-open is-proposal" role="group" aria-label="배운 방법 저장">
-      <p className="k-kind">
-        <Icon name="bookmark" size={16} />
-        이 방법을 배워 둘까요?
-        {message.jobTitle && <span className="k-kind-sub">{headline(message.jobTitle, 28)}</span>}
-        <time className="num">{clock(message.at)}</time>
-      </p>
+    <div id={wordAnchor("skill", message.id)} className="k-card k-ask is-proposal" role="group" aria-label="배운 방법 저장">
+      <CardHead chip="제안" icon="book" title="이 방법을 배워 둘까요?" sub={message.jobTitle && headline(message.jobTitle, 28)} at={message.at} />
       <p className="k-ask-text">{message.description}</p>
       <p className="k-meta">
         이 일은 {message.turns}단계가 걸렸어요. 저장하시면 다음에 비슷한 일을 할 때 이 순서대로 해요.
         {message.replaces && " 같은 이름의 배운 방법을 고쳐 써요(예전 내용은 이력에 남아요)."}
       </p>
-      <button type="button" className="k-link" aria-expanded={open} onClick={() => setOpen((value) => !value)}>
+      <button type="button" className="k-link k-raw-toggle" aria-expanded={open} onClick={() => setOpen((value) => !value)}>
         {open ? "접기" : "내용 보기"}
       </button>
       {open && <pre className="k-raw">{message.content}</pre>}
@@ -654,12 +627,8 @@ function SkillDraftCard({ message, onAnswer }: { message: Extract<Message, { kin
 function ReviewCard({ message, onCorrect }: { message: Extract<Message, { kind: "review" }>; onCorrect: () => void }) {
   const [right, setRight] = useState<ReadonlySet<string>>(new Set());
   return (
-    <div className="k-ask is-open is-review" role="group" aria-label="제가 이해한 대표님">
-      <p className="k-kind">
-        <Icon name="bookmark" size={16} />
-        제가 이해한 대표님
-        <time className="num">{clock(message.at)}</time>
-      </p>
+    <div className="k-card k-ask is-review" role="group" aria-label="제가 이해한 대표님">
+      <CardHead chip="기억" icon="bookmark" title="제가 이해한 대표님" at={message.at} />
       {message.lines.length === 0 ? (
         <p className="k-ask-q">아직 적어 둔 게 없어요.</p>
       ) : (
@@ -714,13 +683,9 @@ function OfferCard({ message, onConnect }: { message: Extract<Message, { kind: "
     );
   }
   return (
-    <div className="k-ask is-open is-offer" role="group" aria-label={`${text.title} 연결`}>
-      <p className="k-kind">
-        <Icon name="plug" size={16} />
-        {text.title} 연결
-        <time className="num">{clock(message.at)}</time>
-      </p>
-      <p className="k-ask-q">{text.body}</p>
+    <div className="k-card k-ask is-offer" role="group" aria-label={`${text.title} 연결`}>
+      <CardHead chip="제안" icon="plug" title={`${text.title} 연결`} at={message.at} />
+      <p className="k-card-body">{text.body}</p>
       <div className="k-acts">
         <button type="button" className="k-btn is-primary" onClick={onConnect}>
           연결하러 가기
@@ -859,7 +824,7 @@ function DeskMessage({
   if (!said && !live) return null;
   return (
     <article className="k-turn">
-      <Mark size={32} className={`k-turn-mark ${live ? "is-live" : ""}`} />
+      <Mark size={28} className={`k-turn-mark ${live ? "is-live" : ""}`} />
       <div className="k-turn-body">
         <p className="k-by">
           Kairos <time className="num">{clock(message.at)}</time>
@@ -903,11 +868,6 @@ export function Say({ text }: { text: string }) {
   );
 }
 
-/** Who a card is from: Kairos itself, or one of its jobs. */
-function From({ jobTitle }: { jobTitle: string | null }) {
-  return jobTitle ? <span className="k-kind-sub">· {jobTitle}</span> : null;
-}
-
 function JobCard({
   message,
   line,
@@ -930,13 +890,8 @@ function JobCard({
   const ended = !line && report;
   const state = line ? line.doing : report ? outcomeLabel(report.status) : "끝났어요";
   return (
-    <section id={jobAnchor(message.job)} className={`k-jobcard ${line ? (line.view.status === "queued" ? "is-queued" : "is-active") : ended ? `is-${outcomeOf(report.status)}` : ""}`} aria-label="맡은 일">
-      <p className="k-kind">
-        <Icon name="list" size={16} />
-        일을 맡았어요
-        <time className="num">{clock(message.at)}</time>
-      </p>
-      <p className="k-jobcard-title">{message.title}</p>
+    <section id={jobAnchor(message.job)} className={`k-card k-jobcard ${line ? (line.view.status === "queued" ? "is-queued" : line.waiting ? "is-active is-waiting" : "is-active") : ended ? `is-${outcomeOf(report.status)}` : ""}`} aria-label="맡은 일">
+      <CardHead chip="일을 맡았어요" icon="list" title={message.title} at={message.at} />
       <p className="k-jobcard-state">
         {line && line.view.status !== "queued" && !line.waiting && <span className="k-pulse" aria-hidden="true" />}
         <span>{state}</span>
@@ -1048,10 +1003,6 @@ export function StopButton({ onStop, label = "중지" }: { onStop: () => void; l
   );
 }
 
-function When({ at }: { at: number }) {
-  return at > 0 ? <time className="num">{clock(at)}</time> : null;
-}
-
 function QuestionMessage({
   message,
   waiting,
@@ -1082,13 +1033,8 @@ function QuestionMessage({
     );
   }
   return (
-    <div id={anchor} className={`k-ask is-open ${replying ? "is-replying" : ""}`} role="group" aria-label="질문">
-      <p className="k-kind">
-        <Icon name="ask" size={16} />
-        여쭤볼게요
-        <From jobTitle={message.jobTitle} />
-        <When at={message.at} />
-      </p>
+    <div id={anchor} className={`k-card k-ask is-turn ${replying ? "is-replying" : ""}`} role="group" aria-label="질문">
+      <CardHead chip="물어볼 게 있어요" tone="turn" icon="ask" title={message.jobTitle} at={message.at} />
       <p className="k-ask-text">{message.question}</p>
       <div className="k-acts">
         {replying ? (
@@ -1123,12 +1069,8 @@ function ChangeMessage({ message }: { message: Extract<Message, { kind: "tamper"
     );
   }
   return (
-    <div className="k-ask is-open" role="group" aria-label="보호된 파일이 바뀜">
-      <p className="k-kind">
-        <Icon name="shield" size={16} />
-        확인해 주세요
-        <From jobTitle={message.jobTitle} />
-      </p>
+    <div className="k-card k-ask is-turn" role="group" aria-label="보호된 파일이 바뀜">
+      <CardHead chip="확인해 주세요" tone="turn" icon="shield" title="보호된 파일이 바뀌었어요" sub={message.jobTitle} at={message.at} />
       <p className="k-ask-text">제가 실행한 명령이 보호된 파일을 직접 바꿨어요. 바뀐 내용을 보시고 정해 주세요.</p>
       {message.files.length > 0 && <p className="k-quiet">{message.files.slice(0, 6).join(", ")}</p>}
       <ChangeActions id={message.id} canRestore={message.canRestore} onResolved={setOutcome} />
@@ -1168,6 +1110,9 @@ export function FileChips({ files, extra = [], onPreview }: { files: ChangedFile
 
 const OUTCOME_ICON = { done: "check", partial: "clock", blocked: "x", check: "eye", stopped: "stop", failed: "x" } as const;
 
+/** The chip colour of an outcome: done, his turn to look, failed, or plain. */
+export const OUTCOME_TONE: Record<Outcome, Tone> = { done: "ok", partial: "turn", check: "turn", blocked: "bad", failed: "bad", stopped: "neutral" };
+
 /** Why a run ended without its work done, in words; the server's own message stays behind 자세히. */
 export function endWords(status: Status): string {
   switch (status) {
@@ -1193,12 +1138,15 @@ export function ReportBody({
   message,
   report,
   files = [],
+  chip = true,
   onPreview,
 }: {
   status: Status;
   message: string;
   report: ReportView | null;
   files?: ChangedFile[];
+  /** Shows the outcome chip; off when the card's head already shows it. */
+  chip?: boolean;
   onPreview: (target: PreviewTarget) => void;
 }) {
   const [details, setDetails] = useState(false);
@@ -1214,10 +1162,12 @@ export function ReportBody({
     : [];
   return (
     <>
-      <p className="k-outcome">
-        <Icon name={OUTCOME_ICON[outcome]} size={15} />
-        {outcomeLabel(status)}
-      </p>
+      {chip && (
+        <p className="k-outcome">
+          <Icon name={OUTCOME_ICON[outcome]} size={13} />
+          {outcomeLabel(status)}
+        </p>
+      )}
       <p className="k-report-did">{report?.did ? report.did : reportable ? message : endWords(status)}</p>
       {facts.some(([, list]) => list.length > 0) && (
         <dl className="k-facts">
@@ -1268,13 +1218,11 @@ function ReportMessage({
   onUndo: (key: string) => Promise<unknown>;
   onReviewed: () => void;
 }) {
+  const outcome = outcomeOf(message.status);
   return (
-    <section id={reportAnchor(message.seq)} className={`k-report is-${outcomeOf(message.status)}`} aria-label={`결과: ${outcomeLabel(message.status)}`}>
-      <p className="k-report-of">
-        <span>{message.title}</span>
-        <time className="num">{clock(message.at)}</time>
-      </p>
-      <ReportBody status={message.status} message={message.message} report={message.report} onPreview={onPreview} />
+    <section id={reportAnchor(message.seq)} className={`k-card k-report is-${outcome}`} aria-label={`결과: ${outcomeLabel(message.status)}`}>
+      <CardHead chip={outcomeLabel(message.status)} tone={OUTCOME_TONE[outcome]} icon={OUTCOME_ICON[outcome]} title={message.title} at={message.at} />
+      <ReportBody status={message.status} message={message.message} report={message.report} chip={false} onPreview={onPreview} />
       {message.undo?.done && <UndoBar undo={message.undo} onUndo={onUndo} />}
       <div className="k-acts">
         {message.undo && !message.undo.done && <UndoBar undo={message.undo} onUndo={onUndo} />}

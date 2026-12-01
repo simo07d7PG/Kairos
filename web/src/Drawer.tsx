@@ -18,7 +18,6 @@ import { Spend } from "./Spend";
 import { outcomeLabel } from "./threadView";
 import type { Info, TaskSummary } from "./types";
 import pretendardLicense from "./fonts/Pretendard-OFL.txt?url";
-import gowunLicense from "./fonts/GowunDodum-OFL.txt?url";
 
 export type DrawerPage =
   | "permissions"
@@ -109,8 +108,7 @@ export function Drawer({ info, records, initial, onClose, onChanged, onAuthError
         </ul>
         <div className="k-drawer-foot">
           <span>
-            글꼴: <a href={pretendardLicense} target="_blank" rel="noreferrer">Pretendard</a>,{" "}
-            <a href={gowunLicense} target="_blank" rel="noreferrer">고운돋움</a> (SIL OFL 1.1)
+            글꼴: <a href={pretendardLicense} target="_blank" rel="noreferrer">Pretendard</a> (SIL OFL 1.1)
           </span>
         </div>
       </>

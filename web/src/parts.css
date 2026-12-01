@@ -5,7 +5,7 @@
 
 html.quick-window body {
   background: var(--canvas);
-  font-size: 15px;
+  font-size: var(--fs-3);
 }
 
 .sr-only {
@@ -26,7 +26,7 @@ html.quick-window body {
 
 .hint {
   color: var(--muted);
-  font-size: 13px;
+  font-size: var(--fs-2);
 }
 
 .grow {
@@ -88,7 +88,7 @@ html.quick-window body {
   position: fixed;
   inset: 0;
   z-index: 25;
-  background: rgb(8 16 15 / 45%);
+  background: var(--scrim);
 }
 
 .icon-button {
@@ -116,7 +116,7 @@ html.quick-window body {
   align-items: center;
   padding: 1px 8px;
   border-radius: 999px;
-  font-size: 12px;
+  font-size: var(--fs-1);
   font-weight: 600;
   line-height: 1.6;
   white-space: nowrap;
@@ -157,8 +157,12 @@ html.quick-window body {
 }
 
 .primary {
-  background: var(--accent);
-  color: var(--accent-fg);
+  background: var(--primary);
+  color: var(--on-primary);
+}
+
+.primary:hover:not(:disabled) {
+  background: var(--primary-hover);
 }
 
 .primary:disabled {
@@ -166,17 +170,16 @@ html.quick-window body {
 }
 
 .secondary {
-  background: var(--surface);
-  border-color: var(--line);
+  background: var(--soft);
 }
 
 .secondary:hover {
-  border-color: var(--muted);
+  background: var(--soft-hover);
 }
 
 .secondary.compact {
   padding: 4px 12px;
-  font-size: 13px;
+  font-size: var(--fs-2);
 }
 
 .danger {
@@ -195,7 +198,7 @@ html.quick-window body {
   background: none;
   color: var(--accent);
   padding: 0;
-  font-size: 13px;
+  font-size: var(--fs-2);
 }
 
 .link:hover {
@@ -204,7 +207,7 @@ html.quick-window body {
 
 .small {
   padding: 3px 12px;
-  font-size: 13px;
+  font-size: var(--fs-2);
 }
 
 .send-button {
@@ -245,7 +248,7 @@ html.quick-window body {
   border-radius: 999px;
   background: transparent;
   color: var(--muted);
-  font-size: 13px;
+  font-size: var(--fs-2);
 }
 
 .chip-button:hover {
@@ -279,7 +282,7 @@ html.quick-window body {
   margin: 0;
   padding: 10px 14px;
   border-radius: var(--radius);
-  font-size: 14px;
+  font-size: var(--fs-3);
 }
 
 .banner.warn {
@@ -316,7 +319,7 @@ html.quick-window body {
 }
 
 .label {
-  font-size: 12px;
+  font-size: var(--fs-1);
   font-weight: 600;
   letter-spacing: 0.04em;
   color: var(--muted);
@@ -361,7 +364,7 @@ html.quick-window body {
   align-items: center;
   justify-content: center;
   padding: 16px;
-  background: rgb(8 16 15 / 50%);
+  background: var(--scrim);
 }
 
 .panel {
@@ -391,7 +394,7 @@ html.quick-window body {
 
 .panel-nav h2 {
   margin: 0 0 6px 10px;
-  font: 600 18px/1.3 var(--font-display);
+  font: 600 var(--fs-5)/1.3 var(--font-display);
 }
 
 .panel-nav ul {
@@ -413,7 +416,7 @@ html.quick-window body {
   border: 0;
   border-radius: 8px;
   background: transparent;
-  font-size: 14px;
+  font-size: var(--fs-3);
   text-align: left;
 }
 
@@ -450,7 +453,8 @@ html.quick-window body {
 .panel h3,
 .panel-body h3 {
   margin: 0 0 8px;
-  font-size: 14px;
+  font-size: var(--fs-4);
+  font-weight: 700;
 }
 
 .panel-body section .hint {
@@ -477,7 +481,7 @@ html.quick-window body {
   grid-template-columns: 112px minmax(0, 1fr);
   gap: 6px 16px;
   margin: 0;
-  font-size: 14px;
+  font-size: var(--fs-3);
 }
 
 .facts .fact-row {
@@ -526,12 +530,12 @@ html.quick-window body {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font: 600 15px/1.4 var(--font-display);
+  font: 600 var(--fs-3)/1.4 var(--font-display);
 }
 
 .conv-header .meta {
   color: var(--muted);
-  font-size: 13px;
+  font-size: var(--fs-2);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
@@ -563,7 +567,7 @@ html.quick-window body {
   border: 0;
   border-radius: 8px;
   background: transparent;
-  font-size: 14px;
+  font-size: var(--fs-3);
   text-align: left;
 }
 
@@ -586,12 +590,12 @@ html.quick-window body {
 
 .menu-info-label {
   color: var(--muted);
-  font-size: 12px;
+  font-size: var(--fs-1);
 }
 
 .menu-info code {
   overflow-wrap: anywhere;
-  font-size: 12px;
+  font-size: var(--fs-1);
 }
 
 .conv-body {
@@ -663,7 +667,7 @@ html.quick-window body {
 
 .assistant-text {
   min-width: 0;
-  font-size: 15.5px;
+  font-size: var(--fs-4);
   line-height: 1.75;
 }
 
@@ -736,7 +740,7 @@ html.quick-window body {
   border-radius: 8px;
   background: transparent;
   color: var(--muted);
-  font-size: 13.5px;
+  font-size: var(--fs-2);
   text-align: left;
 }
 
@@ -768,7 +772,7 @@ html.quick-window body {
 .step-count {
   flex: none;
   color: var(--muted);
-  font-size: 12px;
+  font-size: var(--fs-1);
 }
 
 .step-flag {
@@ -777,7 +781,7 @@ html.quick-window body {
   border-radius: 999px;
   background: var(--bad-soft);
   color: var(--bad);
-  font-size: 11.5px;
+  font-size: var(--fs-1);
 }
 
 .step-list {
@@ -798,7 +802,7 @@ html.quick-window body {
   min-width: 0;
   padding: 4px 6px;
   border-radius: 6px;
-  font-size: 13px;
+  font-size: var(--fs-2);
   list-style: none;
 }
 
@@ -823,7 +827,7 @@ html.quick-window body {
 .step-name {
   flex: none;
   color: var(--muted);
-  font-size: 12px;
+  font-size: var(--fs-1);
   font-weight: 600;
 }
 
@@ -860,7 +864,7 @@ html.quick-window body {
   padding: 8px 10px;
   border-radius: 6px;
   background: var(--code-bg);
-  font-size: 12px;
+  font-size: var(--fs-1);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
@@ -870,7 +874,7 @@ html.quick-window body {
   padding-left: 10px;
   border-left: 2px solid var(--line);
   color: var(--muted);
-  font-size: 13.5px;
+  font-size: var(--fs-2);
   white-space: pre-wrap;
 }
 
@@ -914,7 +918,7 @@ html.quick-window body {
 
 .card h2 {
   margin: 0;
-  font: 600 15px/1.4 var(--font-display);
+  font: 600 var(--fs-3)/1.4 var(--font-display);
 }
 
 .card p {
@@ -969,7 +973,7 @@ html.quick-window body {
 
 .resolution {
   color: var(--muted);
-  font-size: 13px;
+  font-size: var(--fs-2);
 }
 
 .answer {
@@ -991,7 +995,7 @@ html.quick-window body {
   flex-wrap: wrap;
   padding-top: 6px;
   color: var(--muted);
-  font-size: 13px;
+  font-size: var(--fs-2);
 }
 
 .result-line.good .result-text::before {
@@ -1005,7 +1009,7 @@ html.quick-window body {
   border-radius: var(--radius);
   background: var(--bad-soft);
   color: var(--bad);
-  font-size: 14px;
+  font-size: var(--fs-3);
 }
 
 .result-line.prominent .link {
@@ -1033,7 +1037,7 @@ html.quick-window body {
   border: 1px solid var(--line);
   border-radius: var(--radius);
   background: var(--surface);
-  font-size: 14px;
+  font-size: var(--fs-3);
 }
 
 .work-report .work-did {
@@ -1043,7 +1047,7 @@ html.quick-window body {
 .work-report h4 {
   margin: 8px 0 2px;
   color: var(--muted);
-  font-size: 12px;
+  font-size: var(--fs-1);
   font-weight: 600;
 }
 
@@ -1064,7 +1068,7 @@ html.quick-window body {
 .notice {
   margin: 0;
   color: var(--attention);
-  font-size: 13px;
+  font-size: var(--fs-2);
 }
 
 .working {
@@ -1073,7 +1077,7 @@ html.quick-window body {
   gap: 8px;
   margin: 0;
   color: var(--muted);
-  font-size: 13px;
+  font-size: var(--fs-2);
 }
 
 .working.attention {
@@ -1119,7 +1123,7 @@ html.quick-window body {
   border-radius: 12px;
   background: var(--attention-soft);
   color: var(--attention);
-  font-size: 13.5px;
+  font-size: var(--fs-2);
 }
 
 .resume-bar .secondary {
@@ -1171,7 +1175,7 @@ html.quick-window body {
 }
 
 .gate h1 {
-  font: 600 28px/1.2 var(--font-display);
+  font: 600 var(--fs-7)/1.2 var(--font-display);
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -1289,7 +1293,7 @@ html.quick-window body {
 
 .file-name {
   overflow: hidden;
-  font-size: 13px;
+  font-size: var(--fs-2);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -1297,7 +1301,7 @@ html.quick-window body {
 .file-sub {
   overflow: hidden;
   color: var(--muted);
-  font-size: 11.5px;
+  font-size: var(--fs-1);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -1345,7 +1349,7 @@ html.quick-window body {
 .staged-note {
   margin: 0;
   color: var(--muted);
-  font-size: 12.5px;
+  font-size: var(--fs-2);
 }
 
 .staged-note.bad {
@@ -1490,7 +1494,7 @@ html.quick-window body {
   border-bottom: 1px solid var(--line);
   background: var(--surface-2);
   color: var(--muted);
-  font-size: 12px;
+  font-size: var(--fs-1);
 }
 
 .code-lang {
@@ -1501,7 +1505,7 @@ html.quick-window body {
   margin: 0;
   padding: 10px 12px;
   border-radius: 0;
-  font-size: 13px;
+  font-size: var(--fs-2);
   line-height: 1.6;
 }
 
@@ -1514,7 +1518,7 @@ html.quick-window body {
   border-radius: 6px;
   background: transparent;
   color: var(--muted);
-  font-size: 12px;
+  font-size: var(--fs-1);
 }
 
 .copy-button:hover {
@@ -1562,7 +1566,7 @@ html.quick-window body {
   width: max-content;
   min-width: 100%;
   border-collapse: collapse;
-  font-size: 14px;
+  font-size: var(--fs-3);
   line-height: 1.5;
 }
 
@@ -1648,7 +1652,7 @@ html.quick-window body {
   border-radius: 12px;
   background: transparent;
   text-align: left;
-  font-size: 13px;
+  font-size: var(--fs-2);
 }
 
 .plan-pin.open .chev {
@@ -1666,7 +1670,7 @@ html.quick-window body {
   border-radius: 999px;
   background: var(--surface-2);
   color: var(--muted);
-  font-size: 12px;
+  font-size: var(--fs-1);
   font-variant-numeric: tabular-nums;
 }
 
@@ -1715,7 +1719,7 @@ html.quick-window body {
   display: flex;
   align-items: flex-start;
   gap: 9px;
-  font-size: 13.5px;
+  font-size: var(--fs-2);
   line-height: 1.45;
 }
 
@@ -1728,7 +1732,7 @@ html.quick-window body {
   height: 16px;
   margin-top: 2px;
   border-radius: 50%;
-  font-size: 12px;
+  font-size: var(--fs-1);
   line-height: 1;
 }
 
@@ -1778,7 +1782,7 @@ html.quick-window body {
   padding: 6px 12px 6px 8px;
   border-radius: 10px;
   color: var(--muted);
-  font-size: 13.5px;
+  font-size: var(--fs-2);
   cursor: pointer;
   list-style: none;
 }
@@ -1873,7 +1877,7 @@ html.quick-window body {
   border-radius: 7px;
   background: transparent;
   color: var(--muted);
-  font-size: 12.5px;
+  font-size: var(--fs-2);
 }
 
 .screen-more:hover {
@@ -1887,7 +1891,7 @@ html.quick-window body {
   z-index: 70;
   display: flex;
   flex-direction: column;
-  background: rgb(6 12 11 / 86%);
+  background: var(--viewer-bg);
 }
 
 .viewer-bar {
@@ -1895,15 +1899,15 @@ html.quick-window body {
   align-items: center;
   justify-content: space-between;
   padding: 8px 14px;
-  color: #e5ecea;
+  color: var(--viewer-ink);
 }
 
 .viewer-bar .icon-button {
-  color: #e5ecea;
+  color: var(--viewer-ink);
 }
 
 .viewer-count {
-  font-size: 13px;
+  font-size: var(--fs-2);
   font-variant-numeric: tabular-nums;
 }
 
@@ -1921,13 +1925,13 @@ html.quick-window body {
   max-width: 100%;
   max-height: 100%;
   border-radius: 6px;
-  background: #fff;
-  box-shadow: 0 8px 40px rgb(0 0 0 / 50%);
+  background: var(--paper);
+  box-shadow: var(--elev-3);
   object-fit: contain;
 }
 
 .viewer-missing {
-  color: #e5ecea;
+  color: var(--viewer-ink);
 }
 
 .viewer-nav {
@@ -1942,12 +1946,12 @@ html.quick-window body {
   transform: translateY(-50%);
   border: 0;
   border-radius: 50%;
-  background: rgb(255 255 255 / 14%);
-  color: #fff;
+  background: var(--viewer-button);
+  color: var(--viewer-ink);
 }
 
 .viewer-nav:hover:not(:disabled) {
-  background: rgb(255 255 255 / 26%);
+  background: var(--viewer-button-hover);
 }
 
 .viewer-nav:disabled {
@@ -2007,7 +2011,7 @@ html.quick-window body {
 .preview-size {
   flex: none;
   color: var(--muted);
-  font-size: 12px;
+  font-size: var(--fs-1);
   font-variant-numeric: tabular-nums;
 }
 
@@ -2019,7 +2023,7 @@ html.quick-window body {
 }
 
 .preview-actions .link {
-  font-size: 13px;
+  font-size: var(--fs-2);
   white-space: nowrap;
 }
 
@@ -2058,12 +2062,12 @@ html.quick-window body {
   margin: 0;
   padding: 8px 16px;
   color: var(--muted);
-  font-size: 12.5px;
+  font-size: var(--fs-2);
 }
 
 .preview-md {
   padding: 8px 20px 24px;
-  font-size: 14.5px;
+  font-size: var(--fs-3);
 }
 
 .preview-details {
@@ -2102,13 +2106,13 @@ html.quick-window body {
   border-radius: 6px;
   background: transparent;
   color: var(--muted);
-  font-size: 12.5px;
+  font-size: var(--fs-2);
 }
 
 .view-toggle button.on {
   background: var(--surface);
   color: var(--fg);
-  box-shadow: 0 1px 2px rgb(16 32 30 / 12%);
+  box-shadow: 0 0 0 1px var(--line);
 }
 
 .code-view {
@@ -2126,7 +2130,7 @@ html.quick-window body {
   overflow: auto;
   border-top: 1px solid var(--line);
   background: var(--code-bg);
-  font-size: 12.5px;
+  font-size: var(--fs-2);
 }
 
 .code-scroll pre {
@@ -2174,7 +2178,7 @@ html.quick-window body {
   min-width: 100%;
   border-collapse: separate;
   border-spacing: 0;
-  font-size: 13px;
+  font-size: var(--fs-2);
   line-height: 1.4;
 }
 
@@ -2204,7 +2208,7 @@ html.quick-window body {
   padding-right: 8px;
   background: var(--canvas);
   color: var(--muted);
-  font-size: 11.5px;
+  font-size: var(--fs-1);
   text-align: right;
 }
 
@@ -2228,7 +2232,7 @@ html.quick-window body {
   display: block;
   max-width: 100%;
   height: auto;
-  background: #fff;
+  background: var(--paper);
   box-shadow: var(--shadow);
 }
 
@@ -2239,7 +2243,7 @@ html.quick-window body {
   margin-top: 10px;
   border: 0;
   border-top: 1px solid var(--line);
-  background: #fff;
+  background: var(--paper);
 }
 
 .preview-frame.pdf {
@@ -2276,7 +2280,7 @@ button.rf-name:hover {
   border-radius: 6px;
   background: var(--code-bg);
   font-family: var(--font-mono);
-  font-size: 12px;
+  font-size: var(--fs-1);
   text-overflow: ellipsis;
   white-space: nowrap;
   vertical-align: bottom;
@@ -2422,7 +2426,7 @@ button.sent-picture:hover {
 
 .setting-label {
   font-weight: 600;
-  font-size: 14px;
+  font-size: var(--fs-3);
 }
 
 .setting-control {
@@ -2443,12 +2447,12 @@ button.sent-picture:hover {
 
 .unit {
   color: var(--muted);
-  font-size: 13px;
+  font-size: var(--fs-2);
 }
 
 .field-error {
   color: var(--bad);
-  font-size: 13px;
+  font-size: var(--fs-2);
 }
 
 .good-text {
@@ -2508,7 +2512,7 @@ button.sent-picture:hover {
   height: 16px;
   border-radius: 50%;
   background: var(--surface);
-  box-shadow: 0 1px 2px rgb(0 0 0 / 30%);
+  box-shadow: var(--elev-knob);
   transition: left 0.15s;
 }
 
@@ -2533,12 +2537,12 @@ button.sent-picture:hover {
 }
 
 .switch-name {
-  font-size: 14px;
+  font-size: var(--fs-3);
 }
 
 .switch-hint {
   color: var(--muted);
-  font-size: 12.5px;
+  font-size: var(--fs-2);
 }
 
 .mcp-status {
@@ -2548,7 +2552,7 @@ button.sent-picture:hover {
   margin: 0;
   padding: 0;
   list-style: none;
-  font-size: 14px;
+  font-size: var(--fs-3);
 }
 
 .mcp-status li {
@@ -2579,7 +2583,7 @@ button.sent-picture:hover {
   flex: 1;
   min-width: 0;
   color: var(--muted);
-  font-size: 13px;
+  font-size: var(--fs-2);
 }
 
 /* Memory and skills */
@@ -2633,28 +2637,28 @@ button.sent-picture:hover {
 .library-name {
   min-width: 0;
   font-family: var(--font-mono);
-  font-size: 13px;
+  font-size: var(--fs-2);
   font-weight: 600;
   overflow-wrap: anywhere;
 }
 
 .library-meta {
   color: var(--muted);
-  font-size: 12px;
+  font-size: var(--fs-1);
   white-space: nowrap;
 }
 
 .library-desc {
   flex-basis: 100%;
   color: var(--muted);
-  font-size: 12.5px;
+  font-size: var(--fs-2);
   line-height: 1.4;
 }
 
 .deleted summary {
   cursor: pointer;
   color: var(--muted);
-  font-size: 13px;
+  font-size: var(--fs-2);
 }
 
 .deleted li {
@@ -2681,7 +2685,7 @@ button.sent-picture:hover {
 
 .library-title h4 {
   margin: 0;
-  font: 600 15px/1.4 var(--font-mono);
+  font: 600 var(--fs-3)/1.4 var(--font-mono);
   overflow-wrap: anywhere;
 }
 
@@ -2702,7 +2706,7 @@ button.sent-picture:hover {
   flex: 1 1 10em;
   min-width: 10em;
   color: var(--bad);
-  font-size: 13px;
+  font-size: var(--fs-2);
 }
 
 .library .dialog-actions {
@@ -2731,7 +2735,7 @@ button.sent-picture:hover {
   border-bottom: 2px solid transparent;
   background: transparent;
   color: var(--muted);
-  font-size: 13px;
+  font-size: var(--fs-2);
 }
 
 .md-tabs button.current {
@@ -2743,7 +2747,7 @@ button.sent-picture:hover {
 .md-size {
   margin-left: auto;
   color: var(--muted);
-  font-size: 12px;
+  font-size: var(--fs-1);
   font-variant-numeric: tabular-nums;
 }
 
@@ -2758,7 +2762,7 @@ button.sent-picture:hover {
 
 .md-text {
   min-height: 220px;
-  font: 13px/1.6 var(--font-mono);
+  font: var(--fs-2)/1.6 var(--font-mono);
 }
 
 .md-preview {
@@ -2807,7 +2811,7 @@ button.sent-picture:hover {
   align-items: center;
   flex-wrap: wrap;
   gap: 8px;
-  font-size: 13.5px;
+  font-size: var(--fs-2);
 }
 
 .history-what {
@@ -2818,7 +2822,7 @@ button.sent-picture:hover {
 .history-time {
   margin-left: auto;
   color: var(--muted);
-  font-size: 12.5px;
+  font-size: var(--fs-2);
 }
 
 .history-actions {
@@ -2836,7 +2840,7 @@ button.sent-picture:hover {
   overflow: auto;
   border-radius: 8px;
   background: var(--code-bg);
-  font-size: 12.5px;
+  font-size: var(--fs-2);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
@@ -2861,7 +2865,7 @@ button.sent-picture:hover {
 
 .usage-figure strong {
   color: var(--fg);
-  font: 600 28px/1.1 var(--font-display);
+  font: 600 var(--fs-7)/1.1 var(--font-display);
   font-variant-numeric: tabular-nums;
 }
 
@@ -2939,14 +2943,14 @@ button.sent-picture:hover {
 .chart-table summary {
   cursor: pointer;
   color: var(--muted);
-  font-size: 13px;
+  font-size: var(--fs-2);
 }
 
 .chart-table table {
   width: 100%;
   margin-top: 6px;
   border-collapse: collapse;
-  font-size: 13.5px;
+  font-size: var(--fs-2);
 }
 
 .chart-table th,
@@ -2978,7 +2982,7 @@ button.sent-picture:hover {
   gap: 12px;
   padding: 6px 0;
   border-bottom: 1px solid var(--line);
-  font-size: 14px;
+  font-size: var(--fs-3);
 }
 
 .usage-models .muted {
@@ -3008,7 +3012,7 @@ button.sent-picture:hover {
 
 .usage-task-title {
   overflow: hidden;
-  font-size: 14px;
+  font-size: var(--fs-3);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -3016,7 +3020,7 @@ button.sent-picture:hover {
 .usage-task-meta {
   grid-column: 1;
   color: var(--muted);
-  font-size: 12.5px;
+  font-size: var(--fs-2);
 }
 
 .usage-task .usage-cost {
@@ -3059,7 +3063,7 @@ button.sent-picture:hover {
 .rule-limits {
   margin: 0;
   color: var(--muted);
-  font-size: 13px;
+  font-size: var(--fs-2);
 }
 
 .rule-meta {
@@ -3068,7 +3072,7 @@ button.sent-picture:hover {
   flex-wrap: wrap;
   gap: 4px 14px;
   color: var(--muted);
-  font-size: 12.5px;
+  font-size: var(--fs-2);
 }
 
 /* Approval cards: remembering a choice */
@@ -3082,7 +3086,7 @@ button.sent-picture:hover {
   gap: 6px;
   margin: 0;
   color: var(--muted);
-  font-size: 13px;
+  font-size: var(--fs-2);
 }
 
 .offer-line span {
@@ -3113,7 +3117,7 @@ button.sent-picture:hover {
   grid-template-columns: auto minmax(0, 1fr);
   gap: 4px 12px;
   margin: 0;
-  font-size: 14px;
+  font-size: var(--fs-3);
 }
 
 .rule-facts dt {
@@ -3133,7 +3137,7 @@ button.sent-picture:hover {
   border-radius: 8px;
   background: var(--surface-2);
   color: var(--muted);
-  font-size: 13px;
+  font-size: var(--fs-2);
 }
 
 .auto-text {
@@ -3151,7 +3155,7 @@ button.sent-picture:hover {
 .auto-action {
   overflow: hidden;
   font-family: var(--font-mono);
-  font-size: 12px;
+  font-size: var(--fs-1);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -3177,7 +3181,7 @@ button.sent-picture:hover {
   border-radius: 8px;
   background: var(--surface);
   color: var(--fg);
-  font: 600 14px var(--font-mono);
+  font: 600 var(--fs-3) var(--font-mono);
   text-align: left;
 }
 
@@ -3188,13 +3192,13 @@ button.sent-picture:hover {
 .shortcut-field.capturing {
   border-color: var(--accent);
   box-shadow: 0 0 0 3px var(--accent-soft);
-  font: 500 13px var(--font);
+  font: 500 var(--fs-2) var(--font);
   color: var(--muted);
 }
 
 .shortcut-field.has-candidate {
   color: var(--fg);
-  font: 600 14px var(--font-mono);
+  font: 600 var(--fs-3) var(--font-mono);
 }
 
 .quiet-hours {
@@ -3231,7 +3235,7 @@ button.sent-picture:hover {
   border-left: 3px solid var(--accent);
   border-radius: 10px;
   background: var(--surface);
-  font-size: 14px;
+  font-size: var(--fs-3);
 }
 
 .claude-note .icon {
@@ -3293,7 +3297,7 @@ html.quick-window body {
   box-shadow: none;
   resize: none;
   outline: none;
-  font-size: 16px;
+  font-size: var(--fs-4);
   line-height: 1.5;
 }
 
@@ -3310,7 +3314,7 @@ html.quick-window body {
 .quick-card .banner {
   margin: 0;
   padding: 4px 10px;
-  font-size: 12px;
+  font-size: var(--fs-1);
 }
 
 .quick-bar {
@@ -3330,17 +3334,17 @@ html.quick-window body {
   border-radius: 999px;
   background: var(--surface);
   color: var(--fg);
-  font-size: 13px;
+  font-size: var(--fs-2);
 }
 
 .quick-keys {
   color: var(--muted);
-  font-size: 12px;
+  font-size: var(--fs-1);
   white-space: nowrap;
 }
 
 .quick-keys kbd {
-  font-size: 11px;
+  font-size: 12px;
 }
 
 @media (max-width: 520px) {
@@ -3358,7 +3362,7 @@ html.quick-window body {
 
 .connections h4 {
   margin: 0;
-  font: 600 15px/1.4 var(--font-display);
+  font: 600 var(--fs-3)/1.4 var(--font-display);
 }
 
 .connections > .hint,
@@ -3489,14 +3493,14 @@ html.quick-window body {
 }
 
 .conn-name code {
-  font-size: 14.5px;
+  font-size: var(--fs-3);
   font-weight: 600;
 }
 
 .conn-sub {
   display: flex;
   flex-direction: column;
-  font-size: 13px;
+  font-size: var(--fs-2);
   color: var(--muted);
   overflow-wrap: anywhere;
 }
@@ -3522,7 +3526,7 @@ html.quick-window body {
   border-radius: 8px;
   background: var(--attention-soft);
   color: var(--attention);
-  font-size: 13.5px;
+  font-size: var(--fs-2);
 }
 
 .conn-login p {
@@ -3663,13 +3667,13 @@ code.wrap {
 
 .rec-text {
   margin: 4px 0 0;
-  font-size: 13.5px;
+  font-size: var(--fs-2);
   color: var(--muted);
 }
 
 .rec-problem {
   margin: 4px 0 0;
-  font-size: 13px;
+  font-size: var(--fs-2);
   color: var(--bad);
 }
 
@@ -3724,7 +3728,7 @@ code.wrap {
 
 .kind-hint {
   color: var(--muted);
-  font-size: 12.5px;
+  font-size: var(--fs-2);
 }
 
 .var-row {
@@ -3738,7 +3742,7 @@ code.wrap {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  font-size: 13px;
+  font-size: var(--fs-2);
   white-space: nowrap;
 }
 
@@ -3758,7 +3762,7 @@ code.wrap {
 
 .field-error {
   color: var(--bad);
-  font-size: 13px;
+  font-size: var(--fs-2);
 }
 
 @media (max-width: 640px) {
@@ -3812,7 +3816,7 @@ code.wrap {
 
 .card.tamper p {
   margin: 0;
-  font-size: 14px;
+  font-size: var(--fs-3);
   line-height: 1.55;
 }
 
@@ -3830,7 +3834,7 @@ code.wrap {
   border-radius: 10px;
   border: 1px solid var(--line);
   background: var(--surface-2, var(--bg));
-  font: 12.5px/1.5 var(--font-mono, ui-monospace, monospace);
+  font: var(--fs-2)/1.5 var(--font-mono, ui-monospace, monospace);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
@@ -3850,7 +3854,7 @@ code.wrap {
   gap: 4px 12px;
   padding: 10px 0;
   border-top: 1px solid var(--line);
-  font-size: 14px;
+  font-size: var(--fs-3);
 }
 
 .security-events li.open .event-what strong {
@@ -3908,7 +3912,7 @@ code.wrap {
   gap: 8px;
   margin: 0;
   color: var(--muted);
-  font-size: 13px;
+  font-size: var(--fs-2);
   line-height: 1.4;
 }
 
@@ -3990,7 +3994,7 @@ html {
   select,
   .chat-composer textarea,
   .prompt-card textarea {
-    font-size: 16px;
+    font-size: var(--fs-4);
   }
 
   /* Touch targets of at least 44 x 44. */
@@ -4090,7 +4094,7 @@ html {
   }
 
   .conv-name {
-    font-size: 15px;
+    font-size: var(--fs-3);
   }
 
   .conv-dock {
