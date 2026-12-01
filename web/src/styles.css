@@ -503,17 +503,6 @@ table {
   animation: k-pulse 1.6s ease-out infinite;
 }
 
-.k-count {
-  min-width: 26px;
-  height: 26px;
-  padding: 0 8px;
-  border-radius: 13px;
-  background: var(--turn);
-  color: var(--on-turn);
-  font: 700 var(--fs-2) / 26px var(--font-ui);
-  text-align: center;
-}
-
 .k-seal {
   flex: none;
   display: grid;
@@ -539,64 +528,76 @@ table {
 }
 
 /* ---------------------------------------------------------------------------------------
-   Shell: wide (desk | conversation | needs), medium (desk with needs | conversation),
-   phone (header with two pills, the sheet, a tab bar). */
+   Shell: wide and medium (the day's rail | the conversation on a sheet that fills the rest),
+   phone (a top bar, the sheet, one tab bar at the bottom). */
 
 .k-app {
   height: var(--vvh, 100%);
-  max-width: 1600px;
-  margin-inline: auto;
   display: grid;
-  gap: 28px;
-  padding: 18px max(20px, env(safe-area-inset-right, 0px)) 18px max(20px, env(safe-area-inset-left, 0px));
-}
-
-.k-app.is-wide {
-  grid-template-columns: 292px minmax(0, 1fr) 336px;
+  grid-template-columns: 320px minmax(0, 1fr);
+  background: var(--ground);
 }
 
 .k-app.is-medium {
-  grid-template-columns: 272px minmax(0, 1fr);
-  gap: 20px;
-  padding-inline: max(16px, env(safe-area-inset-left, 0px));
+  grid-template-columns: 280px minmax(0, 1fr);
 }
 
-.k-side,
-.k-right {
+/* The rail: Kairos, the date, the day's time line, and what was spent today */
+.k-rail {
   min-width: 0;
   min-height: 0;
   display: flex;
   flex-direction: column;
-  gap: 16px;
-  margin: 0 -12px;
-  padding: 6px 12px 4px;
+  gap: 18px;
+  padding: 22px 16px 16px max(20px, env(safe-area-inset-left, 0px));
+  border-right: 1px solid var(--line);
+}
+
+.is-medium .k-rail {
+  gap: 14px;
+  padding: 18px 12px 14px max(16px, env(safe-area-inset-left, 0px));
+}
+
+/* Scrolls on its own; the margin leaves room for focus rings, and the end fades out */
+.k-rail-day {
+  flex: 1;
+  min-height: 0;
+  margin: -4px -8px -18px -6px;
+  padding: 4px 8px 24px 6px;
+  scroll-padding-block: 8px 32px;
+  -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 24px), transparent);
+  mask-image: linear-gradient(to bottom, #000 calc(100% - 24px), transparent);
   overflow-y: auto;
-  scrollbar-width: none;
+  scrollbar-width: thin;
+  scrollbar-color: var(--line-strong) transparent;
 }
 
 .k-who {
-  display: flex;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
   align-items: center;
-  gap: 14px;
-  min-height: 56px;
+  column-gap: 12px;
 }
 
-.k-who-text {
-  min-width: 0;
+.k-who .k-mark {
+  grid-row: 1 / 3;
 }
 
 .k-who-name {
+  align-self: end;
   margin: 0;
-  font: 600 var(--fs-6) / 1.15 var(--font-ui);
+  font: 700 var(--fs-5) / 1.2 var(--font-ui);
   letter-spacing: -0.01em;
 }
 
 .k-state {
+  align-self: start;
+  min-width: 0;
   display: flex;
   align-items: center;
-  gap: 7px;
-  margin: 5px 0 0;
-  font-size: var(--fs-2);
+  gap: 6px;
+  margin: 2px 0 0;
+  font-size: var(--fs-1);
   color: var(--ink-2);
 }
 
@@ -606,115 +607,542 @@ table {
   white-space: nowrap;
 }
 
-.k-saying {
-  margin: 2px 0 6px;
-  font: 500 var(--fs-5) / 1.55 var(--font-ui);
-  text-wrap: pretty;
+.k-who.is-compact {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  gap: 10px;
 }
 
-.is-medium .k-saying {
+.k-who.is-compact .k-who-name {
+  align-self: auto;
   font-size: var(--fs-4);
 }
 
-.k-side-foot {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  margin-top: auto;
-  padding: 4px 0 0 2px;
+.k-who.is-compact .k-state {
+  align-self: auto;
+  margin: 0 0 0 auto;
 }
 
-.k-glance {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  min-height: 40px;
-  padding: 0;
-  border: 0;
-  background: none;
-  font-size: var(--fs-2);
-  color: var(--ink-2);
-}
-
-.k-glance:hover {
-  color: var(--ink);
-}
-
-/* 지금 하는 일 */
-.k-now {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-
-.k-job {
-  position: relative;
-  padding: 10px;
-  border-radius: var(--r-m);
-  background: var(--sheet);
-  box-shadow: var(--elev-1);
-  animation: k-rise var(--t-slow) var(--ease) both;
-}
-
-.k-job.is-waiting {
-  box-shadow: inset 0 0 0 1px var(--turn), inset 4px 0 0 var(--turn);
-}
-
-.k-job-in {
-  display: grid;
-  gap: 9px;
-  padding: 8px 8px 2px;
-}
-
-.k-job-top {
+.k-day-head {
   display: flex;
   align-items: baseline;
   justify-content: space-between;
-  gap: 10px;
+  gap: 8px;
 }
 
-.k-job h3 {
+.k-day-head h2 {
   margin: 0;
-  min-width: 0;
-  font: 600 var(--fs-4) / 1.4 var(--font-ui);
+  font: 800 var(--fs-6) / 1.2 var(--font-ui);
+  letter-spacing: -0.02em;
 }
 
-.k-job-open {
+.k-day-head p {
+  margin: 0;
+  font-size: var(--fs-1);
+  color: var(--ink-3);
+}
+
+/* The time line: a time, a dot on one vertical line, then what happened or will */
+.k-tl {
+  --tl-time: 38px;
+  position: relative;
+  display: grid;
+  gap: 2px;
+  margin: 0;
   padding: 0;
-  border: 0;
-  background: none;
-  font: inherit;
-  text-align: left;
+  list-style: none;
 }
 
-.k-job-open:hover {
-  text-decoration: underline;
-  text-decoration-color: var(--line-strong);
-  text-underline-offset: 4px;
+/* One point needs no line */
+.k-tl:has(> li:only-child)::before {
+  display: none;
 }
 
-.k-job-top .k-meta {
-  flex: none;
+.k-tl::before {
+  content: "";
+  position: absolute;
+  top: 12px;
+  bottom: 12px;
+  left: calc(var(--tl-time) + 16px);
+  width: 2px;
+  border-radius: 2px;
+  background: var(--line);
 }
 
-.k-job-step {
-  display: flex;
-  justify-content: space-between;
-  gap: 10px;
+.k-ev {
+  position: relative;
+  display: grid;
+  grid-template-columns: var(--tl-time) 14px minmax(0, 1fr);
+  align-items: start;
+  column-gap: 10px;
+  padding: 6px 0;
+}
+
+.k-ev-time {
+  padding-top: 2px;
+  font-size: var(--fs-1);
+  line-height: 1.4;
+  color: var(--ink-3);
+  text-align: right;
+  white-space: nowrap;
+}
+
+.k-ev-dot {
+  position: relative;
+  z-index: 1;
+  width: 10px;
+  height: 10px;
+  margin: 6px 0 0 2px;
+  border: 2px solid var(--line-strong);
+  border-radius: 50%;
+  background: var(--ground);
+}
+
+.k-ev-body {
+  min-width: 0;
+}
+
+.k-ev-title {
+  display: block;
   margin: 0;
-  font-size: var(--fs-2);
+  font: 500 var(--fs-3) / 1.45 var(--font-ui);
+  color: var(--ink);
+}
+
+.k-ev-body small {
+  display: block;
+  margin-top: 1px;
+  font-size: var(--fs-1);
+  line-height: 1.4;
+  color: var(--ink-3);
+}
+
+.k-ev-body em {
+  font-style: normal;
+  font-weight: 600;
   color: var(--ink-2);
 }
 
-.k-job-step b {
+.k-ev-open {
+  display: block;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  text-align: left;
+}
+
+.k-ev-open:hover .k-ev-title {
+  text-decoration: underline;
+  text-decoration-color: var(--line-strong);
+  text-underline-offset: 3px;
+}
+
+.k-ev-open small .icon {
+  margin-left: 2px;
+  vertical-align: -1px;
+  transition: transform var(--t-fast);
+}
+
+.k-ev.is-open .k-ev-open small .icon {
+  transform: rotate(90deg);
+}
+
+.k-ev-note {
+  display: block;
+  font-size: var(--fs-1);
+  color: var(--ink-3);
+}
+
+.k-ev-note.is-bad {
+  color: var(--bad);
+}
+
+/* Done: muted, above the line of now */
+.k-ev.is-done .k-ev-dot {
+  border-color: var(--ink-3);
+  background: var(--ink-3);
+}
+
+.k-ev.is-done .k-ev-title {
+  font-weight: 400;
+  color: var(--ink-2);
+}
+
+.k-ev.is-done small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.k-ev.is-done.is-failed .k-ev-dot,
+.k-ev.is-done.is-blocked .k-ev-dot {
+  border-color: var(--bad);
+  background: var(--bad);
+}
+
+.k-ev.is-done.is-failed em,
+.k-ev.is-done.is-blocked em {
+  color: var(--bad);
+}
+
+/* Now: a 쪽빛 point, with the job at work or a word that nothing is */
+.k-ev.is-now {
+  margin: 6px 0;
+}
+
+.k-ev.is-now .k-ev-time {
+  padding-top: 0;
+  color: var(--ink-3);
+}
+
+.k-ev.is-now .k-ev-time b {
+  display: block;
+  font: 700 var(--fs-3) / 1.35 var(--font-ui);
+  color: var(--brand);
+}
+
+.k-ev.is-now .k-ev-time small {
+  display: block;
+  font-size: var(--fs-1);
+}
+
+.k-ev.is-now .k-ev-dot {
+  width: 14px;
+  height: 14px;
+  margin: 3px 0 0;
+  border-color: var(--brand);
+  background: var(--brand);
+  box-shadow: 0 0 0 4px var(--brand-soft);
+  animation: k-now 2.4s ease-in-out infinite;
+}
+
+.k-ev-idle {
+  margin: 0;
+  padding-top: 1px;
+  font-size: var(--fs-3);
+  color: var(--ink-2);
+}
+
+.k-nowcard {
+  display: grid;
+  gap: 8px;
+  padding: 12px 12px 8px;
+  border-radius: var(--r-m);
+  background: var(--sheet);
+  box-shadow: var(--elev-1);
+}
+
+.is-medium .k-nowcard {
+  padding-inline: 10px;
+}
+
+.k-nowcard.is-waiting {
+  box-shadow: inset 0 0 0 1px var(--turn), inset 3px 0 0 var(--turn);
+}
+
+.k-nowcard-title {
+  margin: 0;
+  font: 700 var(--fs-3) / 1.4 var(--font-ui);
+}
+
+.k-nowcard .k-bar {
+  height: 4px;
+}
+
+.k-nowcard-step {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 0;
+  font-size: var(--fs-1);
+  line-height: 1.45;
+  color: var(--ink-2);
+}
+
+.k-nowcard-step b {
   font-weight: 600;
   color: var(--ink);
 }
 
-.k-job.is-waiting .k-job-step span {
-  color: var(--turn-ink);
+.k-nowcard.is-waiting .k-nowcard-step span {
   font-weight: 600;
+  color: var(--turn-ink);
+}
+
+.k-nowcard .k-live-view {
+  border-radius: var(--r-s);
+}
+
+.k-nowcard-ctl,
+.k-ev-ctl {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+
+.k-ev-ctl {
+  margin-top: 6px;
+}
+
+.k-nowcard-ctl .k-btn.is-small,
+.k-ev-ctl .k-btn.is-small {
+  min-height: 32px;
+  padding: 0 10px;
+}
+
+.k-ev-ctl .k-btn.is-small:not(.is-armed) {
+  background: none;
+  color: var(--ink-2);
+}
+
+.k-ev-ctl .k-btn.is-small:not(.is-armed):hover {
+  background: var(--soft-hover);
+  color: var(--ink);
+}
+
+.k-nowcard-ctl {
+  margin-right: -6px;
+}
+
+.k-nowcard-ctl .k-link {
+  margin-right: auto;
+  padding-left: 0;
+  white-space: nowrap;
+}
+
+.k-ev-ctl {
+  margin-left: -6px;
+}
+
+/* Armed, the stop button says what the second press does; the rest steps aside */
+.k-nowcard-ctl:has(.is-armed) > :not(.is-armed),
+.k-ev-ctl:has(.is-armed) > :not(.is-armed) {
+  display: none;
+}
+
+.k-nowcard .k-told .k-meta {
+  margin: 0;
+  font-size: var(--fs-1);
+  color: var(--ink-3);
+}
+
+.k-nowcard .k-told li {
+  font-size: var(--fs-1);
+}
+
+/* His turn: 치자, each need a way to its card */
+.k-ev.is-turn .k-ev-dot {
+  margin: 7px 0 0 2px;
+  border-color: var(--turn);
+  border-radius: 2px;
+  background: var(--turn);
+  transform: rotate(45deg);
+}
+
+.k-turnpill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  padding: 2px 8px;
+  border-radius: 6px;
+  background: var(--turn-soft);
+  color: var(--turn-ink);
+  font: 700 var(--fs-1) / 1.5 var(--font-ui);
+}
+
+.k-turn-list {
+  display: grid;
+  gap: 4px;
+  margin: 6px 0 2px;
+  padding: 0;
+  list-style: none;
+}
+
+.k-turn-need {
+  width: 100%;
+  display: grid;
+  gap: 1px;
+  padding: 7px 10px;
+  border: 0;
+  border-radius: var(--r-s);
+  background: var(--sheet);
+  box-shadow: inset 0 0 0 1px var(--line);
+  text-align: left;
+  transition: box-shadow var(--t-fast);
+}
+
+.k-turn-need:hover {
+  box-shadow: inset 0 0 0 1px var(--turn);
+}
+
+.k-turn-kind {
+  min-width: 0;
+  display: flex;
+  gap: 4px;
+  font: 700 var(--fs-1) / 1.4 var(--font-ui);
+  color: var(--turn-ink);
+  white-space: nowrap;
+}
+
+.k-turn-kind span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-weight: 500;
+  color: var(--ink-2);
+}
+
+.k-turn-title {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  font: 500 var(--fs-3) / 1.45 var(--font-ui);
+  color: var(--ink);
+}
+
+/* Jobs not at work, and promises still to come */
+.k-ev.is-job.is-waiting .k-ev-dot {
+  border-color: var(--turn);
+}
+
+.k-ev.is-later .k-ev-time {
+  color: var(--ink-2);
+}
+
+.k-tl-split,
+.k-tl-more,
+.k-tl-note {
+  padding: 8px 0 2px calc(var(--tl-time) + 34px);
+  font: 600 var(--fs-1) / 1.4 var(--font-ui);
+  color: var(--ink-3);
+}
+
+.k-tl-more {
+  padding-top: 0;
+}
+
+.k-tl-more .k-link,
+.k-tl-note .k-link {
+  min-height: 32px;
+  padding-left: 0;
+}
+
+.k-tl-note {
+  font-weight: 400;
+}
+
+.k-tl-note.is-bad {
+  color: var(--bad);
+}
+
+.k-ev-body > .k-link {
+  min-height: 32px;
+  padding-left: 0;
+}
+
+.k-day-empty {
+  display: grid;
+  gap: 4px;
+  margin-top: 12px;
+  padding: 14px 16px;
+  border: 1px dashed var(--line-strong);
+  border-radius: var(--r-m);
+  font-size: var(--fs-2);
+  color: var(--ink-2);
+}
+
+.k-day-empty b {
+  font: 700 var(--fs-3) / 1.4 var(--font-ui);
+  color: var(--ink);
+}
+
+.k-day-empty small {
+  margin-top: 4px;
+  font-size: var(--fs-1);
+  color: var(--brand);
+}
+
+.k-day-ended {
+  margin: 14px 0 0;
+  font-size: var(--fs-1);
+  color: var(--ink-3);
+}
+
+/* What was spent today, and the settings and theme buttons */
+.k-rail-foot {
+  display: grid;
+  gap: 10px;
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+}
+
+.k-spend-meter {
+  width: calc(100% + 12px);
+  display: grid;
+  gap: 6px;
+  margin: -6px -6px 0;
+  padding: 6px;
+  border: 0;
+  border-radius: var(--r-s);
+  background: none;
+  font-size: var(--fs-1);
+  color: var(--ink-2);
+  text-align: left;
+  transition: background var(--t-fast);
+}
+
+.k-spend-meter:hover {
+  background: var(--soft-hover);
+}
+
+.k-spend-meter b {
+  font-weight: 700;
+  color: var(--ink);
+}
+
+.k-spend-meter .k-bar {
+  display: block;
+  height: 4px;
+}
+
+.k-spend-meter.is-reached .k-bar i {
+  background: var(--bad);
+}
+
+.k-rail-btns {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.k-rail-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 36px;
+  padding: 0 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-s);
+  background: var(--sheet);
+  font: 500 var(--fs-2) / 1 var(--font-ui);
+  color: var(--ink);
+  transition: border-color var(--t-fast);
+}
+
+.k-rail-btn:hover {
+  border-color: var(--line-strong);
+}
+
+.k-rail-btn .icon {
+  color: var(--ink-2);
 }
 
 .k-bar {
@@ -730,136 +1158,6 @@ table {
   border-radius: 3px;
   background: var(--brand);
   transition: width 0.4s var(--ease);
-}
-
-.k-job-ctl {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  margin-top: 2px;
-}
-
-.k-job-ctl .k-link {
-  margin-left: auto;
-  padding-right: 0;
-  white-space: nowrap;
-}
-
-/* Armed, the stop button says what the second press does; the link steps aside */
-.k-job-ctl:has(.is-armed) .k-link {
-  visibility: hidden;
-}
-
-.k-job-files ul {
-  list-style: none;
-  margin: 2px 0 0;
-  padding: 0;
-}
-
-.k-file-row {
-  width: 100%;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-height: 36px;
-  padding: 0 4px;
-  border: 0;
-  border-radius: 8px;
-  background: none;
-  font-size: var(--fs-2);
-  text-align: left;
-}
-
-.k-file-row:hover {
-  background: var(--soft);
-}
-
-.k-file-row span {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.k-file-row small {
-  color: var(--ink-3);
-}
-
-.k-job.is-other,
-.k-job.is-queued {
-  display: flex;
-  align-items: flex-start;
-  gap: 12px;
-  padding: 12px 14px;
-  background: none;
-  box-shadow: inset 0 0 0 1px var(--line-strong);
-}
-
-.k-job.is-queued {
-  background: repeating-linear-gradient(-45deg, transparent 0 8px, color-mix(in srgb, var(--line) 40%, transparent) 8px 9px);
-}
-
-.k-job.is-other > div,
-.k-job.is-queued > div {
-  flex: 1;
-  min-width: 0;
-}
-
-.k-job.is-other > .icon,
-.k-job.is-queued > .icon {
-  margin-top: 2px;
-  color: var(--ink-3);
-}
-
-.k-job.is-other h3,
-.k-job.is-queued h3 {
-  font-size: var(--fs-3);
-  font-weight: 600;
-}
-
-.k-job.is-other .k-meta,
-.k-job.is-queued .k-meta {
-  margin: 2px 0 0;
-}
-
-.k-label-sub {
-  margin-top: 6px;
-}
-
-.k-job.is-last {
-  --outcome: var(--ok);
-  box-shadow: var(--elev-1), inset 3px 0 0 var(--outcome);
-}
-
-.k-job.is-last.is-partial {
-  --outcome: var(--turn);
-}
-
-.k-job.is-last.is-blocked,
-.k-job.is-last.is-failed {
-  --outcome: var(--bad);
-}
-
-.k-job.is-last.is-check {
-  --outcome: var(--turn);
-}
-
-.k-job.is-last.is-stopped {
-  --outcome: var(--line-strong);
-}
-
-.k-job-outcome {
-  display: grid;
-  gap: 2px;
-  margin: 0;
-  font-size: var(--fs-2);
-  color: var(--ink-2);
-}
-
-.k-job-outcome b {
-  font-weight: 700;
-  color: var(--ink);
 }
 
 .k-live-view {
@@ -892,138 +1190,65 @@ table {
   font: 500 var(--fs-1) / 1 var(--font-ui);
 }
 
-/* 확인이 필요해요: an index; answering happens in the conversation */
-.k-needs-head {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  min-height: 56px;
-}
-
-.k-needs-head h2 {
-  margin: 0;
-  font: 600 var(--fs-6) / 1.2 var(--font-ui);
-  letter-spacing: -0.01em;
-}
-
-.is-medium .k-needs-head {
-  min-height: 0;
-}
-
-.is-medium .k-needs-head h2 {
-  font-size: var(--fs-4);
-}
-
-.k-need-list {
-  list-style: none;
-  margin: 6px 0 0;
-  padding: 0;
-  display: grid;
-  gap: 10px;
-}
-
-.k-need {
-  width: 100%;
-  display: grid;
-  gap: 4px;
-  padding: 14px 16px 12px;
-  border: 0;
-  border-radius: var(--r-m);
-  background: var(--sheet);
-  box-shadow: var(--elev-1);
-  text-align: left;
-  animation: k-rise var(--t-slow) var(--ease) both;
-  transition: box-shadow var(--t-fast);
-}
-
-.k-need.is-first {
-  box-shadow: inset 0 0 0 1px var(--turn), inset 4px 0 0 var(--turn);
-}
-
-.k-need:hover {
-  box-shadow: inset 0 0 0 1px var(--line-strong);
-}
-
-.k-need.is-first:hover {
-  box-shadow: inset 0 0 0 1px var(--turn), inset 4px 0 0 var(--turn);
-}
-
-.k-need-kind {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  font: 700 var(--fs-2) / 1.3 var(--font-ui);
-  color: var(--turn-ink);
-  white-space: nowrap;
-}
-
-.k-need-kind time {
-  margin-left: auto;
-  font-weight: 400;
-  font-size: var(--fs-1);
-  color: var(--ink-3);
-}
-
-.k-need-sub {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  font-weight: 500;
-  color: var(--ink-2);
-}
-
-.k-need-title {
-  font: 500 var(--fs-4) / 1.45 var(--font-ui);
-  text-wrap: balance;
-}
-
-.is-medium .k-need-sub {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  font-weight: 500;
-  color: var(--ink-2);
-}
-
-.k-need-title {
-  font-size: var(--fs-3);
-}
-
-.k-need-go {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  margin-top: 2px;
-  font-size: var(--fs-2);
-  color: var(--ink-2);
-}
-
-/* The sheet: the conversation, 오늘 and 기억 */
-.k-center {
+/* The sheet: the conversation and 기억, white to the edges; the thread column is centred */
+.k-main {
+  --edge: 36px;
   position: relative;
   min-width: 0;
   min-height: 0;
-}
-
-.k-sheet {
-  position: absolute;
-  inset: 0;
   display: flex;
   flex-direction: column;
-  overflow: hidden;
-  border-radius: var(--r-l);
   background: var(--sheet);
-  box-shadow: 0 0 0 1px var(--line);
 }
 
-.k-sheet-head {
+.is-medium .k-main {
+  --edge: 24px;
+}
+
+.k-main-head {
+  flex: none;
   display: flex;
   align-items: center;
+  justify-content: space-between;
   gap: 12px;
-  padding: 8px 14px 4px 20px;
+  min-height: 60px;
+  padding: 0 14px 0 24px;
   border-bottom: 1px solid var(--line);
 }
 
+.k-seg {
+  display: inline-flex;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 10px;
+  background: var(--soft);
+}
+
+.k-seg button {
+  min-height: 34px;
+  padding: 0 18px;
+  border: 0;
+  border-radius: 8px;
+  background: none;
+  font: 500 var(--fs-3) / 1 var(--font-ui);
+  color: var(--ink-2);
+  transition:
+    background var(--t-fast),
+    color var(--t-fast);
+}
+
+.k-seg button:hover {
+  color: var(--ink);
+}
+
+.k-seg button[aria-selected="true"] {
+  background: var(--chosen);
+  box-shadow: var(--elev-knob);
+  font-weight: 700;
+  color: var(--ink);
+}
+
+/* Tabs with an underline: the drawer's */
 .k-tabs {
   display: flex;
   gap: 2px;
@@ -1059,22 +1284,6 @@ table {
   background: var(--brand);
 }
 
-.k-tab-dot {
-  position: absolute;
-  top: 12px;
-  right: 4px;
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: var(--turn);
-}
-
-.k-date {
-  margin: 0 0 0 auto;
-  font-size: var(--fs-2);
-  color: var(--ink-3);
-}
-
 .k-view {
   position: relative;
   flex: 1;
@@ -1082,6 +1291,44 @@ table {
   display: flex;
   flex-direction: column;
   animation: k-rise 0.26s var(--ease) both;
+}
+
+/* What waits on him, in one line above the composer */
+.k-tray {
+  flex: none;
+  width: min(720px, calc(100% - 2 * var(--edge)));
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0 auto 8px;
+  padding: 5px 5px 5px 14px;
+  border-radius: 10px;
+  background: var(--turn-soft);
+  color: var(--turn-ink);
+  font-size: var(--fs-2);
+  animation: k-rise var(--t) var(--ease) both;
+}
+
+.k-tray b {
+  flex: none;
+  font-weight: 700;
+}
+
+.k-tray-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.k-tray .k-btn.is-small {
+  min-height: 32px;
+  background: var(--sheet);
+}
+
+.k-tray .k-btn.is-small:hover {
+  background: var(--soft);
 }
 
 /* The conversation */
@@ -1097,7 +1344,7 @@ table {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: 12px 36px 24px;
+  padding: 12px var(--edge, 36px) 24px;
   scrollbar-width: thin;
   scrollbar-color: var(--line-strong) transparent;
 }
@@ -1733,7 +1980,8 @@ table {
 .k-composer {
   position: relative;
   flex: none;
-  margin: 0 28px 20px;
+  width: min(720px, calc(100% - 2 * var(--edge, 28px)));
+  margin: 0 auto 20px;
   padding: 6px;
   border-radius: 14px;
   background: var(--sheet);
@@ -1899,131 +2147,6 @@ table {
   border-radius: 6px var(--r-m) var(--r-m) var(--r-m);
   background: var(--soft);
   font: 400 var(--fs-5) / 1.65 var(--font-ui);
-}
-
-.k-ledger-now {
-  margin-bottom: 20px;
-}
-
-.k-ledger {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
-  gap: 16px 40px;
-  padding-top: 16px;
-  border-top: 1px solid var(--line-strong);
-}
-
-.k-rows {
-  list-style: none;
-  margin: 6px 0 0;
-  padding: 0;
-}
-
-.k-rows-sub {
-  padding: 14px 0 2px;
-  font-size: var(--fs-1);
-  font-weight: 600;
-  color: var(--ink-3);
-}
-
-.k-row {
-  width: 100%;
-  display: grid;
-  grid-template-columns: 34px minmax(0, 1fr) auto;
-  align-items: center;
-  gap: 0 10px;
-  min-height: 56px;
-  padding: 10px 0;
-  border: 0;
-  border-bottom: 1px solid var(--line);
-  background: none;
-  text-align: left;
-}
-
-button.k-row:hover .k-row-main b {
-  text-decoration: underline;
-  text-decoration-color: var(--line-strong);
-  text-underline-offset: 4px;
-}
-
-.k-row-icon {
-  display: grid;
-  place-items: center;
-  width: 26px;
-  height: 26px;
-  border-radius: 50%;
-  background: var(--ok-soft);
-  color: var(--ok);
-}
-
-.k-row.is-partial .k-row-icon {
-  background: var(--turn-soft);
-  color: var(--turn-ink);
-}
-
-.k-row.is-blocked .k-row-icon,
-.k-row.is-failed .k-row-icon {
-  background: var(--bad-soft);
-  color: var(--bad);
-}
-
-.k-row.is-check .k-row-icon {
-  background: var(--turn-soft);
-  color: var(--turn-ink);
-}
-
-.k-row.is-stopped .k-row-icon {
-  background: var(--soft);
-  color: var(--ink-2);
-}
-
-.k-row-icon.is-live {
-  background: var(--brand-soft);
-}
-
-.k-row-main {
-  min-width: 0;
-}
-
-.k-row-main b {
-  display: block;
-  font: 600 var(--fs-4) / 1.45 var(--font-ui);
-}
-
-.k-row-main small {
-  display: block;
-  margin-top: 2px;
-  font-size: var(--fs-2);
-  color: var(--ink-2);
-}
-
-.k-row-main em {
-  margin-right: 6px;
-  font-style: normal;
-  font-weight: 600;
-  color: var(--ink);
-}
-
-.k-row-side {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  font-size: var(--fs-2);
-  color: var(--ink-3);
-}
-
-.k-row.is-plain {
-  grid-template-columns: 76px minmax(0, 1fr);
-}
-
-.k-row-time {
-  font: 600 var(--fs-3) / 1.5 var(--font-ui);
-  color: var(--ink-2);
-}
-
-.k-row.is-later .k-row-main b {
-  font-weight: 500;
-  color: var(--ink-2);
 }
 
 .k-section-head {
@@ -2504,142 +2627,30 @@ button.k-row:hover .k-row-main b {
   border: 0;
 }
 
-/* Between phone and full desktop: two real columns */
-@media (min-width: 768px) and (max-width: 1199px) {
-  .k-thread {
-    padding-inline: 24px;
-  }
-
-  .k-composer {
-    margin-inline: 20px;
-  }
-
-  .k-page {
-    padding-inline: 28px;
-  }
-
-  .k-date {
-    display: none;
-  }
-
-  .k-sheet-head {
-    justify-content: space-between;
-  }
+/* Between phone and full desktop: the same two columns, a narrower rail */
+.is-medium .k-page {
+  padding-inline: 28px;
 }
 
-@media (max-width: 1360px) and (min-width: 1200px) {
-  .k-date {
-    display: none;
-  }
-
-  .k-sheet-head {
-    justify-content: space-between;
-  }
-}
-
-/* Phones: the sheet runs edge to edge; the desk and the needs open as sheets from below */
+/* Phones: a top bar, the sheet edge to edge, and one tab bar at the bottom */
 .k-app.is-phone {
   display: flex;
   flex-direction: column;
-  gap: 0;
-  padding: 0;
-  --gutter: 28px;
 }
 
 .k-phead {
   flex: none;
   display: flex;
   align-items: center;
-  gap: 6px;
-  min-height: 64px;
-  padding: env(safe-area-inset-top, 0px) max(8px, env(safe-area-inset-right, 0px)) 0 max(16px, env(safe-area-inset-left, 0px));
-}
-
-.k-phead .k-who {
-  flex: 1;
-  min-width: 0;
-  gap: 10px;
-  min-height: 0;
-}
-
-.k-phead .k-who-name {
-  font-size: var(--fs-4);
-}
-
-.k-phead .k-state {
-  margin-top: 1px;
-  font-size: var(--fs-1);
-}
-
-.k-pill {
-  flex: none;
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  height: 44px;
-  padding: 0 12px 0 10px;
-  border: 0;
-  border-radius: var(--r-full);
+  min-height: 56px;
+  padding: env(safe-area-inset-top, 0px) max(16px, env(safe-area-inset-right, 0px)) 0 max(16px, env(safe-area-inset-left, 0px));
+  border-bottom: 1px solid var(--line);
   background: var(--sheet);
-  box-shadow: var(--elev-1);
-  font: 600 var(--fs-3) / 1 var(--font-ui);
 }
 
-.k-pill .icon {
-  color: var(--ink-2);
-}
-
-.k-pill.is-waiting .k-pulse {
-  background: var(--turn);
-  animation: none;
-}
-
-.k-pill.is-ask {
-  background: var(--turn-soft);
-  box-shadow: inset 0 0 0 1px var(--turn);
-  color: var(--turn-ink);
-}
-
-.k-pill.is-ask.is-calm {
-  background: var(--sheet);
-  box-shadow: var(--elev-1);
-  color: var(--ink-2);
-}
-
-.k-pill.is-ask.is-calm .icon {
-  color: var(--ok);
-}
-
-.k-pill .k-count {
-  min-width: 24px;
-  height: 24px;
-  padding: 0 7px;
-  line-height: 24px;
-}
-
-.k-ring {
-  width: 24px;
-  height: 24px;
-  transform: rotate(-90deg);
-  fill: none;
-  stroke-width: 3.4;
-  stroke-linecap: round;
-}
-
-.k-ring .t {
-  stroke: var(--line);
-}
-
-.k-ring .v {
-  stroke: var(--brand);
-}
-
-.is-phone .k-center {
+.is-phone .k-main {
+  --edge: 12px;
   flex: 1;
-}
-
-.is-phone .k-sheet {
-  border-radius: var(--r-l) var(--r-l) 0 0;
 }
 
 .is-phone .k-thread {
@@ -2668,8 +2679,15 @@ button.k-row:hover .k-row-main b {
   gap: 0;
 }
 
+.is-phone .k-composer,
+.is-phone .k-tray {
+  width: auto;
+  margin-right: max(12px, env(safe-area-inset-right, 0px));
+  margin-left: max(12px, env(safe-area-inset-left, 0px));
+}
+
 .is-phone .k-composer {
-  margin: 0 max(12px, env(safe-area-inset-right, 0px)) 8px max(12px, env(safe-area-inset-left, 0px));
+  margin-bottom: 8px;
 }
 
 .is-phone .k-page {
@@ -2685,72 +2703,74 @@ button.k-row:hover .k-row-main b {
   padding: 12px 16px;
 }
 
+/* 오늘 on a phone: the rail's time line, full screen */
+.k-day-page {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  overflow-y: auto;
+  padding: 18px max(16px, env(safe-area-inset-right, 0px)) 20px max(16px, env(safe-area-inset-left, 0px));
+  background: var(--ground);
+}
+
+.k-day-page .k-day-ended {
+  margin-top: -4px;
+}
+
+.k-day-foot {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: auto;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+
+.k-day-foot .k-spend-meter {
+  flex: 1;
+  width: auto;
+  margin: 0;
+}
+
 .k-tabbar {
   flex: none;
-  display: flex;
-  padding: 2px max(8px, env(safe-area-inset-right, 0px)) calc(4px + env(safe-area-inset-bottom, 0px)) max(8px, env(safe-area-inset-left, 0px));
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  padding: 0 max(4px, env(safe-area-inset-right, 0px)) env(safe-area-inset-bottom, 0px) max(4px, env(safe-area-inset-left, 0px));
   border-top: 1px solid var(--line);
+  background: var(--sheet);
 }
 
 .k-tabbar button {
   position: relative;
-  flex: 1;
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 3px;
-  min-height: 54px;
-  padding: 7px 0 4px;
+  justify-content: center;
+  gap: 4px;
+  min-height: 58px;
+  padding: 6px 0 4px;
   border: 0;
   background: none;
   font: 600 var(--fs-1) / 1 var(--font-ui);
   color: var(--ink-2);
 }
 
-.k-tabbar button[aria-selected="true"] {
+.k-tabbar button[aria-current="page"] {
   color: var(--brand);
 }
 
-.k-tabbar .k-tab-dot {
-  top: 6px;
-  right: auto;
-  left: calc(50% + 9px);
-}
-
-.k-scrim.is-sheet {
-  align-items: flex-end;
-  justify-content: stretch;
-}
-
-.k-bottom {
-  width: 100%;
-  max-height: 88%;
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-  overflow-y: auto;
-  padding: 6px max(16px, env(safe-area-inset-right, 0px)) calc(20px + env(safe-area-inset-bottom, 0px)) max(16px, env(safe-area-inset-left, 0px));
-  border-radius: var(--r-l) var(--r-l) 0 0;
-  background: var(--ground);
-  box-shadow: var(--elev-3);
-  outline: none;
-  animation: k-up var(--t-slow) var(--ease) both;
-}
-
-.k-grab {
-  flex: none;
-  width: 56px;
-  height: 24px;
-  margin: 0 auto -6px;
-  padding: 0;
-  border: 0;
-  border-radius: 4px;
-  background: linear-gradient(var(--ink-3), var(--ink-3)) center / 36px 4px no-repeat;
-  opacity: 0.7;
-}
-
-.k-bottom .k-saying {
-  font-size: var(--fs-5);
+.k-tab-dot {
+  position: absolute;
+  top: 8px;
+  left: calc(50% + 7px);
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--turn);
+  box-shadow: 0 0 0 2px var(--sheet);
 }
 
 .is-phone .k-drawer {
@@ -2767,8 +2787,7 @@ button.k-row:hover .k-row-main b {
   .k-btn,
   .k-btn.is-small,
   .k-link,
-  .k-how-toggle,
-  .k-glance {
+  .k-how-toggle {
     min-height: 44px;
   }
 
@@ -2796,6 +2815,12 @@ button.k-row:hover .k-row-main b {
 @keyframes k-breathe {
   50% {
     box-shadow: 0 0 0 8px color-mix(in srgb, var(--mark) 14%, transparent);
+  }
+}
+
+@keyframes k-now {
+  50% {
+    box-shadow: 0 0 0 7px var(--brand-soft);
   }
 }
 
@@ -3423,11 +3448,6 @@ button.k-row:hover .k-row-main b {
   overflow-wrap: anywhere;
 }
 
-.k-job.is-other .k-job-ctl {
-  flex-wrap: wrap;
-  margin-top: 6px;
-}
-
 /* 권한 and 보관함 */
 .k-permissions h3 {
   margin: 20px 0 8px;
@@ -3646,62 +3666,50 @@ button.k-row:hover .k-row-main b {
   font-size: var(--fs-1);
 }
 
-/* 오늘's 약속: each with 미루기, 고치기 and 취소 */
-.k-promise-row {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr);
-  gap: 4px 12px;
-  padding: 10px 12px;
-}
-
-.k-promise-row + .k-promise-row {
-  border-top: 1px solid var(--line);
-}
-
-.k-promise-row .k-row-time {
-  min-width: 52px;
-}
-
-.k-promise-row .k-row-main small {
-  display: block;
-  color: var(--ink-3);
-  font-size: var(--fs-2);
-}
-
-.k-promise-row .k-row-main small.is-bad {
-  color: var(--bad);
-}
-
+/* A promise on the time line, opened: 미루기, 고치기 and 취소 */
 .k-promise-tools {
-  grid-column: 2;
   display: flex;
   flex-wrap: wrap;
-  gap: 4px 12px;
   align-items: center;
+  gap: 4px 10px;
+  margin-top: 4px;
+}
+
+.k-promise-tools .k-link {
+  min-height: 32px;
+  padding-inline: 0;
+}
+
+.k-promise-tools .k-btn.is-small {
+  min-height: 32px;
+  padding: 0 10px;
 }
 
 .k-promise-edit {
-  grid-column: 1 / -1;
+  width: 100%;
   display: grid;
   gap: 8px;
-  padding: 10px 0 2px;
+  padding: 4px 0 2px;
 }
 
 .k-promise-edit label {
   display: grid;
   gap: 4px;
-  font-size: var(--fs-2);
+  font-size: var(--fs-1);
   color: var(--ink-2);
 }
 
 .k-promise-edit textarea,
 .k-promise-edit input {
-  font: inherit;
-  color: var(--ink);
-  background: var(--sheet);
+  width: 100%;
+  min-width: 0;
+  padding: 8px 10px;
   border: 1px solid var(--line-strong);
   border-radius: var(--r-s);
-  padding: 8px 10px;
+  background: var(--sheet);
+  font: inherit;
+  font-size: var(--fs-2);
+  color: var(--ink);
 }
 
 .k-promise-edit textarea {
@@ -3711,13 +3719,13 @@ button.k-row:hover .k-row-main b {
 
 .k-promise-edit .k-acts {
   display: flex;
-  gap: 8px;
+  gap: 6px;
 }
 
 .k-promise-error {
-  grid-column: 1 / -1;
+  width: 100%;
   margin: 0;
-  font-size: var(--fs-2);
+  font-size: var(--fs-1);
   color: var(--bad);
 }
 

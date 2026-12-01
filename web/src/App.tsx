@@ -1,19 +1,20 @@
-// The shell: one thread with Kairos. On a wide screen Kairos's desk (who it is, what it is
-// doing) sits left, the thread in the middle and what needs the owner on the right; in
-// between, the desk and the needs share one column; on a phone they become two pills that
-// open sheets. Everything shown comes from the server's thread and state.
+// The shell: one thread with Kairos. On a wide or medium screen the day sits in a rail on the
+// left (who Kairos is, what it did, what it is doing, what waits on the owner, the promises to
+// come) and the conversation fills the rest; on a phone the day is the 오늘 tab of a bottom
+// bar. What waits on the owner also shows in a strip above the composer. Everything shown comes
+// from the server's thread and state.
 
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AuthError, api, clearToken, initToken } from "./api";
 import { useBlockStrayDrops } from "./Attachments";
 import { CardHead } from "./Cards";
 import { Composer } from "./Composer";
+import { DayHead, DayTimeline, Presence, SpendMeter, Tray, presenceOf, type JobHandlers, type PromiseActions } from "./Day";
 import { Drawer, type DrawerPage } from "./Drawer";
 import { Icon } from "./icons";
 import { KeyForm } from "./KeyForm";
 import { Mark } from "./Mark";
 import { Memory } from "./Memory";
-import { NeedsPanel, NowPanel, Presence, Saying, presenceOf } from "./Panels";
 import { PreviewPanel } from "./Preview";
 import type { PreviewTarget } from "./previewKind";
 import { Record } from "./Record";
@@ -23,10 +24,8 @@ import { Thread, type ThreadActions } from "./Thread";
 import {
   appointments,
   cardAnchor,
-  clock,
-  dayLabel,
   doneToday,
-  jobAnchor,
+  dueToday,
   jobLines,
   messagesOf,
   needsOf,
@@ -35,8 +34,7 @@ import {
   type Appointment,
   type Need,
 } from "./threadView";
-import { Today } from "./Today";
-import type { FollowUpsView, Info, OnboardingView, SnoozeBody, TaskSummary } from "./types";
+import type { FollowUpsView, Info, OnboardingView, TaskSummary, Usage } from "./types";
 import { useHashCommands, usePresence, useViewportFit, useWebNotifications } from "./useAppBridge";
 import { useThread } from "./useThread";
 import { approvalTitle } from "./words";
@@ -88,13 +86,13 @@ function Shell({ onAuthError }: { onAuthError: () => void }) {
   const thread = useThread(onAuthError);
   const [info, setInfo] = useState<Info | null>(null);
   const [records, setRecords] = useState<TaskSummary[]>([]);
+  const [usage, setUsage] = useState<Usage | null>(null);
   const [infoFailed, setInfoFailed] = useState(false);
   const [open, setOpen] = useState<string | null>(null);
   const [view, setView] = useState<View>("talk");
   const [reply, setReply] = useState<{ id: number; question: string } | null>(null);
   const [focusSignal, setFocusSignal] = useState(0);
   const [jump, setJump] = useState<{ anchor: string; nonce: number } | null>(null);
-  const [sheet, setSheet] = useState<"now" | "needs" | null>(null);
   const [drawer, setDrawer] = useState<DrawerPage | null>(null);
   const [preview, setPreview] = useState<{ taskId: string; target: PreviewTarget } | null>(null);
   const [viewer, setViewer] = useState<{ taskId: string; files: string[]; start: string } | null>(null);
@@ -105,6 +103,13 @@ function Shell({ onAuthError }: { onAuthError: () => void }) {
   const [onboarding, setOnboarding] = useState<OnboardingView | null>(null);
   const [starting, setStarting] = useState<"idle" | "busy" | "failed">("idle");
   const [startError, setStartError] = useState<string | null>(null);
+  const [now, setNow] = useState(() => Date.now());
+
+  // The time line's "지금" moves with the clock.
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 30_000);
+    return () => clearInterval(timer);
+  }, []);
 
   const refresh = useCallback(async () => {
     try {
@@ -116,6 +121,8 @@ function Shell({ onAuthError }: { onAuthError: () => void }) {
       if (error instanceof AuthError) onAuthError();
       else setInfoFailed(true);
     }
+    // Today's spend for the rail; a failure only leaves the last figure.
+    api.usage(1).then(setUsage, () => undefined);
   }, [onAuthError]);
 
   useEffect(() => {
@@ -193,16 +200,11 @@ function Shell({ onAuthError }: { onAuthError: () => void }) {
     [state, messages],
   );
   const jobs = useMemo(() => jobLines(state), [state]);
-  const done = useMemo(() => doneToday(messages), [messages]);
+  // Keyed on the clock too, so the day's lists turn over at midnight.
+  const done = useMemo(() => doneToday(messages, now), [messages, now]);
+  const due = useMemo(() => dueToday(messages, now), [messages, now]);
   const ahead: Appointment[] | null = useMemo(() => (followups ? appointments(followups.active) : null), [followups]);
   const keeping = useMemo(() => new Set((ahead ?? []).map((item) => item.id)), [ahead]);
-  // The now panel names a promise that waits out quiet hours or comes within the hour.
-  const upcoming = useMemo(() => {
-    const soon = Date.now() + 60 * 60 * 1000;
-    return (ahead ?? [])
-      .filter((item) => item.held || (item.at !== null && item.at <= soon))
-      .map((item) => ({ key: item.id, name: item.what, note: item.held ? "조용한 시간이 끝나면 할게요" : `${item.at !== null ? clock(item.at) : ""}에 할게요` }));
-  }, [ahead]);
   const presence = presenceOf({
     loading: !thread.loaded && !thread.offline,
     offline: thread.offline || (infoFailed && !thread.loaded),
@@ -210,7 +212,6 @@ function Shell({ onAuthError }: { onAuthError: () => void }) {
     answering: state?.desk.busy ?? false,
     jobs,
     needs,
-    empty: messages.length === 0,
   });
 
   // A card answered elsewhere ends the reply mode here.
@@ -234,7 +235,6 @@ function Shell({ onAuthError }: { onAuthError: () => void }) {
   );
 
   const openTask = useCallback((id: string) => {
-    setSheet(null);
     setDrawer(null);
     setView("talk");
     // Notifications about the desk's own cards and promises name the thread.
@@ -250,6 +250,7 @@ function Shell({ onAuthError }: { onAuthError: () => void }) {
     }
     if (command.kind === "new" || command.id.startsWith("~")) {
       setOpen(null);
+      // On a wide screen 오늘 is the rail beside the conversation; on a phone it is its tab.
       setView(command.kind === "new" ? "talk" : "today");
       setFocusSignal((value) => value + 1);
       return;
@@ -258,7 +259,6 @@ function Shell({ onAuthError }: { onAuthError: () => void }) {
   });
 
   function jumpTo(need: Need) {
-    setSheet(null);
     setView("talk");
     setOpen(null);
     const anchor =
@@ -294,6 +294,8 @@ function Shell({ onAuthError }: { onAuthError: () => void }) {
     action().catch(fail);
   };
 
+  const openDrawer = (page: DrawerPage) => setDrawer(page);
+
   const actions: ThreadActions = {
     approve: (id, approved, choice) => run(() => api.approve(id, approved, choice)),
     reply: (id, question) => {
@@ -321,24 +323,22 @@ function Shell({ onAuthError }: { onAuthError: () => void }) {
     openConnections: () => openDrawer("connections"),
   };
 
-  const promiseActions = {
-    snooze: (id: number, body: SnoozeBody) => api.snoozeFollowup(id, body).then(loadFollowups),
-    edit: (id: number, what: string, when: string | null) =>
-      api.editFollowup(id, when ? { what, when } : { what }).then(loadFollowups),
-    cancel: (id: number) => api.cancelFollowup(id).then(loadFollowups),
+  const promiseActions: PromiseActions = {
+    snooze: (id, body) => api.snoozeFollowup(id, body).then(loadFollowups),
+    edit: (id, what, when) => api.editFollowup(id, when ? { what, when } : { what }).then(loadFollowups),
+    cancel: (id) => api.cancelFollowup(id).then(loadFollowups),
+  };
+
+  const jobHandlers: JobHandlers = {
+    onStop: (job) => run(() => api.stop(job)),
+    onOpen: openTask,
+    onPause: (job) => run(() => api.pause(job)),
+    onResume: (job) => run(() => api.resume(job)),
+    onMove: (job, by) => run(() => api.move(job, by)),
+    onWithdraw: (job, message) => run(() => api.withdraw(job, message)),
   };
 
   const onTheme = () => setTheme(toggleTheme());
-  const openDrawer = (page: DrawerPage) => {
-    setSheet(null);
-    setDrawer(page);
-  };
-  const showJob = (job: string) => {
-    setSheet(null);
-    setView("talk");
-    setOpen(null);
-    setJump({ anchor: jobAnchor(job), nonce: Date.now() });
-  };
 
   const empty = (
     <Hello
@@ -383,52 +383,35 @@ function Shell({ onAuthError }: { onAuthError: () => void }) {
     />
   );
 
-  const needsPanel = <NeedsPanel needs={needs} onJump={jumpTo} />;
-  const nowPanel = (
-    <NowPanel
+  const timeline = (
+    <DayTimeline
+      now={now}
+      done={done}
+      due={due}
       jobs={jobs}
-      upcoming={upcoming}
-      onStop={(job) => run(() => api.stop(job))}
-      onOpen={openTask}
-      onPause={(job) => run(() => api.pause(job))}
-      onResume={(job) => run(() => api.resume(job))}
-      onMove={(job, by) => run(() => api.move(job, by))}
-      onWithdraw={(job, message) => run(() => api.withdraw(job, message))}
+      needs={needs}
+      answering={state?.desk.busy ?? false}
+      appointments={ahead}
+      appointmentsError={followupsError}
+      onRetryAppointments={() => void loadFollowups()}
+      ended={followups?.ended ?? []}
+      promise={promiseActions}
+      job={jobHandlers}
+      onOpenDone={(entry) => openTask(entry.job)}
+      onJump={jumpTo}
     />
   );
-  const glance = (
-    <button type="button" className="k-glance" onClick={() => setView("today")}>
-      오늘 한 일 <span className="num">{done.length}</span> · 약속 <span className="num">{(ahead ?? []).filter((item) => item.today).length}</span>
-      <Icon name="chevron" size={14} />
-    </button>
-  );
+  const spend = <SpendMeter usage={usage} info={info} onOpen={() => openDrawer("budget")} />;
   const themeButton = (
     <button type="button" className="k-icon-btn" onClick={onTheme} aria-label={theme === "dark" ? "밝은 화면으로" : "어두운 화면으로"} title={theme === "dark" ? "밝은 화면으로" : "어두운 화면으로"}>
       <Icon name={theme === "dark" ? "sun" : "moon"} size={19} />
     </button>
   );
-  const drawerButton = (
-    <button type="button" className="k-icon-btn" onClick={() => openDrawer("permissions")} aria-label="서랍 열기" title="서랍: 권한, 연결, 고급">
-      <Icon name="drawer" size={19} />
-    </button>
-  );
-  const tabs = (
-    <nav className={layout === "phone" ? "k-tabbar" : "k-tabs"} role="tablist" aria-label="보기">
-      {(
-        [
-          ["talk", "대화", "talk"],
-          ["today", "오늘", "today"],
-          ["memory", "기억", "bookmark"],
-        ] as const
-      ).map(([id, label, icon]) => (
-        <button key={id} type="button" role="tab" aria-selected={view === id} onClick={() => setView(id)}>
-          {layout === "phone" && <Icon name={icon} size={22} />}
-          <span>{label}</span>
-          {id === "talk" && needs.length > 0 && view !== "talk" && <i className="k-tab-dot" aria-label={`확인 ${needs.length}개`} />}
-        </button>
-      ))}
-    </nav>
-  );
+
+  const phone = layout === "phone";
+  // 오늘 is a view of its own only on a phone; elsewhere the rail shows it beside the talk.
+  const shown: View = !phone && view === "today" ? "talk" : view;
+  const withComposer = !(phone && shown === "today");
 
   const composer = (
     <Composer
@@ -443,123 +426,88 @@ function Shell({ onAuthError }: { onAuthError: () => void }) {
     />
   );
 
-  const working = jobs.find((line) => line.view.status !== "queued" && line.view.status !== "paused") ?? null;
-  const progressPct = working?.progress && working.progress.total > 0 ? Math.round((working.progress.finished / working.progress.total) * 100) : null;
+  const views = phone
+    ? ([
+        ["talk", "대화", "talk"],
+        ["today", "오늘", "today"],
+        ["memory", "기억", "bookmark"],
+      ] as const)
+    : ([
+        ["talk", "대화", "talk"],
+        ["memory", "기억", "bookmark"],
+      ] as const);
 
   return (
     <div className={`k-app is-${layout}`}>
-      {layout === "phone" && (
+      {phone ? (
         <header className="k-phead">
           <Presence presence={presence} compact />
-          <button
-            type="button"
-            className={`k-pill ${working ? (working.waiting ? "is-waiting" : "is-working") : ""}`}
-            onClick={() => setSheet("now")}
-            aria-label="지금 하는 일 보기"
-          >
-            {working ? (
-              progressPct !== null ? (
-                <svg className="k-ring" viewBox="0 0 32 32" aria-hidden="true">
-                  <circle className="t" cx="16" cy="16" r="13" />
-                  <circle className="v" cx="16" cy="16" r="13" pathLength={100} strokeDasharray={`${progressPct} 100`} />
-                </svg>
-              ) : (
-                <span className="k-pulse" aria-hidden="true" />
-              )
-            ) : (
-              <Icon name="clock" size={17} />
-            )}
-            <b className="num">
-              {working
-                ? working.waiting === "approval"
-                  ? "허락 대기"
-                  : working.waiting === "question"
-                    ? "답 대기"
-                    : progressPct !== null
-                      ? `${progressPct}%`
-                      : "일하는 중"
-                : jobs.some((line) => line.view.status === "queued")
-                  ? `대기 ${jobs.filter((line) => line.view.status === "queued").length}`
-                  : jobs.length > 0
-                    ? `쉬는 중 ${jobs.length}`
-                    : "지금"}
-            </b>
-          </button>
-          <button
-            type="button"
-            className={`k-pill is-ask ${needs.length === 0 ? "is-calm" : ""}`}
-            onClick={() => setSheet("needs")}
-            aria-label={needs.length > 0 ? `확인이 필요해요 ${needs.length}개` : "확인할 게 없어요"}
-          >
-            {needs.length > 0 ? <b className="k-count num">{needs.length}</b> : <Icon name="check" size={17} />}
-            <span>확인</span>
-          </button>
-          {drawerButton}
         </header>
-      )}
-
-      {layout !== "phone" && (
-        <aside className="k-side" aria-label="Kairos">
+      ) : (
+        <aside className="k-rail" aria-label="오늘">
           <Presence presence={presence} />
-          <Saying presence={presence} />
-          {layout === "medium" && needsPanel}
-          {nowPanel}
-          <div className="k-side-foot">
-            {glance}
-            {themeButton}
-          </div>
+          <DayHead now={now} />
+          <div className="k-rail-day">{timeline}</div>
+          <footer className="k-rail-foot">
+            {spend}
+            <div className="k-rail-btns">
+              <button type="button" className="k-rail-btn" onClick={() => openDrawer("permissions")}>
+                <Icon name="gear" size={16} />
+                설정
+              </button>
+              {themeButton}
+            </div>
+          </footer>
         </aside>
       )}
 
-      <main className="k-center">
-        <div className="k-sheet">
-          {layout !== "phone" && (
-            <header className="k-sheet-head">
-              {tabs}
-              <p className="k-date num">{dayLabel(Date.now())}</p>
-              {drawerButton}
-            </header>
-          )}
-          <div className="k-view" key={view}>
-            {view === "talk" && talk}
-            {view === "today" && (
-              <Today
-                done={done}
-                appointments={ahead}
-                appointmentsError={followupsError}
-                ended={followups?.ended ?? []}
-                promise={promiseActions}
-                job={working}
-                needs={needs.length}
-                onOpen={(entry) => openTask(entry.job)}
-                onShowJob={showJob}
-              />
-            )}
-            {view === "memory" && <Memory info={info} onAuthError={onAuthError} />}
-          </div>
-          {composer}
-          {layout === "phone" && tabs}
-        </div>
-      </main>
-
-      {layout === "wide" && <aside className="k-right">{needsPanel}</aside>}
-
-      {layout === "phone" && sheet && (
-        <BottomSheet label={sheet === "now" ? "지금 하는 일" : "확인이 필요해요"} onClose={() => setSheet(null)}>
-          {sheet === "now" ? (
-            <>
-              <Saying presence={presence} />
-              {nowPanel}
-              <div className="k-side-foot">
-                {glance}
+      <main className="k-main">
+        {!phone && (
+          <header className="k-main-head">
+            <nav className="k-seg" role="tablist" aria-label="보기">
+              {views.map(([id, label]) => (
+                <button key={id} type="button" role="tab" aria-selected={shown === id} onClick={() => setView(id)}>
+                  {label}
+                </button>
+              ))}
+            </nav>
+            <button type="button" className="k-icon-btn" onClick={() => openDrawer("permissions")} aria-label="설정 열기" title="설정: 권한, 연결, 고급">
+              <Icon name="gear" size={19} />
+            </button>
+          </header>
+        )}
+        <div className="k-view" key={shown}>
+          {shown === "talk" && talk}
+          {shown === "today" && (
+            <div className="k-day-page">
+              <DayHead now={now} />
+              {timeline}
+              <footer className="k-day-foot">
+                {spend}
                 {themeButton}
-              </div>
-            </>
-          ) : (
-            needsPanel
+              </footer>
+            </div>
           )}
-        </BottomSheet>
-      )}
+          {shown === "memory" && <Memory info={info} onAuthError={onAuthError} />}
+        </div>
+        {withComposer && <Tray needs={needs} short={phone} onJump={jumpTo} />}
+        {withComposer && composer}
+        {phone && (
+          <nav className="k-tabbar" aria-label="보기">
+            {views.map(([id, label, icon]) => (
+              <button key={id} type="button" aria-current={shown === id ? "page" : undefined} onClick={() => setView(id)}>
+                <Icon name={icon} size={22} />
+                <span>{label}</span>
+                {id === "today" && needs.length > 0 && <i className="k-tab-dot" aria-label={`확인 ${needs.length}개`} />}
+              </button>
+            ))}
+            <button type="button" onClick={() => openDrawer("permissions")}>
+              <Icon name="gear" size={22} />
+              <span>설정</span>
+            </button>
+          </nav>
+        )}
+      </main>
 
       {drawer && (
         <Drawer
@@ -578,26 +526,6 @@ function Shell({ onAuthError }: { onAuthError: () => void }) {
         </div>
       )}
       {viewer && <ScreenViewer taskId={viewer.taskId} files={viewer.files} start={viewer.start} onClose={() => setViewer(null)} />}
-    </div>
-  );
-}
-
-function BottomSheet({ label, onClose, children }: { label: string; onClose: () => void; children: ReactNode }) {
-  const panel = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    function onKey(event: KeyboardEvent) {
-      if (event.key === "Escape") onClose();
-    }
-    window.addEventListener("keydown", onKey);
-    panel.current?.focus();
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
-  return (
-    <div className="k-scrim is-on is-sheet" onMouseDown={(event) => event.target === event.currentTarget && onClose()}>
-      <div className="k-bottom" role="dialog" aria-modal="true" aria-label={label} ref={panel} tabIndex={-1}>
-        <button type="button" className="k-grab" onClick={onClose} aria-label="닫기" />
-        {children}
-      </div>
     </div>
   );
 }

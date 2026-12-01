@@ -96,6 +96,8 @@ interface Props {
 export function Thread({ messages, state, hasMore, loadingOlder, onLoadOlder, dataDir, actions, keeping, replying, focus, onFocused, empty }: Props) {
   const scroller = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
+  // Until then a jump's smooth scroll is under way, and passing near the bottom does not stick.
+  const jumping = useRef(0);
   const height = useRef(0);
   const [showJump, setShowJump] = useState(false);
   const [now, setNow] = useState(() => Date.now());
@@ -129,6 +131,7 @@ export function Thread({ messages, state, hasMore, loadingOlder, onLoadOlder, da
       const target = document.getElementById(focus.anchor);
       if (!target) return;
       stick.current = false;
+      jumping.current = Date.now() + 1200;
       target.scrollIntoView({ block: "center", behavior: "smooth" });
       target.classList.remove("is-flash");
       void target.offsetWidth;
@@ -151,7 +154,7 @@ export function Thread({ messages, state, hasMore, loadingOlder, onLoadOlder, da
     const element = scroller.current;
     if (!element) return;
     const near = element.scrollHeight - element.scrollTop - element.clientHeight < 96;
-    stick.current = near;
+    stick.current = near && Date.now() > jumping.current;
     height.current = element.scrollHeight;
     setShowJump((current) => (current === !near ? current : !near));
   }
@@ -912,34 +915,38 @@ function JobCard({
   );
 }
 
-/** Pause, resume, and a place in line: what a job not ended can be asked. */
+/** Pause, resume, and a place in line: what a job not ended can be asked. `compact` draws
+ *  them as icons, for the narrow day rail. */
 export function JobControls({
   line,
   onPause,
   onResume,
   onMove,
+  compact = false,
 }: {
   line: ReturnType<typeof jobLines>[number];
   onPause: () => void;
   onResume: () => void;
   onMove: (by: number) => void;
+  compact?: boolean;
 }) {
   const status = line.view.status;
-  if (status === "paused" || (status === "running" && line.view.pausing)) {
-    return (
-      <button type="button" className="k-btn is-small" onClick={onResume}>
-        <Icon name="play" size={14} />
-        {status === "paused" ? "이어서 하기" : "쉬지 않기"}
+  const control = (icon: "play" | "pause", label: string, onClick: () => void, title?: string) =>
+    compact ? (
+      <button type="button" className="k-icon-btn is-small" onClick={onClick} aria-label={label} title={title ?? label}>
+        <Icon name={icon} size={15} />
+      </button>
+    ) : (
+      <button type="button" className="k-btn is-small" onClick={onClick} title={title}>
+        <Icon name={icon} size={14} />
+        {label}
       </button>
     );
+  if (status === "paused" || (status === "running" && line.view.pausing)) {
+    return control("play", status === "paused" ? "이어서 하기" : "쉬지 않기", onResume);
   }
   if (status === "running") {
-    return (
-      <button type="button" className="k-btn is-small" onClick={onPause} title="지금 단계가 끝나면 쉬어요. 자리는 그대로예요.">
-        <Icon name="pause" size={14} />
-        쉬기
-      </button>
-    );
+    return control("pause", "쉬기", onPause, "지금 단계가 끝나면 쉬어요. 자리는 그대로예요.");
   }
   if (status === "queued") {
     return (
@@ -950,10 +957,7 @@ export function JobControls({
         <button type="button" className="k-icon-btn is-small" onClick={() => onMove(1)} aria-label="뒤로" title="차례를 뒤로">
           <Icon name="arrowDown" size={15} />
         </button>
-        <button type="button" className="k-btn is-small" onClick={onPause} title="차례에서 잠시 빼 둬요">
-          <Icon name="pause" size={14} />
-          쉬기
-        </button>
+        {control("pause", "쉬기", onPause, "차례에서 잠시 빼 둬요")}
       </>
     );
   }
@@ -979,7 +983,7 @@ function JobLineView({ message }: { message: Extract<Message, { kind: "jobline" 
   );
 }
 
-export function StopButton({ onStop, label = "중지" }: { onStop: () => void; label?: string }) {
+export function StopButton({ onStop, label = "중지", compact = false }: { onStop: () => void; label?: string; compact?: boolean }) {
   const [armed, setArmed] = useState(false);
   useEffect(() => {
     if (!armed) return;
@@ -989,7 +993,9 @@ export function StopButton({ onStop, label = "중지" }: { onStop: () => void; l
   return (
     <button
       type="button"
-      className={`k-btn is-small ${armed ? "is-armed" : ""}`}
+      className={armed ? "k-btn is-small is-armed" : compact ? "k-icon-btn is-small" : "k-btn is-small"}
+      aria-label={compact && !armed ? label : undefined}
+      title={compact && !armed ? label : undefined}
       onClick={() => {
         if (armed) {
           setArmed(false);
@@ -998,7 +1004,7 @@ export function StopButton({ onStop, label = "중지" }: { onStop: () => void; l
       }}
     >
       <Icon name="stop" size={14} />
-      {armed ? "한 번 더 누르면 멈춰요" : label}
+      {armed ? "한 번 더 누르면 멈춰요" : compact ? null : label}
     </button>
   );
 }

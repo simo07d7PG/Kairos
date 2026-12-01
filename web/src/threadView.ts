@@ -617,14 +617,34 @@ export function doneToday(messages: readonly Message[], now = Date.now()): DoneE
   return done;
 }
 
-/** A 약속 as 오늘 and the now panel list it. */
+/** A promise that came due today, from the thread. */
+export interface DueEntry {
+  key: string;
+  what: string;
+  line: string;
+  at: number;
+}
+
+export function dueToday(messages: readonly Message[], now = Date.now()): DueEntry[] {
+  const today = dayKey(now);
+  const due: DueEntry[] = [];
+  for (const message of messages) {
+    if (message.kind !== "promise" || dayKey(message.at) !== today) continue;
+    if (message.action !== "due" && message.action !== "changed") continue;
+    const line =
+      message.action === "changed" ? "지켜보던 곳에 새 것이 있었어요" : message.missed ? "앱이 꺼져 있어 늦게 알렸어요" : "약속한 시간이었어요";
+    due.push({ key: message.key, what: message.what, line, at: message.at });
+  }
+  return due;
+}
+
+/** A 약속 as the day's time line lists it. */
 export interface Appointment {
   id: number;
   label: string;
   what: string;
   /** When it comes due next; none for one kept by what it watches. */
   at: number | null;
-  today: boolean;
   /** It came due in quiet hours and waits for them to end. */
   held: boolean;
   every: string | null;
@@ -635,8 +655,7 @@ export interface Appointment {
   snoozed: boolean;
 }
 
-export function appointments(items: readonly FollowUpView[], now = Date.now()): Appointment[] {
-  const today = dayKey(now);
+export function appointments(items: readonly FollowUpView[]): Appointment[] {
   return items
     .filter((item) => item.state === "active")
     .map((item) => {
@@ -646,7 +665,6 @@ export function appointments(items: readonly FollowUpView[], now = Date.now()): 
         label: item.label,
         what: item.what,
         at,
-        today: item.held || (at !== null && dayKey(at) === today),
         held: item.held,
         every: item.every ?? null,
         watch: item.watch ?? null,
