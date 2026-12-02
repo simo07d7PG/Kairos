@@ -522,7 +522,7 @@ export function ModelBudget({ onChanged, onAuthError, onOpenSpend, focusLimit = 
                 aria-valuemax={100}
                 aria-valuenow={Math.round(share * 100)}
               >
-                <i style={{ width: `${Math.max(share > 0 ? 2 : 0, Math.round(share * 100))}%` }} />
+                <i style={{ transform: `translateX(${Math.max(share > 0 ? 2 : 0, Math.round(share * 100)) - 100}%)` }} />
               </span>
             )}
           </div>

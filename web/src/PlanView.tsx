@@ -64,7 +64,7 @@ export function PlanPinned({ steps }: { steps: PlanStep[] }) {
           aria-valuenow={progress.finished}
           aria-label="진행 계획 진행률"
         >
-          <span style={{ width: `${progress.total ? Math.round((progress.finished / progress.total) * 100) : 0}%` }} />
+          <span style={{ transform: `translateX(${(progress.total ? Math.round((progress.finished / progress.total) * 100) : 0) - 100}%)` }} />
         </span>
       </button>
       {open && <PlanList steps={steps} />}

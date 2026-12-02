@@ -287,7 +287,7 @@ export function StagedChips({ attachments }: { attachments: Attachments }) {
               </button>
               {item.status === "uploading" && (
                 <span className="file-progress" aria-hidden="true">
-                  <span style={{ width: `${Math.round(item.progress * 100)}%` }} />
+                  <span style={{ transform: `translateX(${Math.round(item.progress * 100) - 100}%)` }} />
                 </span>
               )}
             </li>

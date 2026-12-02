@@ -46,7 +46,6 @@ html.quick-window body {
   display: grid;
   grid-template-columns: 280px minmax(0, 1fr);
   height: 100%;
-  transition: grid-template-columns 0.18s ease;
 }
 
 .app.side-collapsed {
@@ -102,12 +101,23 @@ html.quick-window body {
   border-radius: 8px;
   background: transparent;
   color: var(--muted);
+  transition: transform var(--t-fast) var(--ease);
 }
 
-.icon-button:hover,
 .icon-button[aria-expanded="true"] {
   background: var(--surface-2);
   color: var(--fg);
+}
+
+@media (hover: hover) {
+  .icon-button:hover {
+    background: var(--surface-2);
+    color: var(--fg);
+  }
+}
+
+.icon-button:active {
+  transform: scale(0.97);
 }
 
 /* Chips and buttons */
@@ -161,20 +171,26 @@ html.quick-window body {
   color: var(--on-primary);
 }
 
-.primary:hover:not(:disabled) {
-  background: var(--primary-hover);
+@media (hover: hover) {
+  .primary:hover:not(:disabled) {
+    background: var(--primary-hover);
+  }
 }
 
-.primary:disabled {
-  opacity: 0.45;
+.primary:disabled:not(.is-saved) {
+  background: var(--soft);
+  color: var(--ink-3);
+  cursor: not-allowed;
 }
 
 .secondary {
   background: var(--soft);
 }
 
-.secondary:hover {
-  background: var(--soft-hover);
+@media (hover: hover) {
+  .secondary:hover {
+    background: var(--soft-hover);
+  }
 }
 
 .secondary.compact {
@@ -189,8 +205,10 @@ html.quick-window body {
   padding: 4px 12px;
 }
 
-.danger:hover {
-  background: var(--bad-soft);
+@media (hover: hover) {
+  .danger:hover {
+    background: var(--bad-soft);
+  }
 }
 
 .link {
@@ -201,8 +219,10 @@ html.quick-window body {
   font-size: var(--fs-2);
 }
 
-.link:hover {
-  text-decoration: underline;
+@media (hover: hover) {
+  .link:hover {
+    text-decoration: underline;
+  }
 }
 
 .small {
@@ -224,12 +244,16 @@ html.quick-window body {
   color: var(--accent-fg);
 }
 
-.send-button:hover:not(:disabled) {
-  filter: brightness(1.1);
+@media (hover: hover) {
+  .send-button:hover:not(:disabled) {
+    filter: brightness(1.1);
+  }
 }
 
 .send-button:disabled {
-  opacity: 0.35;
+  background: var(--soft);
+  color: var(--ink-3);
+  cursor: not-allowed;
 }
 
 .send-button.stop {
@@ -251,9 +275,11 @@ html.quick-window body {
   font-size: var(--fs-2);
 }
 
-.chip-button:hover {
-  background: var(--surface-2);
-  color: var(--fg);
+@media (hover: hover) {
+  .chip-button:hover {
+    background: var(--surface-2);
+    color: var(--fg);
+  }
 }
 
 .chip-button .chip-text {
@@ -321,7 +347,6 @@ html.quick-window body {
 .label {
   font-size: var(--fs-1);
   font-weight: 600;
-  letter-spacing: 0.04em;
   color: var(--muted);
 }
 
@@ -334,11 +359,12 @@ html.quick-window body {
   background: var(--surface);
 }
 
+/* The page's 2px ring, inset on a field so it never meets a neighbour */
 .key-form input:focus,
 .answer input:focus {
-  outline: none;
+  outline: 2px solid var(--brand);
+  outline-offset: -1px;
   border-color: var(--accent);
-  box-shadow: 0 0 0 3px var(--accent-soft);
 }
 
 .actions {
@@ -420,8 +446,10 @@ html.quick-window body {
   text-align: left;
 }
 
-.panel-nav button:hover {
-  background: var(--surface-2);
+@media (hover: hover) {
+  .panel-nav button:hover {
+    background: var(--surface-2);
+  }
 }
 
 .panel-nav button.current {
@@ -571,8 +599,10 @@ html.quick-window body {
   text-align: left;
 }
 
-.menu button:hover {
-  background: var(--surface-2);
+@media (hover: hover) {
+  .menu button:hover {
+    background: var(--surface-2);
+  }
 }
 
 .menu .danger-item {
@@ -744,9 +774,11 @@ html.quick-window body {
   text-align: left;
 }
 
-.step-toggle:hover {
-  background: var(--surface-2);
-  color: var(--fg);
+@media (hover: hover) {
+  .step-toggle:hover {
+    background: var(--surface-2);
+    color: var(--fg);
+  }
 }
 
 .chev {
@@ -814,8 +846,10 @@ html.quick-window body {
   display: none;
 }
 
-.step summary:hover {
-  background: var(--surface-2);
+@media (hover: hover) {
+  .step summary:hover {
+    background: var(--surface-2);
+  }
 }
 
 .step-icon {
@@ -1207,9 +1241,11 @@ html.quick-window body {
   color: var(--muted);
 }
 
-.attach-button:hover:not(:disabled) {
-  background: var(--surface-2);
-  color: var(--fg);
+@media (hover: hover) {
+  .attach-button:hover:not(:disabled) {
+    background: var(--surface-2);
+    color: var(--fg);
+  }
 }
 
 .attach-button:disabled {
@@ -1312,6 +1348,7 @@ html.quick-window body {
 }
 
 .file-remove {
+  position: relative;
   display: inline-flex;
   flex: none;
   align-items: center;
@@ -1325,9 +1362,18 @@ html.quick-window body {
   color: var(--muted);
 }
 
-.file-remove:hover {
-  background: var(--line);
-  color: var(--fg);
+/* The circle stays small; the area that takes the press is 32px (44px by touch, below) */
+.file-remove::before {
+  content: "";
+  position: absolute;
+  inset: -5px;
+}
+
+@media (hover: hover) {
+  .file-remove:hover {
+    background: var(--line);
+    color: var(--fg);
+  }
 }
 
 .file-progress {
@@ -1336,14 +1382,17 @@ html.quick-window body {
   bottom: 0;
   left: 0;
   height: 3px;
+  overflow: hidden;
   background: var(--line);
 }
 
 .file-progress > span {
   display: block;
+  width: 100%;
   height: 100%;
   background: var(--accent);
-  transition: width 0.15s;
+  transform: translateX(-100%);
+  transition: transform 0.15s;
 }
 
 .staged-note {
@@ -1521,17 +1570,21 @@ html.quick-window body {
   font-size: var(--fs-1);
 }
 
-.copy-button:hover {
-  background: var(--code-bg);
-  color: var(--fg);
+@media (hover: hover) {
+  .copy-button:hover {
+    background: var(--code-bg);
+    color: var(--fg);
+  }
 }
 
 .copy-button.subtle {
   padding-left: 4px;
 }
 
-.copy-button.subtle:hover {
-  background: var(--surface-2);
+@media (hover: hover) {
+  .copy-button.subtle:hover {
+    background: var(--surface-2);
+  }
 }
 
 .answer-actions {
@@ -1542,9 +1595,14 @@ html.quick-window body {
   transition: opacity 0.12s ease;
 }
 
-.assistant-text:hover .answer-actions,
 .assistant-text:focus-within .answer-actions {
   opacity: 1;
+}
+
+@media (hover: hover) {
+  .assistant-text:hover .answer-actions {
+    opacity: 1;
+  }
 }
 
 @media (hover: none) {
@@ -1699,9 +1757,11 @@ html.quick-window body {
 
 .plan-bar > span {
   display: block;
+  width: 100%;
   height: 100%;
   background: var(--accent);
-  transition: width 0.25s ease;
+  transform: translateX(-100%);
+  transition: transform 0.25s ease;
 }
 
 .plan-list {
@@ -1791,8 +1851,10 @@ html.quick-window body {
   display: none;
 }
 
-.plan-summary summary:hover {
-  background: var(--surface-2);
+@media (hover: hover) {
+  .plan-summary summary:hover {
+    background: var(--surface-2);
+  }
 }
 
 .plan-summary[open] .chev {
@@ -1837,8 +1899,10 @@ html.quick-window body {
   cursor: zoom-in;
 }
 
-.screen-thumb:hover {
-  border-color: var(--accent);
+@media (hover: hover) {
+  .screen-thumb:hover {
+    border-color: var(--accent);
+  }
 }
 
 .screen-thumb.gone {
@@ -1880,9 +1944,11 @@ html.quick-window body {
   font-size: var(--fs-2);
 }
 
-.screen-more:hover {
-  color: var(--fg);
-  border-color: var(--accent);
+@media (hover: hover) {
+  .screen-more:hover {
+    color: var(--fg);
+    border-color: var(--accent);
+  }
 }
 
 .viewer {
@@ -1950,12 +2016,16 @@ html.quick-window body {
   color: var(--viewer-ink);
 }
 
-.viewer-nav:hover:not(:disabled) {
-  background: var(--viewer-button-hover);
+@media (hover: hover) {
+  .viewer-nav:hover:not(:disabled) {
+    background: var(--viewer-button-hover);
+  }
 }
 
 .viewer-nav:disabled {
-  opacity: 0.3;
+  background: var(--viewer-button-off);
+  color: var(--viewer-ink-off);
+  cursor: not-allowed;
 }
 
 .viewer-nav.prev {
@@ -2261,9 +2331,11 @@ button.rf-name {
   text-align: left;
 }
 
-button.rf-name:hover {
-  color: var(--accent);
-  text-decoration: underline;
+@media (hover: hover) {
+  button.rf-name:hover {
+    color: var(--accent);
+    text-decoration: underline;
+  }
 }
 
 .step-verb {
@@ -2286,9 +2358,11 @@ button.rf-name:hover {
   vertical-align: bottom;
 }
 
-.path-chip:hover {
-  border-color: var(--accent);
-  color: var(--accent);
+@media (hover: hover) {
+  .path-chip:hover {
+    border-color: var(--accent);
+    color: var(--accent);
+  }
 }
 
 button.file-chip.clickable,
@@ -2302,9 +2376,11 @@ button.sent-picture {
   padding: 0;
 }
 
-button.file-chip.clickable:hover,
-button.sent-picture:hover {
-  border-color: var(--accent);
+@media (hover: hover) {
+  button.file-chip.clickable:hover,
+  button.sent-picture:hover {
+    border-color: var(--accent);
+  }
 }
 
 @media (max-width: 760px) {
@@ -2371,7 +2447,23 @@ button.sent-picture:hover {
 .options-pop input:focus {
   outline: none;
   border-color: var(--accent);
-  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+/* The page's 2px ring, inset on a field so it never meets a neighbour */
+.panel-body select:focus-visible,
+.panel-body input:focus-visible,
+.panel-body textarea:focus-visible,
+.dialog select:focus-visible,
+.options-pop select:focus-visible,
+.options-pop input:focus-visible {
+  outline: 2px solid var(--brand);
+  outline-offset: -1px;
+}
+
+/* A checkbox, radio or switch takes it outside, like a button */
+.panel-body input:is([type="checkbox"], [type="radio"]):focus-visible,
+.options-pop input:is([type="checkbox"], [type="radio"]):focus-visible {
+  outline-offset: 2px;
 }
 
 [aria-invalid="true"] {
@@ -2492,10 +2584,11 @@ button.sent-picture:hover {
 }
 
 .switch-row input[role="switch"] {
+  --switch-w: 34px;
   appearance: none;
   position: relative;
   flex: none;
-  width: 34px;
+  width: var(--switch-w);
   height: 20px;
   border-radius: 999px;
   background: var(--line);
@@ -2513,7 +2606,7 @@ button.sent-picture:hover {
   border-radius: 50%;
   background: var(--surface);
   box-shadow: var(--elev-knob);
-  transition: left 0.15s;
+  transition: transform 0.15s;
 }
 
 .switch-row input[role="switch"]:checked {
@@ -2522,7 +2615,7 @@ button.sent-picture:hover {
 
 .switch-row input[role="switch"]:checked::after {
   /* At the right end whatever width a touch screen gives the switch. */
-  left: calc(100% - 18px);
+  transform: translateX(calc(var(--switch-w) - 20px));
 }
 
 .switch-row input:disabled,
@@ -2625,8 +2718,10 @@ button.sent-picture:hover {
   text-align: left;
 }
 
-.library-item:hover {
-  background: var(--surface-2);
+@media (hover: hover) {
+  .library-item:hover {
+    background: var(--surface-2);
+  }
 }
 
 .library-item.current {
@@ -3006,8 +3101,10 @@ button.sent-picture:hover {
   text-align: left;
 }
 
-.usage-task:hover {
-  background: var(--surface-2);
+@media (hover: hover) {
+  .usage-task:hover {
+    background: var(--surface-2);
+  }
 }
 
 .usage-task-title {
@@ -3185,8 +3282,10 @@ button.sent-picture:hover {
   text-align: left;
 }
 
-.shortcut-field:hover:not(:disabled) {
-  border-color: var(--muted);
+@media (hover: hover) {
+  .shortcut-field:hover:not(:disabled) {
+    border-color: var(--muted);
+  }
 }
 
 .shortcut-field.capturing {
@@ -3468,8 +3567,10 @@ html.quick-window body {
   color: var(--muted);
 }
 
-.conn-expand:hover {
-  background: var(--surface-2);
+@media (hover: hover) {
+  .conn-expand:hover {
+    background: var(--surface-2);
+  }
 }
 
 .conn-expand .icon {
@@ -3609,8 +3710,10 @@ code.wrap {
   border-radius: 6px;
 }
 
-.tool-list li:hover {
-  background: var(--surface-2);
+@media (hover: hover) {
+  .tool-list li:hover {
+    background: var(--surface-2);
+  }
 }
 
 .tool-list li.off .switch-name code {
@@ -3711,9 +3814,18 @@ code.wrap {
   background: var(--accent-soft);
 }
 
+/* Editing, the kind is fixed: the one chosen stays marked, the others go quiet */
 .conn-kind:disabled .kind-choice {
-  cursor: default;
-  opacity: 0.7;
+  cursor: not-allowed;
+}
+
+.conn-kind:disabled .kind-choice:not(.on) {
+  background: var(--soft);
+  color: var(--ink-3);
+}
+
+.conn-kind:disabled .kind-choice:not(.on) .kind-hint {
+  color: var(--ink-3);
 }
 
 .kind-choice input {
@@ -3964,7 +4076,7 @@ html {
   html,
   body {
     overscroll-behavior: none;
-    overflow-x: hidden;
+    overflow-x: clip;
   }
 
   .conv-scroll,
@@ -4059,6 +4171,15 @@ html {
   .switch-row input[type="checkbox"] {
     min-width: 44px;
     min-height: 28px;
+  }
+
+  .switch-row input[role="switch"] {
+    --switch-w: 44px;
+  }
+
+  /* Inside the chip's 44px: more room to the left, where the name is */
+  .file-remove::before {
+    inset: -11px -7px -11px -15px;
   }
 }
 

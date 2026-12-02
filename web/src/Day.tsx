@@ -363,7 +363,7 @@ function NowCard({ line, handlers }: { line: JobLine; handlers: JobHandlers }) {
       <p className="k-nowcard-title">{headline(line.view.title, 60)}</p>
       {progress && (
         <div className="k-bar" role="progressbar" aria-label="진행" aria-valuemin={0} aria-valuemax={progress.total} aria-valuenow={progress.finished}>
-          <i style={{ width: `${Math.round((progress.finished / progress.total) * 100)}%` }} />
+          <i style={{ transform: `translateX(${Math.round((progress.finished / progress.total) * 100) - 100}%)` }} />
         </div>
       )}
       <p className="k-nowcard-step">
@@ -607,7 +607,7 @@ export function SpendMeter({ usage, info, onOpen }: { usage: Usage | null; info:
       )}
       {usage && limit > 0 && (
         <span className="k-bar" role="meter" aria-label="하루 한도 중 오늘 쓴 몫" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(share * 100)}>
-          <i style={{ width: `${Math.max(share > 0 ? 2 : 0, Math.round(share * 100))}%` }} />
+          <i style={{ transform: `translateX(${Math.max(share > 0 ? 2 : 0, Math.round(share * 100)) - 100}%)` }} />
         </span>
       )}
     </button>
