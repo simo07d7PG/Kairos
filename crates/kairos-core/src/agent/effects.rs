@@ -21,7 +21,10 @@ use kairos_llm::ToolUse;
 use kairos_tools::{editor, files, mcp, mcp::McpSnapshot, memory, skills};
 use serde::{Deserialize, Serialize};
 
-use super::tools::{COMPUTER_TOOLSET, FOLLOW_UP_TOOL, REMEMBER_TOOL, SHELL_TOOL, WSL_TOOL};
+use super::tools::{
+    COMPUTER_TOOLSET, ERASE_HISTORY_TOOL, FOLLOW_UP_TOOL, REMEMBER_TOOL, SET_ADDRESS_TOOL,
+    SHELL_TOOL, WSL_TOOL,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -92,7 +95,9 @@ pub fn of(mcp: Option<&McpSnapshot>, tool: &ToolUse<'_>) -> Effect {
                 Effect::Read
             }
         }
-        FOLLOW_UP_TOOL | REMEMBER_TOOL => Effect::Own,
+        FOLLOW_UP_TOOL | REMEMBER_TOOL | SET_ADDRESS_TOOL => Effect::Own,
+        // Kept aside for a day, but the desk's session it resets does not come back.
+        ERASE_HISTORY_TOOL => Effect::Irreversible,
         // Reading, asking, planning, notifying, reporting, handing work to a job, searching
         // tools: nothing outside the conversation changes.
         _ => Effect::Read,
@@ -126,6 +131,8 @@ mod tests {
         );
         assert_eq!(of(None, &call(FOLLOW_UP_TOOL, &empty)), Effect::Own);
         assert_eq!(of(None, &call(REMEMBER_TOOL, &empty)), Effect::Own);
+        assert_eq!(of(None, &call(SET_ADDRESS_TOOL, &empty)), Effect::Own);
+        assert_eq!(of(None, &call(ERASE_HISTORY_TOOL, &empty)), Effect::Irreversible);
         assert_eq!(of(None, &call("recall", &empty)), Effect::Read);
         assert!(!Effect::Own.needs_report() && Effect::Reversible.needs_report());
         assert_eq!(serde_json::to_value(Effect::Irreversible).expect("json"), "irreversible");

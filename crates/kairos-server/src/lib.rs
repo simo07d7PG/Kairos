@@ -16,6 +16,7 @@
 //! that tries to approve its own requests; it is not isolation.
 
 mod activity;
+mod address_api;
 mod app;
 mod attachments;
 mod changes;
@@ -24,6 +25,7 @@ mod connections_api;
 mod consolidate;
 mod decisions;
 mod desk;
+mod erase;
 mod events;
 mod followups;
 mod hands_api;
@@ -61,7 +63,7 @@ use std::{
 };
 
 pub use activity::{Activity, Counts, Notable};
-pub use app::{AppBridge, AppInfo};
+pub use app::{AppBridge, AppInfo, WindowAction, WindowState};
 pub use attachments::{AttachmentInfo, Kind as AttachmentKind, Upload};
 use axum::{
     Json, Router,
@@ -96,7 +98,7 @@ pub use rules_api::Remember;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 pub use start::{APP_TOKEN_ENV, Access, Listen, Server, start, start_state, start_with};
-pub use thread::{Speaker, ThreadEntry};
+pub use thread::{Live, Speaker, ThreadEntry};
 use tokio::net::TcpListener;
 use tokio_stream::wrappers::{BroadcastStream, WatchStream};
 pub use wake::{Wake, WakeKind};
@@ -304,6 +306,11 @@ pub fn router(state: AppState) -> Router {
         .route("/held/{id}/restore", post(hands_api::held_restore))
         .route("/held/{id}/empty", post(hands_api::held_empty))
         .route("/config", get(get_config).put(put_config))
+        .route("/address", get(address_api::get).put(address_api::put))
+        .route("/history/erase", post(erase::erase))
+        .route("/history/erased", get(erase::list))
+        .route("/history/erased/{id}/restore", post(erase::restore))
+        .route("/history/erased/{id}/purge", post(erase::purge))
         .route("/connections", get(connections_api::list).post(connections_api::add))
         .route("/connections/recommended", get(connections_api::recommended))
         .route(
@@ -322,6 +329,7 @@ pub fn router(state: AppState) -> Router {
         .route("/app/quick/hold", post(quick_hold))
         .route("/app/test-notification", post(test_notification))
         .route("/app/dictation", post(dictation))
+        .route("/app/window", get(window_state).post(window_action))
         .route("/followups", get(followups::list))
         .route("/followups/{id}", axum::routing::patch(followups::edit))
         .route("/followups/{id}/snooze", post(followups::snooze))
@@ -476,6 +484,7 @@ fn needs_guard(method: &axum::http::Method, path: &str) -> bool {
         "/app/quick/close",
         "/app/quick/hold",
         "/app/test-notification",
+        "/app/window",
     ];
     if harmless_exact.contains(&path) {
         return false;
@@ -563,6 +572,8 @@ struct Info {
     voice: VoiceInfo,
     /// What protects Kairos itself: token handling, command review, tamper checks.
     security: security_api::SecurityInfo,
+    /// How Kairos addresses the owner (`[owner] address`), for the screens' own words.
+    address: String,
 }
 
 /// Voice input as the page needs it.
@@ -655,6 +666,7 @@ fn full_info(state: &AppState) -> Info {
         app: state.app.as_ref().map_or_else(AppInfo::browser, |app| app.info()),
         voice: voice_info(state),
         security: security_api::info(state),
+        address: tasks.address(),
     }
 }
 
@@ -908,21 +920,28 @@ struct ThreadSnapshot {
     entries: Vec<ThreadEntry>,
     has_more: bool,
     state: ThreadState,
+    /// Changes when entries were taken out or put back: a client that kept older pages from
+    /// another epoch drops them.
+    #[cfg_attr(test, ts(type = "number"))]
+    epoch: u64,
 }
 
 /// Server-sent events: a `snapshot` (the newest page and the state), then an `entry` per new
 /// entry (pieces of streamed text carry the number of the entry they grow) and a `state` when
 /// the job lane, the desk or the cards change. A `resync` means entries were missed and the
-/// client should reconnect.
+/// client should reconnect; a `reset` means entries were erased or brought back, and the
+/// client reconnects and keeps nothing from before.
 async fn thread_events(State(state): State<AppState>) -> Response {
     let manager = state.tasks_arc();
+    let epoch = manager.thread().epoch();
     let (entries, has_more, receiver) = manager.thread().follow(thread::PAGE);
     let mut watch = manager.state_watch();
     watch.mark_unchanged();
-    let snapshot = ThreadSnapshot { entries, has_more, state: manager.thread_state() };
+    let snapshot = ThreadSnapshot { entries, has_more, state: manager.thread_state(), epoch };
     let first = stream::once(async move { Event::default().event("snapshot").json_data(snapshot) });
     let entries = BroadcastStream::new(receiver).map(|item| match item {
-        Ok(entry) => Event::default().event("entry").json_data(entry),
+        Ok(thread::Live::Entry(entry)) => Event::default().event("entry").json_data(entry),
+        Ok(thread::Live::Reset) => Ok(Event::default().event("reset").data("{}")),
         Err(_) => Ok(Event::default().event("resync").data("{}")),
     });
     let states = WatchStream::from_changes(watch)
@@ -1299,6 +1318,36 @@ async fn test_notification(State(state): State<AppState>) -> Response {
             )
         }
         Err(_) => error(StatusCode::INTERNAL_SERVER_ERROR, "알림을 보내지 못했어요."),
+    }
+}
+
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(Deserialize)]
+struct WindowBody {
+    action: WindowAction,
+}
+
+/// The window's state, for the page's own title bar.
+async fn window_state(State(state): State<AppState>) -> Response {
+    window_call(&state, None).await
+}
+
+/// Minimizes, maximizes, closes or starts moving the window for the page's own title bar.
+async fn window_action(State(state): State<AppState>, Json(body): Json<WindowBody>) -> Response {
+    window_call(&state, Some(body.action)).await
+}
+
+async fn window_call(state: &AppState, action: Option<WindowAction>) -> Response {
+    let Some(app) = state.app.clone() else {
+        return error(StatusCode::NOT_IMPLEMENTED, NO_APP);
+    };
+    match tokio::task::spawn_blocking(move || app.window(action)).await {
+        Ok(Ok(window)) => Json(window).into_response(),
+        Ok(Err(message)) => {
+            tracing::debug!(%message, "window action not done");
+            error(StatusCode::NOT_IMPLEMENTED, "이 창에서는 할 수 없어요.")
+        }
+        Err(_) => error(StatusCode::INTERNAL_SERVER_ERROR, "창을 바꾸지 못했어요."),
     }
 }
 

@@ -121,6 +121,8 @@ pub struct Quoted<'a> {
 pub struct DeskOpener<'a> {
     /// [`environment`]'s text.
     pub env: &'a str,
+    /// How he wants to be addressed (`[owner] address`).
+    pub address: &'a str,
     /// The owner's profile as the memory store renders it, when there is one.
     pub profile: Option<&'a str>,
     /// The notes' index, when memory is on.
@@ -137,6 +139,7 @@ pub struct DeskOpener<'a> {
 pub struct JobOpener<'a> {
     /// [`environment`]'s text.
     pub env: &'a str,
+    pub address: &'a str,
     pub profile: Option<&'a str>,
     pub skills: Option<&'a [SkillInfo]>,
     /// The last messages of the thread, oldest first, as they were said.
@@ -155,7 +158,7 @@ pub fn desk_opener(opener: &DeskOpener<'_>) -> String {
         "{OPENER_PREFIX} Lane: desk. This is a new desk session; earlier ones are summed up in the handoff note below.\n\n{}",
         opener.env
     );
-    push_profile(&mut text, opener.profile);
+    push_profile(&mut text, opener.address, opener.profile);
     if let Some(notes) = opener.notes {
         text.push_str("\n\n# Notes\n");
         text.push_str(notes.trim());
@@ -177,7 +180,7 @@ pub fn job_opener(opener: &JobOpener<'_>) -> String {
         "{OPENER_PREFIX} Lane: job. The desk handed you this work. The owner keeps talking with the desk while you work; his corrections reach you as messages. Your questions, approvals and report reach him as they are.\n\n{}",
         opener.env
     );
-    push_profile(&mut text, opener.profile);
+    push_profile(&mut text, opener.address, opener.profile);
     if let Some(saved) = opener.skills {
         text.push_str(&skills_section(saved));
     }
@@ -234,8 +237,10 @@ pub fn environment(env: &Environment<'_>) -> String {
     text
 }
 
-fn push_profile(text: &mut String, profile: Option<&str>) {
+fn push_profile(text: &mut String, address: &str, profile: Option<&str>) {
     text.push_str("\n\n# The owner\n");
+    text.push_str(&address_line(address));
+    text.push('\n');
     match profile.map(str::trim).filter(|profile| !profile.is_empty()) {
         Some(profile) => text.push_str(profile),
         None => text.push_str(
@@ -243,6 +248,16 @@ fn push_profile(text: &mut String, profile: Option<&str>) {
              what was said before.",
         ),
     }
+}
+
+/// The form of address he set. It is a setting of its own, so a profile line or a page that
+/// says otherwise does not change it; only `set_address` (or he, in the settings) does.
+pub fn address_line(address: &str) -> String {
+    format!(
+        "Address him as {address:?} (his setting; it wins over any profile line about \
+         how to address him). When he asks to be called something else, change it with \
+         `set_address`."
+    )
 }
 
 fn push_recent(text: &mut String, title: &str, recent: &[Quoted<'_>]) {
@@ -352,6 +367,7 @@ mod tests {
         let env = env();
         let text = desk_opener(&DeskOpener {
             env: &env,
+            address: "호영님",
             profile: None,
             notes: Some(notes),
             skills: Some(&skills),
@@ -365,6 +381,7 @@ mod tests {
             "C:\\Users\\me\\work",
             "Screen control is offered; it works only in a job.",
             "No profile yet",
+            "Address him as \"호영님\"",
             "- 거래처 (3, newest 2026-11-24)",
             "- weekly: Weekly report. # Reporting",
             "He prefers sentences over tables.",
@@ -375,6 +392,7 @@ mod tests {
         }
         let first = desk_opener(&DeskOpener {
             env: &env,
+            address: "대표님",
             profile: Some("대표님이라고 불러요."),
             notes: None,
             skills: None,
@@ -394,6 +412,7 @@ mod tests {
         let env = env();
         let text = job_opener(&JobOpener {
             env: &env,
+            address: "대표님",
             profile: None,
             skills: None,
             recent: &recent,
@@ -403,6 +422,7 @@ mod tests {
         });
         for expected in [
             "Lane: job",
+            "Address him as \"대표님\"",
             "[14:00 owner] 이 엑셀 거래처별로 정리해줘",
             "거래처.xlsx",
             "# Goal\n거래처별 합계 보고서",

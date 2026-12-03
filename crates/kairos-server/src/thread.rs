@@ -4,15 +4,20 @@
 //! The thread is what the owner sees, not what the model reads: a desk session holds its own
 //! messages and opens from a handoff note and the last few thread messages. Jobs draw their
 //! questions, approvals and reports in here as they are; their steps stay in their own log.
-//! Lines are only ever appended, and each line is synced before anyone is told about it, so a
-//! killed process loses no message. The text the desk streams is kept open while it grows and
-//! written as one entry when it ends.
+//! Lines are appended, and each line is synced before anyone is told about it, so a killed
+//! process loses no message. The text the desk streams is kept open while it grows and written
+//! as one entry when it ends. Only the owner's erase (`erase.rs`) takes entries out: the month
+//! files it touches are rewritten whole, and followers are told to load the thread again.
 
 use std::{
+    collections::{BTreeMap, BTreeSet},
     fs,
     io::Write,
     path::{Path, PathBuf},
-    sync::{Mutex, MutexGuard, PoisonError},
+    sync::{
+        Mutex, MutexGuard, PoisonError,
+        atomic::{AtomicU64, Ordering},
+    },
 };
 
 use kairos_core::{clock::Clock, recall};
@@ -70,6 +75,15 @@ struct RecallIndex {
     docs: Vec<std::sync::Arc<recall::Indexed>>,
 }
 
+/// What followers hear.
+#[derive(Debug, Clone)]
+pub enum Live {
+    /// A new entry, or a piece of the streamed text of an entry.
+    Entry(Box<ThreadEntry>),
+    /// Entries were taken out or put back: what a follower has may be stale.
+    Reset,
+}
+
 struct Inner {
     entries: Vec<ThreadEntry>,
     /// The text or thinking the desk is streaming; written when it ends.
@@ -83,7 +97,11 @@ pub struct ThreadStore {
     /// The written entries in words, their terms counted once, for the recall of every message:
     /// the thread only grows, so only new entries are indexed (`docs` grows with it).
     index: Mutex<RecallIndex>,
-    live: broadcast::Sender<ThreadEntry>,
+    live: broadcast::Sender<Live>,
+    /// Changes whenever entries are taken out or put back, so a client that reconnects knows
+    /// the pages it kept may be stale. It starts from the process's start time, so it changes
+    /// across restarts too.
+    epoch: AtomicU64,
     /// Where an entry's time comes from: the toolbox's clock, fixed in tests.
     clock: Clock,
 }
@@ -122,8 +140,14 @@ impl ThreadStore {
             inner: Mutex::new(Inner { entries, open: None, next }),
             index: Mutex::new(RecallIndex::default()),
             live: broadcast::channel(LIVE_BUFFER).0,
+            epoch: AtomicU64::new(process_epoch()),
             clock,
         }
+    }
+
+    /// See [`ThreadStore::epoch`]'s field.
+    pub fn epoch(&self) -> u64 {
+        self.epoch.load(Ordering::Acquire)
     }
 
     pub fn dir(&self) -> &Path {
@@ -134,11 +158,16 @@ impl ThreadStore {
         self.inner.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn write(&self, entry: &ThreadEntry) {
-        let month = chrono::DateTime::parse_from_rfc3339(&entry.at)
+    /// The month file an entry is kept in.
+    fn month_of(&self, entry: &ThreadEntry) -> String {
+        chrono::DateTime::parse_from_rfc3339(&entry.at)
             .unwrap_or_else(|_| self.clock.now())
             .format("%Y-%m")
-            .to_string();
+            .to_string()
+    }
+
+    fn write(&self, entry: &ThreadEntry) {
+        let month = self.month_of(entry);
         let path = self.dir.join(format!("{month}.jsonl"));
         let written = fs::create_dir_all(&self.dir).and_then(|()| {
             let mut line = serde_json::to_string(entry).map_err(std::io::Error::other)?;
@@ -182,7 +211,7 @@ impl ThreadStore {
                     let piece = ThreadEntry { event, ..open.clone() };
                     let seq = piece.seq;
                     drop(inner);
-                    let _ = self.live.send(piece);
+                    let _ = self.live.send(Live::Entry(Box::new(piece)));
                     return Some(seq);
                 }
                 self.close_open(&mut inner);
@@ -209,8 +238,89 @@ impl ThreadStore {
         };
         let seq = entry.seq;
         drop(inner);
-        let _ = self.live.send(entry);
+        let _ = self.live.send(Live::Entry(Box::new(entry)));
         Some(seq)
+    }
+
+    /// Takes the entries numbered `seqs` out of the thread and its files, and returns them,
+    /// oldest first. The month files they were in are rewritten whole, through a temporary
+    /// file; one left empty is removed. Followers are told to load the thread again.
+    pub fn remove(&self, seqs: &BTreeSet<u64>) -> std::io::Result<Vec<ThreadEntry>> {
+        let mut inner = self.lock();
+        self.close_open(&mut inner);
+        let (removed, kept): (Vec<ThreadEntry>, Vec<ThreadEntry>) =
+            std::mem::take(&mut inner.entries).into_iter().partition(|e| seqs.contains(&e.seq));
+        inner.entries = kept;
+        let months: BTreeSet<String> = removed.iter().map(|entry| self.month_of(entry)).collect();
+        let written = self.rewrite_months(&inner, &months);
+        if written.is_err() {
+            // Nothing is taken out unless the files say so too.
+            inner.entries.extend(removed);
+            inner.entries.sort_by_key(|entry| entry.seq);
+            return written.map(|()| Vec::new());
+        }
+        drop(inner);
+        self.changed();
+        Ok(removed)
+    }
+
+    /// Puts entries taken out by [`ThreadStore::remove`] back, under their own numbers.
+    pub fn restore(&self, entries: Vec<ThreadEntry>) -> std::io::Result<usize> {
+        let mut inner = self.lock();
+        self.close_open(&mut inner);
+        let known: BTreeSet<u64> = inner.entries.iter().map(|entry| entry.seq).collect();
+        let fresh: Vec<ThreadEntry> =
+            entries.into_iter().filter(|entry| !known.contains(&entry.seq)).collect();
+        let count = fresh.len();
+        let months: BTreeSet<String> = fresh.iter().map(|entry| self.month_of(entry)).collect();
+        let next = fresh.iter().map(|entry| entry.seq + 1).max().unwrap_or(0);
+        inner.entries.extend(fresh);
+        inner.entries.sort_by_key(|entry| entry.seq);
+        inner.next = inner.next.max(next);
+        self.rewrite_months(&inner, &months)?;
+        drop(inner);
+        self.changed();
+        Ok(count)
+    }
+
+    /// Writes the files of `months` from the entries in memory. Called under the lock.
+    fn rewrite_months(&self, inner: &Inner, months: &BTreeSet<String>) -> std::io::Result<()> {
+        let mut texts: BTreeMap<&str, String> =
+            months.iter().map(|month| (month.as_str(), String::new())).collect();
+        for entry in &inner.entries {
+            let month = self.month_of(entry);
+            if let Some(text) = texts.get_mut(month.as_str()) {
+                text.push_str(&serde_json::to_string(entry).map_err(std::io::Error::other)?);
+                text.push('\n');
+            }
+        }
+        fs::create_dir_all(&self.dir)?;
+        for (month, text) in texts {
+            let path = self.dir.join(format!("{month}.jsonl"));
+            if text.is_empty() {
+                match fs::remove_file(&path) {
+                    Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                        return Err(error);
+                    }
+                    _ => continue,
+                }
+            }
+            let temporary = path.with_extension("jsonl.tmp");
+            let mut file = fs::File::create(&temporary)?;
+            file.write_all(text.as_bytes())?;
+            file.sync_data()?;
+            drop(file);
+            fs::rename(&temporary, &path)?;
+        }
+        Ok(())
+    }
+
+    /// After entries were taken out or put back: the recall index starts over and followers
+    /// load the thread again.
+    fn changed(&self) {
+        *self.index.lock().unwrap_or_else(PoisonError::into_inner) = RecallIndex::default();
+        self.epoch.fetch_add(1, Ordering::AcqRel);
+        let _ = self.live.send(Live::Reset);
     }
 
     /// The number the next entry gets.
@@ -245,10 +355,7 @@ impl ThreadStore {
     }
 
     /// The newest page and a receiver for what comes after it, with nothing lost or repeated.
-    pub fn follow(
-        &self,
-        limit: usize,
-    ) -> (Vec<ThreadEntry>, bool, broadcast::Receiver<ThreadEntry>) {
+    pub fn follow(&self, limit: usize) -> (Vec<ThreadEntry>, bool, broadcast::Receiver<Live>) {
         let inner = self.lock();
         let (entries, more) = window_of(&inner, None, limit);
         let receiver = self.live.subscribe();
@@ -353,6 +460,18 @@ impl ThreadStore {
     }
 }
 
+/// A starting epoch that differs between runs of the process.
+fn process_epoch() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(1, |since| since.as_millis() as u64)
+}
+
+/// Whether an entry is something said (his words, Kairos's words, a report, a question).
+pub(crate) fn is_said(entry: &ThreadEntry) -> bool {
+    said_of(entry).is_some()
+}
+
 fn window_of(inner: &Inner, before: Option<u64>, limit: usize) -> (Vec<ThreadEntry>, bool) {
     let mut all: Vec<&ThreadEntry> = inner.entries.iter().chain(inner.open.iter()).collect();
     if let Some(before) = before {
@@ -452,7 +571,12 @@ mod tests {
         thread.append(Speaker::Desk, None, TaskEvent::Text { text: "안녕".to_owned() });
         thread.append(Speaker::Desk, None, TaskEvent::Text { text: "하세요".to_owned() });
         assert_eq!(thread.append(Speaker::Desk, None, TaskEvent::TurnStarted { turn: 1 }), None);
-        let pieces: Vec<ThreadEntry> = (0..3).map(|_| live.try_recv().expect("live")).collect();
+        let pieces: Vec<ThreadEntry> = (0..3)
+            .map(|_| match live.try_recv().expect("live") {
+                Live::Entry(entry) => *entry,
+                Live::Reset => panic!("nothing was taken out"),
+            })
+            .collect();
         assert_eq!(pieces[1].seq, 2);
         assert_eq!(pieces[2].seq, 2, "a piece of the open text keeps its number");
         // Not yet on disk: a reload sees the owner's message only.
@@ -481,6 +605,37 @@ mod tests {
             docs.iter().map(|d| d.cite.as_str()).collect::<Vec<_>>(),
             ["thread #1, owner", "thread #2, Kairos", "thread #3, owner"]
         );
+    }
+
+    #[test]
+    fn entries_taken_out_leave_their_files_and_come_back_under_their_numbers() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let thread = ThreadStore::load(dir.path(), kairos_core::testing::clock());
+        for text in ["하나", "둘", "셋"] {
+            thread.append(Speaker::Owner, None, said(text));
+        }
+        assert_eq!(thread.indexed(None).len(), 3);
+        let epoch = thread.epoch();
+        let (_, _, mut live) = thread.follow(10);
+        let removed = thread.remove(&BTreeSet::from([2])).expect("removed");
+        assert_eq!(removed.iter().map(|e| e.seq).collect::<Vec<_>>(), [2]);
+        assert!(matches!(live.try_recv(), Ok(Live::Reset)), "followers reload");
+        assert_ne!(thread.epoch(), epoch);
+        assert_eq!(thread.indexed(None).len(), 2, "the index starts over");
+        let reloaded = ThreadStore::load(dir.path(), kairos_core::testing::clock());
+        assert_eq!(reloaded.all().iter().map(|e| e.seq).collect::<Vec<_>>(), [1, 3]);
+        // A month left empty has no file.
+        let all: BTreeSet<u64> = [1, 3].into();
+        let month = dir.path().join(DIR).join("2026-11.jsonl");
+        thread.remove(&all).expect("removed");
+        assert!(!month.exists());
+        assert_eq!(thread.append(Speaker::Owner, None, said("넷")), Some(4), "numbers go on");
+
+        let mut back = removed;
+        back.extend(ThreadStore::load(dir.path(), kairos_core::testing::clock()).all());
+        assert_eq!(thread.restore(back).expect("restored"), 1, "4 is there already");
+        let reloaded = ThreadStore::load(dir.path(), kairos_core::testing::clock());
+        assert_eq!(reloaded.all().iter().map(|e| e.seq).collect::<Vec<_>>(), [2, 4]);
     }
 
     #[test]

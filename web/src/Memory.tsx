@@ -5,6 +5,7 @@
 // an earlier version; the procedures open their editor here.
 
 import { useCallback, useEffect, useState } from "react";
+import { useAddress } from "./address";
 import { AuthError, api } from "./api";
 import { CardHead } from "./Cards";
 import { formatDateTime } from "./format";
@@ -290,6 +291,7 @@ function JournalDayRow({ day, count, onAuthError }: { day: string; count: number
 }
 
 export function Memory({ info, onAuthError }: { info: Info | null; onAuthError: () => void }) {
+  const address = useAddress();
   const [view, setView] = useState<MemoryView | null>(null);
   const [skills, setSkills] = useState<Skill[] | null>(null);
   const [editingSkills, setEditingSkills] = useState(false);
@@ -345,7 +347,7 @@ export function Memory({ info, onAuthError }: { info: Info | null; onAuthError: 
         <section className="k-mem-section" aria-labelledby="k-mem-profile">
           <div className="k-section-head">
             <h2 id="k-mem-profile" className="k-label">
-              대표님에 대해 {view && <span className="num">{profile.length}</span>}
+              {address}에 대해 {view && <span className="num">{profile.length}</span>}
             </h2>
             {view && profile.length > 0 && (
               <small className="k-meta num" title="세션마다 처음에 읽는 분량이에요">
@@ -356,7 +358,7 @@ export function Memory({ info, onAuthError }: { info: Info | null; onAuthError: 
           {view === null ? (
             <LinesSkeleton rows={2} />
           ) : profile.length === 0 ? (
-            <p className="k-empty">아직 없어요. 부르는 말, 하시는 일, 보고 방식 같은 걸 말씀해 주시면 적어 둘게요.</p>
+            <p className="k-empty">아직 없어요. 하시는 일, 자주 연락하는 사람, 보고 방식 같은 걸 말씀해 주시면 적어 둘게요.</p>
           ) : (
             Object.keys(SECTION_LABEL)
               .filter((section) => profile.some((line) => line.section === section))

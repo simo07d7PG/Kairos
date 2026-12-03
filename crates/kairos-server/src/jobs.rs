@@ -646,7 +646,7 @@ impl TaskManager {
         (self.client)().is_ok()
     }
 
-    fn tasks(&self) -> MutexGuard<'_, Vec<Arc<TaskEntry>>> {
+    pub(crate) fn tasks(&self) -> MutexGuard<'_, Vec<Arc<TaskEntry>>> {
         self.tasks.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
@@ -1304,8 +1304,10 @@ impl TaskManager {
         let paths: Vec<String> = files.iter().map(|file| file.path.display().to_string()).collect();
         let profile = toolbox.memory.as_ref().and_then(|_| self.memory().opener());
         let skills = agent::trusted_skills(toolbox);
+        let address = self.address();
         let opener = prompt::job_opener(&prompt::JobOpener {
             env: &env,
+            address: &address,
             profile: profile.as_deref(),
             skills: skills.as_deref(),
             recent: &quoted,
@@ -1635,16 +1637,21 @@ impl TaskManager {
         let settings = self.settings_for(lane);
         let toolbox = self.toolbox();
         let task = owner_job(&card);
-        let ran = agent::run_approved(
-            &settings,
-            &toolbox,
-            &self.dirs,
-            &workdir,
-            tool,
-            input,
-            task.as_deref(),
-        )
-        .await;
+        // An erase is the host's own act, not a command or a connected tool.
+        let ran = if tool == agent::ERASE_HISTORY_TOOL {
+            self.run_erase_card(card.id, input).await
+        } else {
+            agent::run_approved(
+                &settings,
+                &toolbox,
+                &self.dirs,
+                &workdir,
+                tool,
+                input,
+                task.as_deref(),
+            )
+            .await
+        };
         let (ok, output) = (ran.ok, ran.output);
         for change in ran.tampers {
             let event = TaskEvent::Tamper {

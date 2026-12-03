@@ -5,6 +5,7 @@
 // from the server's thread and state.
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { AddressContext, DEFAULT_ADDRESS } from "./address";
 import { ApiError, AuthError, api, clearToken, initToken } from "./api";
 import { useBlockStrayDrops } from "./Attachments";
 import { Composer } from "./Composer";
@@ -23,6 +24,7 @@ import { effectiveTheme, toggleTheme, type Theme } from "./shell";
 import { RailSkeleton, ThreadSkeleton } from "./Skeleton";
 import { won } from "./Spend";
 import { Thread, type QueuedWords, type ThreadActions } from "./Thread";
+import { Frame } from "./TitleBar";
 import {
   appointments,
   cardAnchor,
@@ -71,14 +73,20 @@ export function App() {
   }, []);
   if (!token) {
     return (
-      <main className="k-gate">
-        <Mark size={56} />
-        <h1>Kairos</h1>
-        <p>이 화면을 열려면 접근 토큰이 필요해요. PC에서 Kairos를 열거나, `kairos serve`가 알려 준 링크로 다시 열어 주세요.</p>
-      </main>
+      <Frame>
+        <main className="k-gate">
+          <Mark size={56} />
+          <h1>Kairos</h1>
+          <p>이 화면을 열려면 접근 토큰이 필요해요. PC에서 Kairos를 열거나, `kairos serve`가 알려 준 링크로 다시 열어 주세요.</p>
+        </main>
+      </Frame>
     );
   }
-  return <Shell onAuthError={onAuthError} />;
+  return (
+    <Frame>
+      <Shell onAuthError={onAuthError} />
+    </Frame>
+  );
 }
 
 function Shell({ onAuthError }: { onAuthError: () => void }) {
@@ -367,13 +375,29 @@ function Shell({ onAuthError }: { onAuthError: () => void }) {
 
   const openSettings = (page: SettingsPage | null) => setSettings({ page });
 
-  const undoFromToast = (key: string) => {
+  const undoFromToast = (shown: Toast) => {
     setToast(null);
-    api.undo(key).then(
-      () => setToast({ id: Date.now(), text: "되돌렸어요. 자세한 건 카드에 있어요.", undoKey: null }),
-      fail,
-    );
+    if (shown.restore) {
+      api.restoreErased(shown.restore).then(() => {
+        setToast({ id: Date.now(), text: "되살렸어요.", undoKey: null });
+        void refresh();
+      }, fail);
+    } else if (shown.undoKey) {
+      api.undo(shown.undoKey).then(
+        () => setToast({ id: Date.now(), text: "되돌렸어요. 자세한 건 카드에 있어요.", undoKey: null }),
+        fail,
+      );
+    }
   };
+
+  /** Erases messages or an ended job; the toast can bring them back for a while. */
+  const eraseFromView = (body: { messages?: number[]; jobs?: string[] }, text: string) =>
+    run(() =>
+      api.eraseHistory(body).then((erased) => {
+        setToast({ id: Date.now(), text, undoKey: null, restore: erased.id });
+        void refresh();
+      }),
+    );
 
   const actions: ThreadActions = {
     approve: (id, approved, choice) => run(() => api.approve(id, approved, choice)),
@@ -405,6 +429,8 @@ function Shell({ onAuthError }: { onAuthError: () => void }) {
     },
     openConnections: () => openSettings("connections"),
     openBudget: () => setSettings({ page: "budget", limit: "per_task" }),
+    erase: (seq) => eraseFromView({ messages: [seq] }, "지웠어요."),
+    setAddress: (address) => run(() => api.saveAddress(address).then(() => refresh())),
   };
 
   const promiseActions: PromiseActions = {
@@ -442,6 +468,10 @@ function Shell({ onAuthError }: { onAuthError: () => void }) {
       dataDir={info?.data_dir ?? null}
       onClose={() => setOpen(null)}
       onStop={(id) => run(() => api.stop(id))}
+      onErase={(id) => {
+        setOpen(null);
+        eraseFromView({ jobs: [id] }, "일 기록을 지웠어요.");
+      }}
       onAuthError={onAuthError}
       onPreview={(taskId, target) => setPreview({ taskId, target })}
       onOpenScreen={(taskId, file, files) => setViewer({ taskId, files, start: file })}
@@ -557,104 +587,109 @@ function Shell({ onAuthError }: { onAuthError: () => void }) {
 
   // The first run: no key and nothing said yet. One field in the middle, nothing else around it.
   const noKey = info !== null && !info.api_key;
+  const address = info?.address || DEFAULT_ADDRESS;
   if (noKey && thread.loaded && messages.length === 0) {
     return (
-      <div className="k-app is-first">
-        <div className="k-first-tools">
-          {themeButton}
-          <button type="button" className="k-icon-btn" onClick={() => openSettings(null)} aria-label="설정 열기" title="설정">
-            <Icon name="gear" size={19} />
-          </button>
+      <AddressContext.Provider value={address}>
+        <div className="k-app is-first">
+          <div className="k-first-tools">
+            {themeButton}
+            <button type="button" className="k-icon-btn" onClick={() => openSettings(null)} aria-label="설정 열기" title="설정">
+              <Icon name="gear" size={19} />
+            </button>
+          </div>
+          <FirstRun info={info} onChanged={() => void refresh()} />
+          {settingsPanel}
         </div>
-        <FirstRun info={info} onChanged={() => void refresh()} />
-        {settingsPanel}
-      </div>
+      </AddressContext.Provider>
     );
   }
 
   return (
-    <div className={`k-app is-${layout}`}>
-      {phone ? (
-        <header className="k-phead">
-          <Presence presence={presence} compact />
-        </header>
-      ) : (
-        <aside className="k-rail" aria-label="오늘">
-          <Presence presence={presence} />
-          <DayHead now={now} />
-          <div className="k-rail-day">{timeline}</div>
-          <footer className="k-rail-foot">
-            {spend}
-            <div className="k-rail-btns">
-              <button type="button" className="k-rail-btn" onClick={() => openSettings(null)}>
-                <Icon name="gear" size={16} />
-                설정
-              </button>
-              {themeButton}
-            </div>
-          </footer>
-        </aside>
-      )}
+    <AddressContext.Provider value={address}>
+      <div className={`k-app is-${layout}`}>
+        {phone ? (
+          <header className="k-phead">
+            <Presence presence={presence} compact />
+          </header>
+        ) : (
+          <aside className="k-rail" aria-label="오늘">
+            <Presence presence={presence} />
+            <DayHead now={now} />
+            <div className="k-rail-day">{timeline}</div>
+            <footer className="k-rail-foot">
+              {spend}
+              <div className="k-rail-btns">
+                <button type="button" className="k-rail-btn" onClick={() => openSettings(null)}>
+                  <Icon name="gear" size={16} />
+                  설정
+                </button>
+                {themeButton}
+              </div>
+            </footer>
+          </aside>
+        )}
 
-      <main className="k-main">
-        {!phone && (
-          <header className="k-main-head">
-            <nav className="k-seg" role="tablist" aria-label="보기">
-              {views.map(([id, label]) => (
-                <button key={id} type="button" role="tab" aria-selected={shown === id} onClick={() => setView(id)}>
-                  {label}
+        <main className="k-main">
+          {!phone && (
+            <header className="k-main-head">
+              <nav className="k-seg" role="tablist" aria-label="보기">
+                {views.map(([id, label]) => (
+                  <button key={id} type="button" role="tab" aria-selected={shown === id} onClick={() => setView(id)}>
+                    {label}
+                  </button>
+                ))}
+              </nav>
+              <button type="button" className="k-icon-btn" onClick={() => openSettings(null)} aria-label="설정 열기" title="설정">
+                <Icon name="gear" size={19} />
+              </button>
+            </header>
+          )}
+          {offline && <OfflineBanner onRetry={thread.reconnect} />}
+          {!offline && noKey && <KeyBanner onOpen={() => openSettings("key")} />}
+          <div className="k-view" key={shown}>
+            {shown === "talk" && talk}
+            {shown === "today" && (
+              <div className="k-day-page">
+                <DayHead now={now} />
+                {timeline}
+                <footer className="k-day-foot">
+                  {spend}
+                  {themeButton}
+                </footer>
+              </div>
+            )}
+            {shown === "memory" && <Memory info={info} onAuthError={onAuthError} />}
+          </div>
+          {toast && withComposer && <ToastView toast={toast} onDone={() => setToast(null)} onUndo={undoFromToast} />}
+          {withComposer && <Tray needs={needs} short={phone} onJump={jumpTo} />}
+          {withComposer && bottom}
+          {phone && (
+            <nav className="k-tabbar" aria-label="보기">
+              {views.map(([id, label, icon]) => (
+                <button key={id} type="button" aria-current={shown === id ? "page" : undefined} onClick={() => setView(id)}>
+                  <Icon name={icon} size={22} />
+                  <span>{label}</span>
+                  {id === "today" && needs.length > 0 && <i className="k-tab-dot" aria-label={`확인 ${needs.length}개`} />}
                 </button>
               ))}
-            </nav>
-            <button type="button" className="k-icon-btn" onClick={() => openSettings(null)} aria-label="설정 열기" title="설정">
-              <Icon name="gear" size={19} />
-            </button>
-          </header>
-        )}
-        {offline && <OfflineBanner onRetry={thread.reconnect} />}
-        {!offline && noKey && <KeyBanner onOpen={() => openSettings("key")} />}
-        <div className="k-view" key={shown}>
-          {shown === "talk" && talk}
-          {shown === "today" && (
-            <div className="k-day-page">
-              <DayHead now={now} />
-              {timeline}
-              <footer className="k-day-foot">
-                {spend}
-                {themeButton}
-              </footer>
-            </div>
-          )}
-          {shown === "memory" && <Memory info={info} onAuthError={onAuthError} />}
-        </div>
-        {toast && withComposer && <ToastView toast={toast} onDone={() => setToast(null)} onUndo={undoFromToast} />}
-        {withComposer && <Tray needs={needs} short={phone} onJump={jumpTo} />}
-        {withComposer && bottom}
-        {phone && (
-          <nav className="k-tabbar" aria-label="보기">
-            {views.map(([id, label, icon]) => (
-              <button key={id} type="button" aria-current={shown === id ? "page" : undefined} onClick={() => setView(id)}>
-                <Icon name={icon} size={22} />
-                <span>{label}</span>
-                {id === "today" && needs.length > 0 && <i className="k-tab-dot" aria-label={`확인 ${needs.length}개`} />}
+              <button type="button" onClick={() => openSettings(null)}>
+                <Icon name="gear" size={22} />
+                <span>설정</span>
               </button>
-            ))}
-            <button type="button" onClick={() => openSettings(null)}>
-              <Icon name="gear" size={22} />
-              <span>설정</span>
-            </button>
-          </nav>
-        )}
-      </main>
+            </nav>
+          )}
+        </main>
 
-      {settingsPanel}
-      {preview && (
-        <div className="k-preview">
-          <PreviewPanel taskId={preview.taskId} target={preview.target} onClose={() => setPreview(null)} />
-        </div>
-      )}
-      {viewer && <ScreenViewer taskId={viewer.taskId} files={viewer.files} start={viewer.start} onClose={() => setViewer(null)} />}
-    </div>
+        {settingsPanel}
+        {preview && (
+          <div className="k-preview">
+            <PreviewPanel taskId={preview.taskId} target={preview.target} onClose={() => setPreview(null)} />
+          </div>
+        )}
+        {viewer && <ScreenViewer taskId={viewer.taskId} files={viewer.files} start={viewer.start} onClose={() => setViewer(null)} />}
+      </div>
+    </AddressContext.Provider>
   );
 }
 
@@ -663,13 +698,15 @@ interface Toast {
   text: string;
   /** The changes 되돌리기 takes back; none for a plain note. */
   undoKey: string | null;
+  /** An erase 되돌리기 brings back. */
+  restore?: string;
 }
 
 const TOAST_MS = 5000;
 
 /** A few seconds at the bottom centre: what just happened, and 되돌리기 when it can be. It waits
  *  while the pointer or the focus is on it. */
-function ToastView({ toast, onDone, onUndo }: { toast: Toast; onDone: () => void; onUndo: (key: string) => void }) {
+function ToastView({ toast, onDone, onUndo }: { toast: Toast; onDone: () => void; onUndo: (toast: Toast) => void }) {
   const [held, setHeld] = useState(false);
   const done = useRef(onDone);
   done.current = onDone;
@@ -690,8 +727,8 @@ function ToastView({ toast, onDone, onUndo }: { toast: Toast; onDone: () => void
         onBlur={() => setHeld(false)}
       >
         <span>{toast.text}</span>
-        {toast.undoKey && (
-          <button type="button" onClick={() => toast.undoKey && onUndo(toast.undoKey)}>
+        {(toast.undoKey || toast.restore) && (
+          <button type="button" onClick={() => onUndo(toast)}>
             되돌리기
           </button>
         )}

@@ -257,6 +257,7 @@ impl TaskManager {
     pub async fn followup_tick(&self, now: DateTime<Utc>) {
         let _one_at_a_time = self.scheduler_lock().lock().await;
         self.expire_due();
+        self.sweep_erased();
         if !self.followups_trusted() {
             return;
         }

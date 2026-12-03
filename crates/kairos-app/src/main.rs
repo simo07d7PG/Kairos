@@ -5,8 +5,11 @@
 //! in the link, as a browser would. The token is made at launch and kept only
 //! in memory (and in that link): no file holds it. The page is an external origin, and no
 //! capability grants it Tauri APIs, so it can only use the HTTP API. What the
-//! page needs from the app (quit, closing the quick-entry window) goes through
-//! token-protected endpoints that call into [`shell::Shell`].
+//! page needs from the app (quit, closing the quick-entry window, the buttons of its own
+//! title bar) goes through token-protected endpoints that call into [`shell::Shell`].
+//!
+//! On Windows the main window has no system frame: the page draws the title bar, and an
+//! initialization script tells it to. Resizing, snapping and the shadow stay with Windows.
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
@@ -42,6 +45,11 @@ const SELFTEST_INDICATOR_ENV: &str = "KAIROS_SELFTEST_INDICATOR";
 /// How long quitting waits for the server to stop before the app exits anyway. The server
 /// stops in milliseconds; this only keeps a fault there from leaving a hidden process behind.
 const SERVER_STOP_LIMIT: Duration = Duration::from_secs(5);
+/// The main window drops the system frame and the page draws its own title bar.
+/// Elsewhere the system's frame looks right and stays.
+pub(crate) const CUSTOM_FRAME: bool = cfg!(windows);
+/// Read by the page before it renders, so the title bar is there from the first frame.
+const FRAME_SCRIPT: &str = "window.__KAIROS_FRAME__ = \"custom\";";
 
 type SharedServer = Arc<Mutex<Option<Server>>>;
 
@@ -176,6 +184,7 @@ fn run_app(runtime: Option<tokio::runtime::Runtime>, boot: Result<Boot, String>)
                             *setup_server.lock().unwrap_or_else(|e| e.into_inner()) = Some(started);
                             if let Err(error) = navigate(&window, &url) {
                                 tracing::error!(%error, "cannot open the UI");
+                                keep_system_frame(&window);
                             }
                         }
                         Err(error) => {
@@ -258,8 +267,13 @@ fn open_window(
         .visible(visible)
         // Without this WebView2 hands file drops to the app, and the page never sees them.
         .disable_drag_drop_handler();
-    if let Some(message) = failure {
-        builder = builder.initialization_script(error_script(message));
+    match failure {
+        // The error page keeps the system frame: it has no buttons of its own.
+        Some(message) => builder = builder.initialization_script(error_script(message)),
+        None if CUSTOM_FRAME => {
+            builder = builder.decorations(false).shadow(true).initialization_script(FRAME_SCRIPT);
+        }
+        None => {}
     }
     builder.build()
 }
@@ -270,9 +284,18 @@ fn error_script(message: &str) -> String {
 }
 
 fn show_error(window: &WebviewWindow, message: &str) {
+    keep_system_frame(window);
     let text = serde_json::Value::String(format!("Kairos를 시작하지 못했어요: {message}"));
     if let Err(error) = window.eval(format!("document.body.textContent = {text};")) {
         tracing::error!(%error, "cannot show the error");
+    }
+}
+
+/// The loading page has no title bar of its own; when the UI will not come, the window
+/// gets the system's frame back so it can still be moved and closed.
+fn keep_system_frame(window: &WebviewWindow) {
+    if CUSTOM_FRAME && let Err(error) = window.set_decorations(true) {
+        tracing::warn!(%error, "cannot restore the window frame");
     }
 }
 

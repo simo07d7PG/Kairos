@@ -4,6 +4,9 @@
 import type { Status } from "./generated/api";
 
 export type {
+  AddressBody,
+  AddressChangeView,
+  AddressView,
   AppInfo,
   AttachmentInfo,
   ChangedFile,
@@ -17,6 +20,8 @@ export type {
   DeletedItem,
   DeletedSkills,
   DeskView,
+  EraseBody,
+  ErasedView,
   FileText,
   FolderDialogResult,
   FollowUpPatch,
@@ -96,6 +101,9 @@ export type {
   VarView,
   VersionText,
   VersionView,
+  WindowAction,
+  WindowBody,
+  WindowState,
 } from "./generated/api";
 
 /** A job that has not ended: at work, waiting on the owner, paused, or in line. */

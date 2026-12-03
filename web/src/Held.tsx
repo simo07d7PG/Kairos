@@ -2,6 +2,7 @@
 // and why; it can go back where it was, or (his decision only) be emptied for good.
 
 import { useCallback, useEffect, useState } from "react";
+import { useAddress } from "./address";
 import { AuthError, api } from "./api";
 import { formatDateTime } from "./format";
 import { Icon } from "./icons";
@@ -84,6 +85,7 @@ function Hold({ hold, onRestore, onEmpty }: { hold: HeldView; onRestore: () => P
 }
 
 export function Held({ onAuthError }: { onAuthError: () => void }) {
+  const address = useAddress();
   const [holds, setHolds] = useState<HeldView[] | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -110,7 +112,7 @@ export function Held({ onAuthError }: { onAuthError: () => void }) {
 
   return (
     <section className="k-held">
-      <p className="hint">비우기는 영영 지우는 것이라 대표님만 할 수 있어요.</p>
+      <p className="hint">비우기는 영영 지우는 것이라 {address}만 할 수 있어요.</p>
       {error && (
         <p className="banner bad" role="alert">
           {error}

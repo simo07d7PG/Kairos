@@ -32,6 +32,7 @@ pub struct Config {
     pub app: AppConfig,
     pub notifications: NotificationsConfig,
     pub voice: VoiceConfig,
+    pub owner: OwnerConfig,
     /// Telegram of earlier versions; removed.
     #[serde(skip_serializing)]
     pub telegram: Retired,
@@ -88,6 +89,21 @@ pub struct VoiceConfig {
 impl Default for VoiceConfig {
     fn default() -> Self {
         Self { enabled: true, language: "auto".to_owned() }
+    }
+}
+
+/// About the one person Kairos works for.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct OwnerConfig {
+    /// How Kairos addresses him, in the conversation and on the screens. Changes are kept in
+    /// the data directory's `address-history.jsonl` (see [`crate::address`]).
+    pub address: String,
+}
+
+impl Default for OwnerConfig {
+    fn default() -> Self {
+        Self { address: crate::address::DEFAULT.to_owned() }
     }
 }
 
@@ -777,6 +793,9 @@ impl Config {
         if !VOICE_LANGUAGES.contains(&self.voice.language.as_str()) {
             add("voice.language", "voice.language must be auto, ko-KR or en-US".to_owned());
         }
+        if let Err(problem) = crate::address::normalize(&self.owner.address) {
+            add("owner.address", format!("owner.address: {problem}"));
+        }
         if let Err(message) = crate::notify::parse_shortcut(&self.app.quick_shortcut) {
             add("app.quick_shortcut", format!("app.quick_shortcut: {message}"));
         }
@@ -1014,6 +1033,23 @@ hosts = ["pc.tailnet.example"]
         assert!(Config::issues_in_toml_str(text).is_empty());
         let saved = toml::to_string(&old).expect("serializes");
         assert!(!saved.contains("[telegram]"), "{saved}");
+    }
+
+    #[test]
+    fn the_owner_is_addressed_as_daepyonim_until_he_sets_another_word() {
+        assert_eq!(Config::default().owner.address, "대표님");
+        // A file from before the setting still loads, with the default.
+        assert_eq!(
+            parse("[llm]\nmodel = \"claude-opus-5-5\"").expect("old").owner.address,
+            "대표님"
+        );
+        assert_eq!(parse("[owner]\naddress = \"호영님\"").expect("set").owner.address, "호영님");
+        for bad in ["[owner]\naddress = \"  \"", "[owner]\naddress = \"a\\nb\""] {
+            let issues = Config::issues_in_toml_str(bad);
+            assert_eq!(issues.len(), 1, "{bad}");
+            assert_eq!(issues[0].key, "owner.address");
+        }
+        assert!(parse("[owner]\nname = \"x\"").is_err());
     }
 
     #[test]

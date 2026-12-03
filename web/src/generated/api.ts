@@ -195,7 +195,7 @@ source: string,
 /**
  * The profile's section, or the note's topic.
  */
-section?: string | null, topic?: string | null, } | { "type": "proposal", id: number, section: string, text: string, 
+section?: string | null, topic?: string | null, } | { "type": "addressed", before: string, after: string, } | { "type": "proposal", id: number, section: string, text: string, 
 /**
  * Why Kairos thinks so, in his language.
  */
@@ -328,7 +328,12 @@ jobs: Array<JobView>,
  */
 pending: Array<PendingView>, };
 
-export type ThreadSnapshot = { entries: Array<ThreadEntry>, has_more: boolean, state: ThreadState, };
+export type ThreadSnapshot = { entries: Array<ThreadEntry>, has_more: boolean, state: ThreadState, 
+/**
+ * Changes when entries were taken out or put back: a client that kept older pages from
+ * another epoch drops them.
+ */
+epoch: number, };
 
 export type Posted = { 
 /**
@@ -520,7 +525,52 @@ screen_indicator: boolean,
 /**
  * The page may ask the app to quit.
  */
-quit: boolean, };
+quit: boolean, 
+/**
+ * The window has no frame of its own: the page draws the title bar and its buttons and
+ * moves the window through `POST /api/app/window`.
+ */
+custom_frame: boolean, };
+
+export type WindowAction = "minimize" | "toggle_maximize" | "close" | "drag";
+
+export type WindowState = { maximized: boolean, };
+
+export type WindowBody = { action: WindowAction, };
+
+export type AddressView = { address: string, 
+/**
+ * What it is when he never set one.
+ */
+default: string, max_chars: number, 
+/**
+ * The latest changes, newest first.
+ */
+history: Array<AddressChangeView>, };
+
+export type AddressChangeView = { at: string, before: string, after: string, 
+/**
+ * `owner` or `kairos`.
+ */
+by: string, job?: string | null, };
+
+export type AddressBody = { address: string, };
+
+export type EraseBody = { messages: number[], jobs: Array<string>, all: boolean, };
+
+export type ErasedView = { id: string, at: string, 
+/**
+ * `owner` or `kairos`.
+ */
+by: string, 
+/**
+ * What went, in Korean.
+ */
+summary: string, messages: number, jobs: number, all: boolean, 
+/**
+ * When it is gone for good (RFC 3339).
+ */
+until: string, };
 
 export type VoiceInfo = { 
 /**
@@ -611,7 +661,11 @@ voice: VoiceInfo,
 /**
  * What protects Kairos itself: token handling, command review, tamper checks.
  */
-security: SecurityInfo, };
+security: SecurityInfo, 
+/**
+ * How Kairos addresses the owner (`[owner] address`), for the screens' own words.
+ */
+address: string, };
 
 export type Skill = { name: string, description: string, 
 /**

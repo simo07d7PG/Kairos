@@ -221,6 +221,14 @@ impl TaskManager {
             Step::Interview => {
                 let n = usize::from(record.question.clamp(1, 3));
                 let asked = QUESTIONS[n - 1];
+                // How to address him is a setting of its own, not a profile line.
+                let keep = if n == 1 {
+                    "If he says how he wants to be addressed, set it with `set_address`; keep what \
+                     he calls you with `remember` (where: profile, section: address, source: owner) \
+                     in this turn."
+                } else {
+                    keep
+                };
                 let next = if n < 3 {
                     format!("Then ask exactly one question: \"{}\"", QUESTIONS[n])
                 } else {
@@ -323,11 +331,12 @@ impl TaskManager {
             self.thread().append(Speaker::Host, None, TaskEvent::Offer { kind: "mail".to_owned() });
         }
         self.move_to(record, Step::Promise);
+        let title = format!("제가 이해한 {}", self.address());
         self.wakes().push(WakeKind::Onboarding {
             text: format!(
-                "[Kairos event] First run: the first job is behind you and \"제가 이해한 대표님\" (his \
-                 profile, each line to confirm) is shown in the thread with the connections you offer. \
-                 Do not repeat it. Ask him in one sentence: \"{TOMORROW}\""
+                "[Kairos event] First run: the first job is behind you and {title:?} (his profile, \
+                 each line to confirm) is shown in the thread with the connections you offer. Do \
+                 not repeat it. Ask him in one sentence: \"{TOMORROW}\""
             ),
         });
         self.state_changed();

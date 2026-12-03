@@ -4,6 +4,7 @@
 // server's thread, state and promises; a need jumps to its card, the only place to answer it.
 
 import { useEffect, useState } from "react";
+import { useAddress } from "./address";
 import { pictureUrl, screenPath } from "./api";
 import { Icon } from "./icons";
 import { Mark } from "./Mark";
@@ -140,6 +141,7 @@ export function DayTimeline({
   onOpenDone,
   onJump,
 }: DayProps) {
+  const address = useAddress();
   const [allPast, setAllPast] = useState(false);
   const [allNeeds, setAllNeeds] = useState(false);
 
@@ -214,7 +216,7 @@ export function DayTimeline({
             <i className="k-ev-dot" aria-hidden="true" />
             <div className="k-ev-body">
               <p className="k-turnpill">
-                대표님 차례 <b className="num">{needs.length}</b>
+                {address} 차례 <b className="num">{needs.length}</b>
               </p>
               <ul className="k-turn-list">
                 {shownNeeds.map((need) => (

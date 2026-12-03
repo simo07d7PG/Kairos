@@ -7,6 +7,7 @@
 use std::sync::{Arc, Mutex, PoisonError};
 
 use kairos_core::{
+    address::ChangedBy,
     agent::{
         AgentEvent, ApprovalRequest, Asked, Decision, Host, PlanStep as AgentPlanStep, RuleScope,
         UserMessage,
@@ -15,6 +16,7 @@ use kairos_core::{
     rules::RuleSpec,
 };
 use kairos_llm::Block;
+use serde_json::Value;
 
 use crate::{
     activity::Activity,
@@ -310,6 +312,13 @@ impl Host for JobHost {
         self.entry.lock().pause
     }
 
+    fn set_address(&self, address: &str) -> Result<String, String> {
+        let job = self.job_id();
+        self.manager
+            .change_address(address, ChangedBy::Kairos, Speaker::Job, Some(&job))
+            .map_err(|error| error.english())
+    }
+
     fn unattended(&self) -> bool {
         self.entry.lock().job.unattended
     }
@@ -520,6 +529,16 @@ impl Host for DeskHost {
         self.manager
             .open_job(goal, done_when, self.unattended)
             .map_err(|error| crate::jobs::error_text(&error))
+    }
+
+    fn set_address(&self, address: &str) -> Result<String, String> {
+        self.manager
+            .change_address(address, ChangedBy::Kairos, Speaker::Desk, None)
+            .map_err(|error| error.english())
+    }
+
+    fn erase_plan(&self, input: &Value) -> Result<(String, Value), String> {
+        self.manager.erase_plan_for_card(input)
     }
 
     fn tell_job(&self) -> Result<String, String> {

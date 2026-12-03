@@ -23,6 +23,12 @@ const EFFECT_WORDS: Record<string, string> = {
   reversible: "되돌릴 수 있는 일이에요.",
 };
 
+/** Where a tool's own effect is better said than its class's general line. */
+const TOOL_EFFECT_WORDS: Record<string, string> = {
+  set_address: "앱의 설정이 바뀌어요. 대화에 남는 줄에서 언제든 되돌릴 수 있어요.",
+  erase_history: "지운 대화는 하루 동안 설정 › 지난 기록에서 되살릴 수 있고, 그 뒤에는 영영 지워져요. 기억, 배운 방법, 일지, 쓴 돈 기록은 그대로예요.",
+};
+
 /** Names of fields a connected service gets, where the usual ones have a Korean name. */
 const FIELD_NAMES: Record<string, string> = {
   to: "받는 사람",
@@ -96,6 +102,24 @@ export function CallPreview({ tool, input, action, asked = false }: { tool: stri
             </dd>
           </div>
         </dl>
+      </div>
+    );
+  }
+  if (tool === "erase_history" && input && typeof input === "object") {
+    const summary = String((input as { summary?: unknown }).summary ?? "");
+    return (
+      <div className="k-call">
+        <p className="k-call-head">{asked ? "지우기로 한 것" : "지울 것"}</p>
+        <p className="k-call-text">{summary || actionLabel(action)}</p>
+      </div>
+    );
+  }
+  if (tool === "set_address" && input && typeof input === "object") {
+    const name = String((input as { name?: unknown }).name ?? "");
+    return (
+      <div className="k-call">
+        <p className="k-call-head">앞으로 부를 말</p>
+        <p className="k-call-text">{name}</p>
       </div>
     );
   }
@@ -245,7 +269,7 @@ export function DecisionCard({
   }
   const offer = message.offer;
   const described = offer ? describeRule(offer.rule) : null;
-  const effect = message.effect ? EFFECT_WORDS[message.effect] : null;
+  const effect = (message.tool ? TOOL_EFFECT_WORDS[message.tool] : undefined) ?? (message.effect ? EFFECT_WORDS[message.effect] : null);
   return (
     <div id={anchor} className={`k-card k-ask is-turn is-decision ${message.effect ? `is-${message.effect}` : ""}`} role="group" aria-label="허락 요청">
       <CardHead

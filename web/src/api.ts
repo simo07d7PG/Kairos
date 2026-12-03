@@ -2,12 +2,16 @@
 // `kairos serve` puts in the link (`#token=...`).
 
 import type {
+  AddressBody,
+  AddressView,
   ConfigChanges,
   ConfigView,
   ConnectionBody,
   ConnectionPatch,
   ConnectionsView,
   DeletedSkills,
+  EraseBody,
+  ErasedView,
   FileText,
   FolderDialogResult,
   FollowUpPatch,
@@ -49,6 +53,9 @@ import type {
   Usage,
   VersionText,
   VersionView,
+  WindowAction,
+  WindowBody,
+  WindowState,
 } from "./types";
 
 // The token and the guard secret are kept for this window only (session storage), never in
@@ -210,6 +217,16 @@ export const api = {
   /** Opens the native folder dialog on the PC that runs the server. `path` is null when cancelled. */
   pickFolder: (start: string | null) =>
     request<FolderDialogResult>("POST", "/api/dialogs/folder", { start }),
+  /** How Kairos addresses him, with the latest changes. */
+  address: () => request<AddressView>("GET", "/api/address"),
+  saveAddress: (address: string) => request<AddressView>("PUT", "/api/address", { address } satisfies AddressBody),
+  /** Erases messages, ended jobs, or everything; kept aside for a day. */
+  eraseHistory: (body: Partial<EraseBody>) =>
+    request<ErasedView>("POST", "/api/history/erase", { messages: [], jobs: [], all: false, ...body } satisfies EraseBody),
+  /** The erases that can still be brought back, newest first. */
+  erased: () => request<ErasedView[]>("GET", "/api/history/erased"),
+  restoreErased: (id: string) => request<ErasedView>("POST", `/api/history/erased/${encodeURIComponent(id)}/restore`),
+  purgeErased: (id: string) => request<void>("POST", `/api/history/erased/${encodeURIComponent(id)}/purge`),
   config: () => request<ConfigView>("GET", "/api/config"),
   saveConfig: (values: ConfigChanges["values"]) =>
     request<ConfigView>("PUT", "/api/config", { values } satisfies ConfigChanges),
@@ -275,6 +292,11 @@ export const api = {
   testNotification: () => request<void>("POST", "/api/app/test-notification"),
   /** Opens Windows voice typing for the focused text box (desktop app only). */
   startDictation: () => request<void>("POST", "/api/app/dictation"),
+  /** The main window's state, for the page's own title bar (desktop app on Windows only). */
+  windowState: () => request<WindowState>("GET", "/api/app/window"),
+  /** Minimizes, maximizes or restores, closes or starts moving the main window. */
+  windowAction: (action: WindowAction) =>
+    request<WindowState>("POST", "/api/app/window", { action } satisfies WindowBody),
   /** What the page shows, so the server does not announce what the user is looking at. */
   presence: (body: PresenceBody) => request<void>("PUT", "/api/presence", body),
   /** 약속: the promises Kairos keeps. */
@@ -392,7 +414,7 @@ async function readEvents(
   onBlock: (name: string, data: string) => boolean | void,
   signal: AbortSignal,
   opened: () => void,
-): Promise<void> {
+): Promise<boolean> {
   const response = await fetch(path, {
     headers: authHeaders({ Accept: "text/event-stream" }),
     signal,
@@ -421,16 +443,19 @@ async function readEvents(
     }
   }
   await reader.cancel().catch(() => undefined);
+  // The server asked for a fresh start (`resync`, `reset`): reconnect at once.
+  return stop;
 }
 
 /** Runs `connect` again after errors, with a growing pause, until `signal` aborts. */
-async function keepFollowing(connect: (opened: () => void) => Promise<void>, signal: AbortSignal): Promise<void> {
+async function keepFollowing(connect: (opened: () => void) => Promise<boolean>, signal: AbortSignal): Promise<void> {
   let delay = 500;
   while (!signal.aborted) {
     try {
-      await connect(() => {
+      const asked = await connect(() => {
         delay = 500; // Connected, so the next pause starts small again.
       });
+      if (asked) continue;
     } catch (error) {
       if (signal.aborted) return;
       if (error instanceof AuthError) throw error;
@@ -471,8 +496,9 @@ export interface ThreadHandlers {
 
 /**
  * Follows the thread until `signal` aborts: a snapshot (the newest page and the state), then
- * each new entry and each change of state. Reconnects after errors or a `resync`; every
- * connection starts with a snapshot, so nothing is lost.
+ * each new entry and each change of state. Reconnects after errors, a `resync` or a `reset`
+ * (entries were erased or brought back); every connection starts with a snapshot, so nothing
+ * is lost, and its `epoch` says whether pages kept from before still hold.
  */
 export async function followThread(handlers: ThreadHandlers, signal: AbortSignal): Promise<void> {
   await keepFollowing(
@@ -483,7 +509,7 @@ export async function followThread(handlers: ThreadHandlers, signal: AbortSignal
           if (name === "snapshot") handlers.onSnapshot(JSON.parse(data) as ThreadSnapshot);
           else if (name === "entry") handlers.onEntry(JSON.parse(data) as ThreadEntry);
           else if (name === "state") handlers.onState(JSON.parse(data) as ThreadState);
-          else if (name === "resync") return true;
+          else if (name === "resync" || name === "reset") return true;
         },
         signal,
         opened,

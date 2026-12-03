@@ -16,7 +16,7 @@ use std::{
 
 use anyhow::Context as _;
 use kairos_core::Config;
-use kairos_server::{Activity, AppBridge, AppInfo, AppState, Notable};
+use kairos_server::{Activity, AppBridge, AppInfo, AppState, Notable, WindowAction, WindowState};
 use tauri::{
     AppHandle, Manager, PhysicalPosition, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
     WindowEvent,
@@ -188,6 +188,28 @@ impl Shell {
         self.show_main();
         let id = serde_json::Value::String(id.to_owned());
         self.tell_page(format!("window.location.hash = '#task=' + encodeURIComponent({id});"));
+    }
+
+    /// What the page's own title bar asks of the main window. Close goes through
+    /// `close()`, which raises `CloseRequested`, so it hides to the tray exactly like the
+    /// system's close button did.
+    fn window_action(&self, action: Option<WindowAction>) -> Result<WindowState, String> {
+        let window = self.main_window().ok_or("no main window")?;
+        let done = match action {
+            None => Ok(()),
+            Some(WindowAction::Minimize) => window.minimize(),
+            Some(WindowAction::ToggleMaximize) => {
+                if window.is_maximized().unwrap_or(false) {
+                    window.unmaximize()
+                } else {
+                    window.maximize()
+                }
+            }
+            Some(WindowAction::Close) => window.close(),
+            Some(WindowAction::Drag) => window.start_dragging(),
+        };
+        done.map_err(|error| error.to_string())?;
+        Ok(WindowState { maximized: window.is_maximized().unwrap_or(false) })
     }
 
     /// Closing the main window hides it when a tray icon can bring it back.
@@ -587,6 +609,7 @@ impl AppBridge for Bridge {
             notification_click: if on_windows { "conversation" } else { "none" }.to_owned(),
             screen_indicator: on_windows,
             quit: true,
+            custom_frame: crate::CUSTOM_FRAME,
         }
     }
 
@@ -624,5 +647,12 @@ impl AppBridge for Bridge {
         }
         self.0.show_toast(None, "Kairos 알림 시험", "알림은 이렇게 보여요.");
         Ok(())
+    }
+
+    fn window(&self, action: Option<WindowAction>) -> Result<WindowState, String> {
+        if !crate::CUSTOM_FRAME {
+            return Err("the window keeps the system's frame".to_owned());
+        }
+        self.0.window_action(action)
     }
 }

@@ -318,7 +318,8 @@ impl Desk {
         let deadline = tokio::time::Instant::now() + wait;
         loop {
             let entry = match tokio::time::timeout_at(deadline, live.recv()).await {
-                Ok(Ok(entry)) => entry,
+                Ok(Ok(kairos_server::Live::Entry(entry))) => entry,
+                Ok(Ok(kairos_server::Live::Reset)) => continue,
                 Ok(Err(tokio::sync::broadcast::error::RecvError::Lagged(_))) => continue,
                 Ok(Err(_)) => return Err("the thread closed".to_owned()),
                 Err(_) => return Err(format!("no answer to {text:?} within {}s", wait.as_secs())),

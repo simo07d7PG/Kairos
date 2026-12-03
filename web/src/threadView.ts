@@ -168,6 +168,14 @@ export type Message =
   | (Base & FromJob & { kind: "skill"; id: number; name: string; description: string; content: string; turns: number; replaces: boolean; answer: boolean | null })
   | (Base & { kind: "review"; lines: ReviewLine[]; cannotSee: string[] })
   | (Base & { kind: "offer"; offer: string })
+  | (Base & {
+      kind: "addressed";
+      before: string;
+      after: string;
+      by: "owner" | "kairos";
+      /** The latest change, the one a 되돌리기 can still take back. */
+      current: boolean;
+    })
   | (Base & FromJob & { kind: "tamper"; id: number; fileKind: string; files: string[]; canRestore: boolean; outcome: "kept" | "restored" | null });
 
 /** Events of the desk that belong to its turn (its words and steps). */
@@ -202,6 +210,7 @@ export function messagesOf(entries: readonly ThreadEntry[]): Message[] {
   const drafts = new Map<number, boolean>();
   // The newest change he made to a line, by its seq: a 취소 after Kairos kept it takes it back.
   const cancelledAfter = new Map<string, number>();
+  let lastAddressed = -1;
   for (const entry of entries) {
     const event = entry.event;
     const at = atMs(entry.at);
@@ -224,6 +233,7 @@ export function messagesOf(entries: readonly ThreadEntry[]): Message[] {
     else if (event.type === "proposal_resolved") proposals.set(event.id, { accepted: event.accepted, line: event.line ?? null });
     else if (event.type === "skill_draft_resolved") drafts.set(event.id, event.saved);
     else if (event.type === "remembered" && entry.from === "owner" && event.action === "cancelled") cancelledAfter.set(event.id, entry.seq);
+    else if (event.type === "addressed") lastAddressed = entry.seq;
   }
   const undoOf = (ref: UndoRef | null | undefined): UndoInfo | null => (ref ? { ref, done: undone.get(ref.key) ?? null } : null);
 
@@ -370,6 +380,16 @@ export function messagesOf(entries: readonly ThreadEntry[]): Message[] {
         break;
       case "offer":
         out.push({ ...base, kind: "offer", offer: event.kind });
+        break;
+      case "addressed":
+        out.push({
+          ...base,
+          kind: "addressed",
+          before: event.before,
+          after: event.after,
+          by: entry.from === "owner" ? "owner" : "kairos",
+          current: entry.seq === lastAddressed,
+        });
         break;
       case "tamper":
         out.push({

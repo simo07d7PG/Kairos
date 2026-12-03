@@ -1,12 +1,15 @@
-// 앱: how Kairos behaves around its window (tray, start with Windows, quick entry) and
-// when it notifies. Each switch saves at once through the config API; the shortcut and the
-// quiet hours save when the user confirms them. Whatever this PC cannot do says so.
+// 앱: how Kairos calls him, how it behaves around its window (tray, start with Windows, quick
+// entry) and when it notifies. Each switch saves at once through the config API; the form of
+// address, the shortcut and the quiet hours save when the user confirms them. Whatever this PC
+// cannot do says so.
 
-import { useCallback, useEffect, useState, type KeyboardEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useState, type FormEvent, type KeyboardEvent, type ReactNode } from "react";
+import { josa } from "./address";
 import { ApiError, AuthError, api } from "./api";
+import { formatDateTime } from "./format";
 import { askWebPermission, showWebNotification, webPermission, type WebPermission } from "./notifications";
 import { PageSkeleton } from "./Skeleton";
-import type { ConfigView, Info } from "./types";
+import type { AddressView, ConfigView, Info } from "./types";
 
 type Values = Record<string, string | number | boolean | string[] | null>;
 
@@ -53,6 +56,128 @@ export function shortcutFromEvent(event: Pick<KeyboardEvent, "code" | "ctrlKey" 
 function splitHours(text: string): { start: string; end: string } | null {
   const match = /^(\d{2}:\d{2})-(\d{2}:\d{2})$/.exec(text);
   return match?.[1] && match[2] ? { start: match[1], end: match[2] } : null;
+}
+
+/** Changes the settings page lists under the field. */
+const ADDRESS_HISTORY_SHOWN = 4;
+
+/** 부르는 말: the word Kairos calls him by, a preview with its particles, and recent changes. */
+function AddressSetting({ onChanged, onAuthError }: { onChanged: () => void; onAuthError: () => void }) {
+  const [view, setView] = useState<AddressView | null>(null);
+  const [draft, setDraft] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [saved, setSaved] = useState(false);
+
+  const fail = useCallback(
+    (failure: unknown) => {
+      if (failure instanceof AuthError) onAuthError();
+      else if (failure instanceof ApiError) setError(failure.fields.address ?? failure.message);
+      else setError(failure instanceof Error ? failure.message : String(failure));
+    },
+    [onAuthError],
+  );
+
+  useEffect(() => {
+    let cancelled = false;
+    api.address().then((next) => {
+      if (cancelled) return;
+      setView(next);
+      setDraft(next.address);
+    }, fail);
+    return () => {
+      cancelled = true;
+    };
+  }, [fail]);
+
+  const change = async (word: string) => {
+    setBusy(true);
+    setError(null);
+    setSaved(false);
+    try {
+      const next = await api.saveAddress(word);
+      setView(next);
+      setDraft(next.address);
+      setSaved(true);
+      onChanged();
+    } catch (failure) {
+      fail(failure);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  if (!view) return error ? <p className="field-error">{error}</p> : null;
+  const word = draft.trim();
+  const changed = word !== "" && word !== view.address;
+  const shown = word || view.address;
+  const submit = (event: FormEvent) => {
+    event.preventDefault();
+    if (changed) void change(word);
+  };
+
+  return (
+    <section className="setting-group" aria-labelledby="app-address">
+      <h3 id="app-address">부르는 말</h3>
+      <p className="hint">Kairos가 대화와 화면에서 부르는 말이에요. 대화에서 “앞으로 호영님이라고 불러줘”라고 하셔도 바꿔요.</p>
+      <form className="setting-row k-address-row" onSubmit={submit}>
+        <div className="setting-control k-address-control">
+          <input
+            type="text"
+            value={draft}
+            maxLength={view.max_chars}
+            aria-label="부르는 말"
+            aria-invalid={error ? true : undefined}
+            disabled={busy}
+            onChange={(event) => {
+              setDraft(event.target.value);
+              setSaved(false);
+            }}
+          />
+          <button type="submit" className="primary" disabled={busy || !changed}>
+            저장
+          </button>
+        </div>
+        {error ? (
+          <p className="field-error" role="alert">
+            {error}
+          </p>
+        ) : (
+          <p className="hint k-address-preview">
+            {saved && !changed ? <span className="good-text">저장했어요. </span> : null}
+            예: “{shown}, 맡기신 일을 마쳤어요. {josa(shown, "이/가")} 보실 차례예요.”
+          </p>
+        )}
+        {view.address !== view.default && (
+          <button type="button" className="link" disabled={busy} onClick={() => void change(view.default)}>
+            기본값으로 ({view.default})
+          </button>
+        )}
+      </form>
+      {view.history.length > 0 && (
+        <div className="setting-row">
+          <span className="setting-label">바뀐 기록</span>
+          <ul className="k-address-history">
+            {view.history.slice(0, ADDRESS_HISTORY_SHOWN).map((item, index) => (
+              <li key={`${item.at}-${index}`}>
+                <span>
+                  ‘{item.before}’ → ‘{item.after}’
+                </span>
+                <small>
+                  <span className="num">{formatDateTime(item.at)}</span> · {item.by === "kairos" ? "말씀하셔서 Kairos가 바꿈" : "직접 바꿈"}
+                </small>
+                {index === 0 && item.after === view.address && (
+                  <button type="button" className="link" disabled={busy} onClick={() => void change(item.before)}>
+                    되돌리기
+                  </button>
+                )}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+    </section>
+  );
 }
 
 export function AppOptions({ info, onChanged, onAuthError }: { info: Info; onChanged: () => void; onAuthError: () => void }) {
@@ -206,6 +331,8 @@ export function AppOptions({ info, onChanged, onAuthError }: { info: Info; onCha
           {saveError}
         </p>
       )}
+
+      <AddressSetting onChanged={onChanged} onAuthError={onAuthError} />
 
       <section className="setting-group" aria-labelledby="app-window">
         <h3 id="app-window">창과 시작</h3>

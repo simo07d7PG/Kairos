@@ -49,6 +49,8 @@ const MAX_TOPICS: usize = 60;
 /// New files in Downloads and Desktop named on his return, at most.
 const MAX_NEW_FILES: usize = 10;
 const PRESENCE_FILE: &str = "presence.json";
+/// In the sessions folder: the sessions go before the next wake reads them (an erase).
+const RESET_MARK: &str = "reset";
 /// How long the morning's calendar read may take.
 const CALENDAR_WAIT: Duration = Duration::from_secs(20);
 /// The most of the calendar's answer the desk sees.
@@ -69,6 +71,8 @@ pub(crate) struct Desk {
     busy: AtomicBool,
     step: Mutex<Option<(String, String)>>,
     presence: Mutex<()>,
+    /// Held while a wake is handled: the session files are the wake's then.
+    files: tokio::sync::Mutex<()>,
 }
 
 impl Desk {
@@ -78,6 +82,47 @@ impl Desk {
             busy: AtomicBool::new(false),
             step: Mutex::new(None),
             presence: Mutex::new(()),
+            files: tokio::sync::Mutex::new(()),
+        }
+    }
+
+    /// The conversation was erased: every session goes, now when no wake is being handled,
+    /// otherwise when it ends (a mark on disk says so, across a restart too). The next wake
+    /// opens a fresh session with no handoff note.
+    pub fn reset_soon(&self) {
+        let marked =
+            fs::create_dir_all(&self.dir).and_then(|()| fs::write(self.dir.join(RESET_MARK), b""));
+        if let Err(error) = marked {
+            tracing::warn!(%error, "cannot mark the desk sessions for a reset");
+        }
+        if let Ok(_files) = self.files.try_lock() {
+            self.reset_if_marked();
+        }
+    }
+
+    /// Removes the sessions when a reset was asked for. Called with `files` held.
+    fn reset_if_marked(&self) {
+        let mark = self.dir.join(RESET_MARK);
+        if !mark.exists() {
+            return;
+        }
+        let sessions = fs::read_dir(&self.dir).map(|entries| {
+            entries
+                .flatten()
+                .map(|entry| entry.path())
+                .filter(|path| {
+                    path.is_file() && path.extension().and_then(|e| e.to_str()) == Some("jsonl")
+                })
+                .collect::<Vec<_>>()
+        });
+        for path in sessions.unwrap_or_default() {
+            if let Err(error) = fs::remove_file(&path) {
+                tracing::warn!(%error, path = %path.display(), "cannot remove a desk session");
+                return;
+            }
+        }
+        if let Err(error) = fs::remove_file(&mark) {
+            tracing::warn!(%error, "cannot clear the desk reset mark");
         }
     }
 
@@ -145,6 +190,13 @@ impl TaskManager {
     /// Handles one wake: a turn of the desk, or a note it takes without a request. What the
     /// desk says for a promise or a probe is then delivered by its class (`reach.rs`).
     pub async fn handle_wake(self: &Arc<Self>, wake: &Wake) {
+        let _files = self.desk().files.lock().await;
+        self.desk().reset_if_marked();
+        self.handle_wake_now(wake).await;
+        self.desk().reset_if_marked();
+    }
+
+    async fn handle_wake_now(self: &Arc<Self>, wake: &Wake) {
         let from = self.thread().next_seq();
         let cause = match &wake.kind {
             WakeKind::Owner { seq, text, attachments } => {
@@ -480,8 +532,10 @@ impl TaskManager {
         let thread_from = said.first().map_or_else(|| self.thread().next_seq(), |s| s.seq);
         let recent: Vec<prompt::Quoted<'_>> =
             said.iter().map(|s| prompt::Quoted { at: &s.at, who: s.who, text: &s.text }).collect();
+        let address = self.address();
         let opener = prompt::desk_opener(&prompt::DeskOpener {
             env: &env,
+            address: &address,
             profile: profile.as_deref(),
             notes: notes.as_deref(),
             skills: skills.as_deref(),

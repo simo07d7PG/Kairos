@@ -201,6 +201,12 @@ pub fn headline(tool: &str, input: &Value, effect: Effect) -> Option<(String, St
     if tool == "follow_up" {
         return pair("약속을 잡으려고 해요", "약속 잡기");
     }
+    if tool == kairos_core::agent::SET_ADDRESS_TOOL {
+        return pair("부르는 말을 바꾸려고 해요", "부르는 말 바꾸기");
+    }
+    if tool == kairos_core::agent::ERASE_HISTORY_TOOL {
+        return pair("대화 기록을 지우려고 해요", "대화 기록 지우기");
+    }
     // The screen gate: a declared submission, or a click or key the host caught.
     if tool == kairos_core::agent::DECLARE_TOOL {
         return if effect == Effect::Irreversible {

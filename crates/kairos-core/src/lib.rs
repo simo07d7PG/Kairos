@@ -1,6 +1,7 @@
 //! Shared foundation for Kairos: configuration, logging, error types, and
 //! the agent loop.
 
+pub mod address;
 pub mod agent;
 pub mod catalog;
 pub mod clock;

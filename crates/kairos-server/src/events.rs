@@ -326,6 +326,12 @@ pub enum TaskEvent {
         #[cfg_attr(test, ts(optional = nullable))]
         topic: Option<String>,
     },
+    /// How Kairos addresses the owner changed: by him (the settings, an undo), or by Kairos at
+    /// his request (`set_address`), shown with a way to take it back.
+    Addressed {
+        before: String,
+        after: String,
+    },
     /// The daily consolidation proposes a line for his profile; nothing is kept until he says
     /// it is right.
     Proposal {

@@ -4816,3 +4816,274 @@ button.is-saved .icon {
 .k-spage-body > :first-child > .hint:first-child {
   margin-top: 0;
 }
+
+/* ---------------------------------------------------------------------------------------
+   The window's own title bar (the desktop app on Windows draws no system frame). Overlays
+   that cover the app (settings, previews, the screen viewer) stay under it: the body is the
+   containing block of everything fixed inside it. */
+
+.k-frame {
+  height: 100%;
+  display: grid;
+  grid-template-rows: 32px minmax(0, 1fr);
+  background: var(--ground);
+}
+
+.k-frame-body {
+  position: relative;
+  min-height: 0;
+  overflow: hidden;
+  contain: layout;
+}
+
+.k-frame .k-app,
+.k-frame .k-app.is-first {
+  height: 100%;
+  min-height: 0;
+}
+
+.k-titlebar {
+  display: flex;
+  align-items: stretch;
+  justify-content: space-between;
+  min-width: 0;
+  background: var(--ground);
+  color: var(--ink-2);
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.k-titlebar-name {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding-left: 12px;
+  font: 600 12px / 1 var(--font-ui);
+  letter-spacing: 0.01em;
+  transition: opacity var(--t-fast) ease;
+}
+
+.k-titlebar.is-blurred .k-titlebar-name,
+.k-titlebar.is-blurred .k-titlebar-btns button:not(:hover) {
+  opacity: 0.55;
+}
+
+.k-titlebar-btns {
+  display: flex;
+}
+
+.k-titlebar-btns button {
+  display: grid;
+  place-items: center;
+  width: 46px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  transition:
+    background-color var(--t-fast) ease,
+    color var(--t-fast) ease;
+}
+
+/* The bar sits on the ground colour, which --soft-hover barely differs from in light */
+.k-titlebar-btns button:hover {
+  background: color-mix(in srgb, var(--ink) 8%, transparent);
+}
+
+.k-titlebar-btns button:active {
+  background: color-mix(in srgb, var(--ink) 14%, transparent);
+}
+
+/* The system's close red, in both themes */
+.k-titlebar-btns button.is-close:hover {
+  background: #c42b1c;
+  color: #ffffff;
+}
+
+.k-titlebar-btns button.is-close:active {
+  background: #a8261a;
+  color: #ffffff;
+}
+
+/* Erase: a quiet trash icon by a message that shows on hover; the second press is spelt out */
+.k-owner-meta {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin: 0;
+}
+
+.k-erase {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 22px;
+  min-width: 22px;
+  padding: 0 4px;
+  justify-content: center;
+  border: 0;
+  border-radius: var(--r-s);
+  background: transparent;
+  color: var(--ink-3);
+  font: 600 var(--fs-1) / 1 var(--font-ui);
+  white-space: nowrap;
+  transition:
+    opacity var(--t-fast) ease,
+    background-color var(--t-fast) ease,
+    color var(--t-fast) ease;
+}
+
+@media (hover: hover) {
+  .k-erase:hover {
+    background: var(--soft-hover);
+    color: var(--bad);
+  }
+}
+
+.k-erase.is-armed {
+  padding: 0 8px;
+  background: var(--bad-soft);
+  color: var(--bad);
+}
+
+.k-by .k-erase {
+  align-self: center;
+  margin: -4px 0 -4px 2px;
+}
+
+@media (hover: hover) {
+  .k-owner .k-erase:not(.is-armed),
+  .k-turn .k-by .k-erase:not(.is-armed) {
+    opacity: 0;
+  }
+
+  .k-owner:hover .k-erase,
+  .k-owner:focus-within .k-erase,
+  .k-turn:hover .k-by .k-erase,
+  .k-turn:focus-within .k-by .k-erase {
+    opacity: 1;
+  }
+}
+
+/* 설정 › 지난 기록: erase everything, and what can still be brought back */
+.k-history-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+  margin-top: 12px;
+}
+
+.k-history-controls h3 {
+  margin: 0 0 4px;
+  font: 600 var(--fs-3) / 1.4 var(--font-ui);
+  color: var(--ink);
+}
+
+.k-history-controls .setting-group > .k-btn {
+  align-self: flex-start;
+}
+
+.k-erase-confirm {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 14px 16px;
+  border: 1px solid var(--bad);
+  border-radius: var(--r-m);
+  background: var(--bad-soft);
+}
+
+.k-erase-confirm p {
+  margin: 0;
+  font-size: var(--fs-2);
+  line-height: 1.6;
+  color: var(--ink);
+}
+
+.k-erase-confirm .k-acts {
+  margin-top: 10px;
+}
+
+.k-erased {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.k-erased li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  padding: 12px 0;
+  border-top: 1px solid var(--line);
+}
+
+.k-erased li > div:first-child {
+  flex: 1 1 260px;
+  min-width: 0;
+}
+
+.k-erased-what {
+  margin: 0 0 2px;
+  font-size: var(--fs-2);
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
+.k-erased small {
+  font-size: var(--fs-1);
+  color: var(--ink-3);
+}
+
+.k-erased .k-acts {
+  margin-top: 0;
+}
+
+/* 앱과 알림 › 부르는 말 */
+.k-address-control {
+  display: flex;
+  gap: 8px;
+  max-width: 360px;
+}
+
+.k-address-control input {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.k-address-preview {
+  color: var(--ink-2);
+}
+
+.k-address-history {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.k-address-history li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 10px;
+  font-size: var(--fs-2);
+}
+
+.k-address-history small {
+  font-size: var(--fs-1);
+  color: var(--ink-3);
+}
+
+.k-address-history .link {
+  padding: 0;
+  font-size: var(--fs-1);
+}

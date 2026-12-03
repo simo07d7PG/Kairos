@@ -4,6 +4,7 @@
 // an expiry and a count of uses, and he can take it back here. Every change is kept.
 
 import { useCallback, useEffect, useState } from "react";
+import { useAddress } from "./address";
 import { AuthError, api } from "./api";
 import { formatDateTime } from "./format";
 import { Icon } from "./icons";
@@ -89,6 +90,7 @@ function History({ history }: { history: GrantChange[] }) {
 }
 
 export function Permissions({ onAuthError }: { onAuthError: () => void }) {
+  const address = useAddress();
   const [view, setView] = useState<GrantsView | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -128,7 +130,7 @@ export function Permissions({ onAuthError }: { onAuthError: () => void }) {
       <h3>묻지 않고 하는 일</h3>
       <ul className="k-plain-list">
         <li>파일을 옮기고, 이름을 바꾸고, 복사하고, 폴더를 만들고, 글 파일을 고치는 일은 묻지 않고 해요. 결과 보고의 ‘되돌리기’로 원래대로 돌릴 수 있어요.</li>
-        <li>지우는 대신 보관함에 넣어요. 30일 동안 설정의 보관함에서 되돌려 놓을 수 있고, 비우는 것은 대표님만 할 수 있어요.</li>
+        <li>지우는 대신 보관함에 넣어요. 30일 동안 설정의 보관함에서 되돌려 놓을 수 있고, 비우는 것은 {address}만 할 수 있어요.</li>
       </ul>
       <h3>늘 먼저 묻는 일</h3>
       <ul className="k-plain-list">

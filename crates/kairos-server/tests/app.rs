@@ -31,7 +31,7 @@ use kairos_llm::{
 };
 use kairos_server::{
     AppBridge, AppInfo, AppState, ClientFactory, Dictation, DictationError, Notable, TaskManager,
-    router,
+    WindowAction, WindowState, router,
 };
 use serde_json::{Value, json};
 use tokio::sync::broadcast;
@@ -47,6 +47,7 @@ struct FakeApp {
     holds: Mutex<Vec<bool>>,
     applied: Mutex<Vec<Config>>,
     notified: AtomicUsize,
+    window: Mutex<(Vec<WindowAction>, bool)>,
 }
 
 impl AppBridge for FakeApp {
@@ -60,6 +61,7 @@ impl AppBridge for FakeApp {
             native_notifications: true,
             notification_click: "conversation".to_owned(),
             quit: true,
+            custom_frame: true,
             ..AppInfo::default()
         }
     }
@@ -83,6 +85,17 @@ impl AppBridge for FakeApp {
     fn test_notification(&self) -> Result<(), String> {
         self.notified.fetch_add(1, Ordering::SeqCst);
         Ok(())
+    }
+
+    fn window(&self, action: Option<WindowAction>) -> Result<WindowState, String> {
+        let mut window = self.window.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(action) = action {
+            window.0.push(action);
+            if action == WindowAction::ToggleMaximize {
+                window.1 = !window.1;
+            }
+        }
+        Ok(WindowState { maximized: window.1 })
     }
 }
 
@@ -240,6 +253,8 @@ async fn without_an_app_the_app_endpoints_say_they_are_not_supported() {
         ("POST", "/api/app/quick/hold", Some(json!({"hold": true}))),
         ("POST", "/api/app/test-notification", None),
         ("POST", "/api/app/dictation", None),
+        ("GET", "/api/app/window", None),
+        ("POST", "/api/app/window", Some(json!({"action": "minimize"}))),
     ] {
         let (status, body) = api(&fixture.app, method, path, body).await;
         assert_eq!(status, StatusCode::NOT_IMPLEMENTED, "{path}");
@@ -250,9 +265,15 @@ async fn without_an_app_the_app_endpoints_say_they_are_not_supported() {
     }
     let (_, info) = api(&fixture.app, "GET", "/api/info", None).await;
     assert_eq!(info["app"]["host"], "browser");
-    for key in
-        ["tray", "autostart", "quick_entry", "native_notifications", "screen_indicator", "quit"]
-    {
+    for key in [
+        "tray",
+        "autostart",
+        "quick_entry",
+        "native_notifications",
+        "screen_indicator",
+        "quit",
+        "custom_frame",
+    ] {
         assert_eq!(info["app"][key], false, "{key}");
     }
 }
@@ -296,6 +317,38 @@ async fn the_quit_endpoint_asks_the_app_to_exit() {
     assert_eq!(info["app"]["tray"], true);
     assert_eq!(info["app"]["shortcut_error"], "taken");
     assert_eq!(info["app"]["notification_click"], "conversation");
+}
+
+#[tokio::test]
+async fn the_page_title_bar_moves_the_window_through_the_app() {
+    let server = MockServer::start(vec![]).await;
+    let bridge = Arc::new(FakeApp::default());
+    let fixture = fixture_with(&server, Some(bridge.clone()));
+
+    let (_, info) = api(&fixture.app, "GET", "/api/info", None).await;
+    assert_eq!(info["app"]["custom_frame"], true);
+    let (status, state) = api(&fixture.app, "GET", "/api/app/window", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(state["maximized"], false);
+    for action in ["minimize", "toggle_maximize", "drag", "close"] {
+        let (status, _) =
+            api(&fixture.app, "POST", "/api/app/window", Some(json!({"action": action}))).await;
+        assert_eq!(status, StatusCode::OK, "{action}");
+    }
+    let (_, state) = api(&fixture.app, "GET", "/api/app/window", None).await;
+    assert_eq!(state["maximized"], true);
+    let (status, _) =
+        api(&fixture.app, "POST", "/api/app/window", Some(json!({"action": "fullscreen"}))).await;
+    assert!(status.is_client_error(), "{status}");
+    assert_eq!(
+        bridge.window.lock().unwrap_or_else(PoisonError::into_inner).0,
+        [
+            WindowAction::Minimize,
+            WindowAction::ToggleMaximize,
+            WindowAction::Drag,
+            WindowAction::Close
+        ]
+    );
 }
 
 // ---- voice input ----

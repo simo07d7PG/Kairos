@@ -2,6 +2,7 @@
 // the form but never read back: the server only says whether one is stored.
 
 import { useEffect, useRef, useState, type FormEvent } from "react";
+import { josa, useAddress } from "./address";
 import { ApiError, AuthError, api } from "./api";
 import { Icon } from "./icons";
 import type { ConnectionBody, ConnectionView, ConnectionsView, RecommendedView, VarBody } from "./types";
@@ -43,6 +44,7 @@ interface Props {
 }
 
 export function ConnectionDialog({ preset, secretsSupported, onSaved, onAuthError, onClose }: Props) {
+  const address = useAddress();
   const editing = preset.kind === "edit" ? preset.server : null;
   const entry = preset.kind === "recommended" ? preset.entry : null;
   const [kind, setKind] = useState<"stdio" | "http">(editing?.transport ?? (entry?.kind === "http" ? "http" : "stdio"));
@@ -212,7 +214,7 @@ export function ConnectionDialog({ preset, secretsSupported, onSaved, onAuthErro
                 <input type="checkbox" role="switch" checked={ownClient} onChange={(event) => setOwnClient(event.target.checked)} />
                 <span className="switch-text">
                   <span className="switch-name">직접 만든 OAuth 클라이언트로 로그인</span>
-                  <span className="switch-hint">Google처럼 Kairos를 스스로 등록할 수 없는 서버는 대표님이 만든 클라이언트(데스크톱 앱)가 있어야 로그인돼요.</span>
+                  <span className="switch-hint">Google처럼 Kairos를 스스로 등록할 수 없는 서버는 {josa(address, "이/가")} 만든 클라이언트(데스크톱 앱)가 있어야 로그인돼요.</span>
                 </span>
               </label>
             )}

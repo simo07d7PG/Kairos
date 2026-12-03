@@ -4,6 +4,7 @@
 
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { AuthError, followTask } from "./api";
+import { EraseButton } from "./Erase";
 import { formatDateTime } from "./format";
 import { Icon } from "./icons";
 import { Mark, Seal } from "./Mark";
@@ -68,6 +69,7 @@ export function Record({
   dataDir,
   onClose,
   onStop,
+  onErase,
   onAuthError,
   onPreview,
   onOpenScreen,
@@ -76,6 +78,8 @@ export function Record({
   dataDir: string | null;
   onClose: () => void;
   onStop: (id: string) => void;
+  /** Erases this record with its lines in the thread; 되돌리기 brings it back for a day. */
+  onErase: (id: string) => void;
   onAuthError: () => void;
   onPreview: (taskId: string, target: PreviewTarget) => void;
   onOpenScreen: (taskId: string, file: string, all: string[]) => void;
@@ -169,6 +173,7 @@ export function Record({
             </div>
             <div className="k-record-bar-acts">
               {job && active && <StopButton onStop={() => onStop(id)} />}
+              {!active && <EraseButton label="기록 지우기" onErase={() => onErase(id)} />}
               <button type="button" className="k-btn is-small" onClick={onClose}>
                 <Icon name="arrowLeft" size={14} />
                 대화로 돌아가기

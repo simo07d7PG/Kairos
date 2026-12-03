@@ -62,6 +62,9 @@ export function useThread(onAuthError: () => void): ThreadData {
   authError.current = onAuthError;
   const current = useRef<ThreadEntry[]>([]);
   current.current = entries;
+  // The thread's epoch at the last snapshot: another one means entries were erased or brought
+  // back, and the pages kept from before are dropped.
+  const epoch = useRef<number | null>(null);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -72,10 +75,12 @@ export function useThread(onAuthError: () => void): ThreadData {
           setOffline(false);
           setLoaded(true);
           setState(snapshot.state);
+          const same = epoch.current === null || epoch.current === snapshot.epoch;
+          epoch.current = snapshot.epoch;
           setEntries((before) => {
             const first = snapshot.entries[0]?.seq ?? Number.POSITIVE_INFINITY;
-            // Pages loaded earlier stay when the connection comes back.
-            const older = before.filter((entry) => entry.seq < first);
+            // Pages loaded earlier stay when the connection comes back, unless the thread changed.
+            const older = same ? before.filter((entry) => entry.seq < first) : [];
             if (older.length === 0) setHasMore(snapshot.has_more);
             return [...older, ...snapshot.entries];
           });

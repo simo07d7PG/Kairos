@@ -3,12 +3,14 @@
 // resolved card folds to one line with its seal. Steps wait behind "어떻게 했는지".
 
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { particle, useAddress } from "./address";
 import { AuthError, api } from "./api";
 import { SentAttachments } from "./Attachments";
 import { AutoApprovedLine, CardHead, type Tone } from "./Cards";
 import { ChangeActions } from "./ChangeActions";
 import { CopyButton } from "./CodeBlock";
 import { DecisionCard } from "./Decision";
+import { EraseButton } from "./Erase";
 import { MISMATCH_LABEL } from "./format";
 import { Icon } from "./icons";
 import { Markdown } from "./Markdown";
@@ -78,6 +80,10 @@ export interface ThreadActions {
   openConnections: () => void;
   /** Opens 설정 › 모델과 예산, to change a limit. */
   openBudget: () => void;
+  /** Erases a message of his or a turn of the desk (by its first seq); 되돌리기 brings it back. */
+  erase: (seq: number) => void;
+  /** Sets how Kairos addresses him (되돌리기 on a change Kairos made). */
+  setAddress: (address: string) => void;
 }
 
 /** Words he sent while the server was away; they go when it is back. */
@@ -224,6 +230,7 @@ export function Thread({
             attachments={message.attachments}
             at={message.at}
             onPreview={(item) => actions.preview(THREAD, attachmentTarget(item.name, item.size, THREAD, dataDir))}
+            onErase={() => actions.erase(message.seq)}
           />,
         );
         break;
@@ -358,6 +365,15 @@ export function Thread({
           </Slot>,
         );
         break;
+      case "addressed":
+        if (message.by === "owner") nodes.push(<AddressedLine key={message.key} message={message} />);
+        else
+          nodes.push(
+            <Slot key={message.key}>
+              <AddressedCard message={message} onUndo={() => actions.setAddress(message.before)} />
+            </Slot>,
+          );
+        break;
       case "offer":
         // An offer of a connection this version no longer has is not drawn.
         if (!OFFER_TEXT[message.offer]) break;
@@ -457,12 +473,15 @@ export function OwnerMessage({
   at,
   taskId = THREAD,
   onPreview,
+  onErase,
 }: {
   text: string;
   attachments: AttachmentInfo[];
   at: number | null;
   taskId?: string;
   onPreview: (item: AttachmentInfo) => void;
+  /** Only in the thread: a record's words go with the record. */
+  onErase?: () => void;
 }) {
   return (
     <article className="k-owner" aria-label="보낸 말">
@@ -470,7 +489,12 @@ export function OwnerMessage({
         <SentAttachments taskId={taskId} items={attachments} onPreview={onPreview} />
         {text && <p className="k-owner-text">{text}</p>}
       </div>
-      {at !== null && <time className="k-owner-at num">{clock(at)}</time>}
+      {(at !== null || onErase) && (
+        <p className="k-owner-meta">
+          {onErase && <EraseButton compact label="이 말 지우기" onErase={onErase} />}
+          {at !== null && <time className="k-owner-at num">{clock(at)}</time>}
+        </p>
+      )}
     </article>
   );
 }
@@ -630,6 +654,50 @@ function RememberedMessage({ message, onCancel }: { message: Remembered; onCance
   );
 }
 
+type Addressed = Extract<Message, { kind: "addressed" }>;
+
+/** His own change of how he is called, in one line. */
+function AddressedLine({ message }: { message: Addressed }) {
+  return (
+    <p className="k-jobline">
+      <Icon name="talk" size={14} />
+      <span>
+        부르는 말을 ‘{message.after}’{particle(message.after, "으로/로")} 바꾸셨어요
+      </span>
+      <time className="num">{clock(message.at)}</time>
+    </p>
+  );
+}
+
+/** "앞으로 ‘호영님’이라고 부를게요": a change Kairos made when he asked, with 되돌리기 while it is the latest. */
+function AddressedCard({ message, onUndo }: { message: Addressed; onUndo: () => void }) {
+  const [confirm, setConfirm] = useState(false);
+  return (
+    <div className={`k-card k-promise is-memory ${message.current ? "" : "is-past"}`} aria-label="부르는 말">
+      <CardHead chip="부르는 말" icon="talk" title={`앞으로 ‘${message.after}’${particle(message.after, "이라고/라고")} 부를게요`} sub="앱과 알림 › 부르는 말" at={message.at} />
+      <p className="k-meta">전에는 ‘{message.before}’</p>
+      {message.current && (
+        <div className="k-acts">
+          {confirm ? (
+            <span className="k-promise-acts">
+              <button type="button" className="k-btn is-small is-armed" onClick={onUndo}>
+                ‘{message.before}’{particle(message.before, "으로/로")} 되돌리기
+              </button>
+              <button type="button" className="k-link" onClick={() => setConfirm(false)}>
+                두기
+              </button>
+            </span>
+          ) : (
+            <button type="button" className="k-link" onClick={() => setConfirm(true)}>
+              되돌리기
+            </button>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
 /** A line the daily consolidation proposes: nothing is kept until he says it is right. */
 function ProposalCard({ message, onAnswer }: { message: Extract<Message, { kind: "proposal" }>; onAnswer: (accept: boolean) => void }) {
   if (message.answer) {
@@ -698,12 +766,14 @@ function SkillDraftCard({ message, onAnswer }: { message: Extract<Message, { kin
   );
 }
 
-/** Onboarding: "제가 이해한 대표님", each line to confirm, and what Kairos cannot see yet. */
+/** Onboarding: "제가 이해한 대표님" (his form of address), each line to confirm, and what Kairos
+ *  cannot see yet. */
 function ReviewCard({ message, onCorrect }: { message: Extract<Message, { kind: "review" }>; onCorrect: () => void }) {
   const [right, setRight] = useState<ReadonlySet<string>>(new Set());
+  const title = `제가 이해한 ${useAddress()}`;
   return (
-    <div className="k-card k-ask is-review" role="group" aria-label="제가 이해한 대표님">
-      <CardHead chip="기억" icon="bookmark" title="제가 이해한 대표님" at={message.at} />
+    <div className="k-card k-ask is-review" role="group" aria-label={title}>
+      <CardHead chip="기억" icon="bookmark" title={title} at={message.at} />
       {message.lines.length === 0 ? (
         <p className="k-ask-q">아직 적어 둔 게 없어요.</p>
       ) : (
@@ -915,6 +985,7 @@ function DeskMessage({
       <div className="k-turn-body">
         <p className="k-by">
           Kairos <time className="num">{clock(message.at)}</time>
+          {!live && <EraseButton compact label="이 답 지우기" onErase={() => actions.erase(message.seq)} />}
         </p>
         <RunBody
           taskId={THREAD}

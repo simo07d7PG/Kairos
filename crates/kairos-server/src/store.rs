@@ -371,7 +371,7 @@ pub(crate) fn load_saved(workspaces: &Path) -> Vec<Loaded> {
     loaded
 }
 
-fn load_one(dir: &Path) -> Option<Loaded> {
+pub(crate) fn load_one(dir: &Path) -> Option<Loaded> {
     if let Ok(text) = fs::read_to_string(dir.join(JOB_FILE)) {
         let file = match serde_json::from_str::<JobFile>(&text) {
             Ok(file) => file,

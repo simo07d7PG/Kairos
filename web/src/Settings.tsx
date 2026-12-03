@@ -6,6 +6,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { About } from "./About";
 import { AppOptions } from "./AppOptions";
 import { Connections } from "./Connections";
+import { HistoryControls } from "./Erase";
 import { DATE_GROUPS, dateGroup, displayTitle, formatDateTime } from "./format";
 import { Held } from "./Held";
 import { Icon, type IconName } from "./icons";
@@ -76,11 +77,11 @@ function subOf(page: SettingsPage, info: Info | null): string {
     case "usage":
       return "이번 달과 오늘, 날짜별로 쓴 돈이에요.";
     case "records":
-      return "예전 대화와 끝난 일이에요. 누르면 어떻게 했는지 보여요.";
+      return "예전 대화와 끝난 일이에요. 누르면 어떻게 했는지 보이고, 대화 기록을 지울 수도 있어요.";
     case "held":
       return "지우는 대신 넣어 둔 파일이에요. 30일 동안 되돌릴 수 있어요.";
     case "app":
-      return "창과 시작, 빠른 입력, 음성 입력, 알림이에요.";
+      return "부르는 말, 창과 시작, 빠른 입력, 음성 입력, 알림이에요.";
     case "security":
       return "보호되는 위치, 명령 검토, 바뀐 파일 확인이에요.";
     case "about":
@@ -183,7 +184,14 @@ export function Settings({ info, records, initial, focusLimit = null, phone, onC
 
   let body: ReactNode = null;
   if (page === "records") {
-    body = info ? <Records records={records} onOpen={onOpenRecord} /> : <PageSkeleton />;
+    body = info ? (
+      <>
+        <Records records={records} onOpen={onOpenRecord} />
+        <HistoryControls onChanged={onChanged} onAuthError={onAuthError} />
+      </>
+    ) : (
+      <PageSkeleton />
+    );
   } else if (page === "permissions") {
     body = <Permissions onAuthError={onAuthError} />;
   } else if (page === "held") {

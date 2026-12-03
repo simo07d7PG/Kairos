@@ -20,8 +20,8 @@ pub use plan::{PlanStatus, PlanStep};
 pub use report::{Mismatch, MismatchKind, ReportStatus, WorkReport, edited_paths};
 pub use screens::{DIR as SCREENS_DIR, MAX_KEPT as MAX_SCREENS};
 pub use tools::{
-    ApprovedRun, DECLARE_TOOL, RECALL_TOOL, REMEMBER_TOOL, START_JOB_TOOL, TELL_JOB_TOOL,
-    builtin_tool_names, run_approved,
+    ApprovedRun, DECLARE_TOOL, ERASE_HISTORY_TOOL, RECALL_TOOL, REMEMBER_TOOL, SET_ADDRESS_TOOL,
+    START_JOB_TOOL, TELL_JOB_TOOL, builtin_tool_names, run_approved,
 };
 
 use std::{
@@ -337,6 +337,20 @@ pub trait Host: Sync {
     /// `tell_job`: forwards the owner's latest words to the running job.
     fn tell_job(&self) -> Result<String, String> {
         Err("Not available here: only the desk talks to a job.".to_owned())
+    }
+
+    /// `set_address`: from now on Kairos addresses the owner as `address` (already checked).
+    /// Returns the form it replaced.
+    fn set_address(&self, _address: &str) -> Result<String, String> {
+        Err("Not available here: the form of address is a setting of the Kairos app.".to_owned())
+    }
+
+    /// `erase_history`: what the call would erase, for the owner's card: the action in plain
+    /// English, and the call as it is stored and run after his yes (with what he reads on the
+    /// card). Only the desk's host can.
+    fn erase_plan(&self, _input: &Value) -> Result<(String, Value), String> {
+        Err("Not available here: only the desk of the Kairos app erases conversation history."
+            .to_owned())
     }
 
     /// An outward act that grant `grant` covered has run; the host keeps a record of it.
