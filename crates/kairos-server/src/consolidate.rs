@@ -222,8 +222,10 @@ impl TaskManager {
                 return 0;
             }
         };
-        let cost = pricing::estimate_cost(&settings.model, &response.usage);
-        if let Err(error) = Ledger::new(self.dirs().usage.clone()).add_for(&settings.model, cost) {
+        let parts = pricing::estimate_parts(&settings.model, &response.usage);
+        if let Err(error) =
+            Ledger::new(self.dirs().usage.clone()).add_parts(&settings.model, &parts)
+        {
             tracing::warn!(%error, "cannot record spending");
         }
         let profile = self.memory().profile();

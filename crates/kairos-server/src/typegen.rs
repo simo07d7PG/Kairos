@@ -33,7 +33,7 @@ use crate::{
     jobs::{ContextView, DeskModelView, DeskView, JobView, PendingView, StepView, ThreadState},
     manage::{
         DeletedItem, DeletedSkills, FileText, HistoryItem, ModelCost, SkillDetail, SkillFile,
-        Usage, UsageDay, UsageTask, VersionText,
+        SpendParts, Usage, UsageDay, UsageTask, VersionText,
     },
     memory_api::{
         EditLineBody, JournalDay, JournalEntryView, LineView, MemoryView, RestoreLineBody,
@@ -41,6 +41,9 @@ use crate::{
     },
     model_api::{ThreadModelBody, ThreadModelView},
     onboarding::OnboardingView,
+    permissions_api::{
+        FlagChange, FlagMoveBody, FlagView, MoveView, PermissionsView, ToolChoice, ToolGrantBody,
+    },
     rules_api::{Remember, RuleOfferView, RuleScopeView, RuleView},
     security_api::{
         Location, OpenChange, ResolveBody, SecurityEvent, SecurityInfo, SecurityView, TokenInfo,
@@ -158,11 +161,19 @@ fn render() -> String {
         ProposalBody::decl(&cfg),
         DraftBody::decl(&cfg),
         OnboardingView::decl(&cfg),
+        MoveView::decl(&cfg),
+        FlagView::decl(&cfg),
+        ToolChoice::decl(&cfg),
+        FlagChange::decl(&cfg),
+        PermissionsView::decl(&cfg),
+        FlagMoveBody::decl(&cfg),
+        ToolGrantBody::decl(&cfg),
         FileText::decl(&cfg),
         SkillFile::decl(&cfg),
         SkillDetail::decl(&cfg),
         DeletedSkills::decl(&cfg),
         ModelCost::decl(&cfg),
+        SpendParts::decl(&cfg),
         UsageDay::decl(&cfg),
         UsageTask::decl(&cfg),
         Usage::decl(&cfg),

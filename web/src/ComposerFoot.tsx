@@ -3,12 +3,13 @@
 // Kairos closes the session with a handoff note and opens a new one. Both come from the desk's
 // live state; the model list is fetched when the menu opens.
 
-import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { particle } from "./address";
 import { AuthError, api } from "./api";
 import { Icon } from "./icons";
 import { costShort, modelNote } from "./ModelBudget";
 import type { ContextView, DeskModelView, DeskView, ModelOption, ThreadModelView } from "./types";
+import { useDismiss } from "./useDismiss";
 
 /** At this share of the bound the context line turns to a warning. */
 const WARN_AT = 0.8;
@@ -28,31 +29,6 @@ function grouped(amount: number): string {
 function idleWords(minutes: number): string {
   if (minutes >= 60 && minutes % 60 === 0) return minutes === 60 ? "한 시간" : `${minutes / 60}시간`;
   return `${minutes}분`;
-}
-
-/** Closes `onClose` on a press outside `root` or on Escape (focus goes back to `trigger`). */
-function useDismiss(open: boolean, root: RefObject<HTMLElement | null>, trigger: RefObject<HTMLElement | null>, onClose: () => void) {
-  const close = useRef(onClose);
-  close.current = onClose;
-  useEffect(() => {
-    if (!open) return;
-    const onPointer = (event: PointerEvent) => {
-      if (root.current && !root.current.contains(event.target as Node)) close.current();
-    };
-    const onKey = (event: globalThis.KeyboardEvent) => {
-      if (event.key !== "Escape") return;
-      event.preventDefault();
-      event.stopPropagation();
-      close.current();
-      trigger.current?.focus();
-    };
-    document.addEventListener("pointerdown", onPointer);
-    document.addEventListener("keydown", onKey, true);
-    return () => {
-      document.removeEventListener("pointerdown", onPointer);
-      document.removeEventListener("keydown", onKey, true);
-    };
-  }, [open, root, trigger]);
 }
 
 interface FootProps {

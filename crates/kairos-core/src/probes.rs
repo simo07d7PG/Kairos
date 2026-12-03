@@ -278,9 +278,9 @@ impl<'a> Prober<'a> {
         self.counters.requests += 1;
         match self.client.stream(request, &mut |_| {}).await {
             Ok(response) => {
-                let cost = pricing::estimate_cost(&request.model, &response.usage);
-                self.counters.cost_usd += cost;
-                if let Err(error) = self.ledger.add_for(&request.model, cost) {
+                let parts = pricing::estimate_parts(&request.model, &response.usage);
+                self.counters.cost_usd += parts.total();
+                if let Err(error) = self.ledger.add_parts(&request.model, &parts) {
                     tracing::warn!(%error, "cannot record the cost of a probe request");
                 }
                 Ok(response)

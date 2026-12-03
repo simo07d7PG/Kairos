@@ -14,6 +14,7 @@ pub mod journal;
 pub mod logging;
 pub mod memory;
 pub mod notify;
+pub mod permissions;
 pub mod policy;
 pub mod proactive;
 pub mod probes;

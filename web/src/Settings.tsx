@@ -116,8 +116,8 @@ export function Settings({ info, records, initial, focusLimit = null, phone, onC
   // Once per opening: Esc closes, the panel takes the focus, and the focus goes back after.
   useEffect(() => {
     function onKey(event: KeyboardEvent) {
-      // A dialog of a page (a connection's) handles its own Esc first.
-      if (event.key === "Escape" && !document.querySelector(".k-settings .overlay")) {
+      // A dialog of a page (a connection's) or an open menu handles its own Esc first.
+      if (event.key === "Escape" && !document.querySelector(".k-settings .overlay, .k-settings [data-own-escape]")) {
         event.stopPropagation();
         close.current();
       }

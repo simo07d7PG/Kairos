@@ -428,6 +428,43 @@ pub struct ModelCost {
     pub cost_usd: f64,
 }
 
+/// Estimated spend split by what it paid for, in US dollars. The parts add up to the whole.
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize)]
+pub struct SpendParts {
+    pub input: f64,
+    pub output: f64,
+    pub cache_write: f64,
+    pub cache_read: f64,
+    /// Web searches, billed per search.
+    pub search: f64,
+    /// Spend recorded before the ledger kept the split (or without one).
+    pub unsplit: f64,
+}
+
+impl SpendParts {
+    fn of(day: &kairos_core::usage::Day) -> Self {
+        let parts = &day.parts;
+        Self {
+            input: parts.input,
+            output: parts.output,
+            cache_write: parts.cache_write,
+            cache_read: parts.cache_read,
+            search: parts.search,
+            unsplit: day.unsplit(),
+        }
+    }
+
+    fn add(&mut self, other: &Self) {
+        self.input += other.input;
+        self.output += other.output;
+        self.cache_write += other.cache_write;
+        self.cache_read += other.cache_read;
+        self.search += other.search;
+        self.unsplit += other.unsplit;
+    }
+}
+
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Serialize)]
 pub struct UsageDay {
@@ -436,6 +473,8 @@ pub struct UsageDay {
     pub cost_usd: f64,
     /// Per model, for the part of the day's spend that recorded one.
     pub models: Vec<ModelCost>,
+    /// The day's spend by kind.
+    pub parts: SpendParts,
 }
 
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -461,6 +500,10 @@ pub struct Usage {
     pub top_tasks: Vec<UsageTask>,
     /// This calendar month so far.
     pub month_usd: f64,
+    /// `month_usd` by kind.
+    pub month_parts: SpendParts,
+    /// `today_usd` by kind.
+    pub today_parts: SpendParts,
     /// The rate the amounts in won use.
     pub won_per_usd: f64,
 }
@@ -482,6 +525,7 @@ pub async fn usage(State(state): State<AppState>, Query(query): Query<UsageQuery
         .days(days)
         .into_iter()
         .map(|day| UsageDay {
+            parts: SpendParts::of(&day),
             date: day.date,
             cost_usd: day.cost_usd,
             models: day
@@ -515,16 +559,21 @@ pub async fn usage(State(state): State<AppState>, Query(query): Query<UsageQuery
     let settings = tasks.settings();
     let total_usd = days_list.iter().map(|day| day.cost_usd).sum();
     let month = chrono::Local::now().format("%Y-%m").to_string();
-    let month_usd = ledger
-        .days(31)
-        .iter()
-        .filter(|day| day.date.starts_with(&month))
-        .map(|day| day.cost_usd)
-        .sum();
+    let month_days: Vec<kairos_core::usage::Day> =
+        ledger.days(31).into_iter().filter(|day| day.date.starts_with(&month)).collect();
+    let month_usd = month_days.iter().map(|day| day.cost_usd).sum();
+    let mut month_parts = SpendParts::default();
+    for day in &month_days {
+        month_parts.add(&SpendParts::of(day));
+    }
+    // The last of the month's days is today, read once with the rest.
+    let today = month_days.last();
     Json(Usage {
         month_usd,
+        month_parts,
+        today_parts: today.map(SpendParts::of).unwrap_or_default(),
         won_per_usd: settings.won_per_usd,
-        today_usd: ledger.today(),
+        today_usd: today.map_or(0.0, |day| day.cost_usd),
         daily_limit_usd: settings.daily_usd,
         per_task_usd: settings.per_task_usd,
         days: days_list,

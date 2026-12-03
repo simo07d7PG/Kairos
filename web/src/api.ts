@@ -27,6 +27,7 @@ import type {
   Notable,
   OnboardingView,
   OpenBody,
+  PermissionsView,
   Posted,
   PresenceBody,
   RecommendedView,
@@ -288,6 +289,13 @@ export const api = {
   usage: (days: number) => request<Usage>("GET", `/api/usage?days=${days}`),
   grants: () => request<GrantsView>("GET", "/api/grants"),
   revokeGrant: (id: string) => request<void>("DELETE", `/api/grants/${encodeURIComponent(id)}`),
+  permissions: () => request<PermissionsView>("GET", "/api/permissions"),
+  /** Moves a kind of act to `allow` (묻지 않기), `ask` (묻기) or out of `granted` (a revoke). */
+  movePermission: (flag: string, to: string, mode?: string) =>
+    request<PermissionsView>("POST", "/api/permissions/move", { flag, to, mode: mode ?? null }),
+  /** Grants one connected tool, for as long as a grant given on a card lasts. */
+  grantTool: (server: string, tool: string) =>
+    request<PermissionsView>("POST", "/api/permissions/grants", { server, tool }),
   /** Asks the desktop app to exit; a browser tab gets a "not supported" error. */
   quitApp: () => request<void>("POST", "/api/app/quit"),
   /** Hides the quick-entry window (desktop app only). */

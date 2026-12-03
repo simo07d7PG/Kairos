@@ -180,9 +180,9 @@ impl TaskManager {
                 "키로 Claude API에 물어봤지만 답이 오지 않았어요: {error}"
             ))
         })?;
-        let cost = kairos_llm::pricing::estimate_cost(&settings.model, &response.usage);
+        let parts = kairos_llm::pricing::estimate_parts(&settings.model, &response.usage);
         if let Err(error) = kairos_core::usage::Ledger::new(self.dirs().usage.clone())
-            .add_for(&settings.model, cost)
+            .add_parts(&settings.model, &parts)
         {
             tracing::warn!(%error, "cannot record spending");
         }

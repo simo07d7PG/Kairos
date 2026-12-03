@@ -981,9 +981,9 @@ pub async fn run<H: Host>(
             }
         };
 
-        let turn_cost = pricing::estimate_cost(&settings.model, &response.usage);
-        cost_usd += turn_cost;
-        if let Err(error) = ledger.add_for(&settings.model, turn_cost) {
+        let turn_parts = pricing::estimate_parts(&settings.model, &response.usage);
+        cost_usd += turn_parts.total();
+        if let Err(error) = ledger.add_parts(&settings.model, &turn_parts) {
             tracing::warn!(%error, "cannot record spending");
         }
         let history = response.content_for_history();
@@ -1205,8 +1205,9 @@ pub async fn ask_once(
         true,
     );
     let response = client.stream(&request, &mut |_| {}).await?;
-    let cost = pricing::estimate_cost(&settings.model, &response.usage);
-    if let Err(error) = Ledger::new(dirs.usage.clone()).add_for(&settings.model, cost) {
+    let parts = pricing::estimate_parts(&settings.model, &response.usage);
+    let cost = parts.total();
+    if let Err(error) = Ledger::new(dirs.usage.clone()).add_parts(&settings.model, &parts) {
         tracing::warn!(%error, "cannot record spending");
     }
     Ok((response.answer_text(), cost))

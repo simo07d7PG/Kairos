@@ -5,9 +5,10 @@
 //! Only an outward act can be granted: one tool of one connected service that may change
 //! things, or a command that sends or publishes, in the narrow pattern of `rules.rs`
 //! (`git push`). Irreversible acts (payment, system settings, permanent deletion) never are.
-//! Only his click on a card creates one; a typed "응", a wake or the model cannot. A grant
-//! expires and counts its uses, and he sees and revokes it in 권한. A run that has read
-//! outside content or documents gets no grant cover: the act asks again (see `agent/tools.rs`).
+//! Only his click creates one: on a card, or on a connected tool he picks in 권한; a typed
+//! "응", a wake or the model cannot. A grant expires and counts its uses, and he sees and
+//! revokes it in 권한. A run that has read outside content or documents gets no grant cover:
+//! the act asks again (see `agent/tools.rs`).
 //! Grants replace the "always allow" rules of earlier versions, which are migrated once.
 
 use std::{
@@ -145,6 +146,17 @@ impl GrantStore {
     /// Stores a grant for `spec`, lasting `days`, given on `decision`. An identical grant in
     /// force is renewed instead. Refused for what may not be granted.
     pub fn add(&self, spec: RuleSpec, decision: Option<u64>, days: i64) -> io::Result<Grant> {
+        self.add_noted(spec, decision, days, None)
+    }
+
+    /// Like [`GrantStore::add`], with a note for the history (`settings`: given in 권한).
+    pub fn add_noted(
+        &self,
+        spec: RuleSpec,
+        decision: Option<u64>,
+        days: i64,
+        note: Option<&str>,
+    ) -> io::Result<Grant> {
         if !grantable(&spec) {
             return Err(io::Error::other("this kind of act cannot be granted"));
         }
@@ -157,7 +169,7 @@ impl GrantStore {
             existing.expires_at = expires;
             let grant = existing.clone();
             self.write(&file)?;
-            self.log("granted", &grant.spec, Some(&grant.id), Some("renewed"));
+            self.log("granted", &grant.spec, Some(&grant.id), Some(note.unwrap_or("renewed")));
             return Ok(grant);
         }
         file.next = file.next.max(1);
@@ -173,7 +185,7 @@ impl GrantStore {
         file.next += 1;
         file.grants.push(grant.clone());
         self.write(&file)?;
-        self.log("granted", &grant.spec, Some(&grant.id), None);
+        self.log("granted", &grant.spec, Some(&grant.id), note);
         Ok(grant)
     }
 

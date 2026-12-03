@@ -3,6 +3,7 @@
 //! Prices are US dollars per million tokens, taken from the published
 //! price list. They are estimates for budgeting, not billing records.
 
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::types::Usage;
@@ -43,12 +44,54 @@ pub fn price_for(model: &str) -> Option<Price> {
     })
 }
 
-fn cost_of(price: Price, usage: &Usage) -> f64 {
+/// An estimated cost split by what it paid for, in US dollars.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CostParts {
+    #[serde(skip_serializing_if = "is_zero")]
+    pub input: f64,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub output: f64,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub cache_write: f64,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub cache_read: f64,
+    /// Server tools billed per use (web search).
+    #[serde(skip_serializing_if = "is_zero")]
+    pub search: f64,
+}
+
+fn is_zero(value: &f64) -> bool {
+    *value == 0.0
+}
+
+impl CostParts {
+    pub fn total(&self) -> f64 {
+        self.input + self.output + self.cache_write + self.cache_read + self.search
+    }
+
+    pub fn is_zero(&self) -> bool {
+        *self == Self::default()
+    }
+
+    pub fn add(&mut self, other: &Self) {
+        self.input += other.input;
+        self.output += other.output;
+        self.cache_write += other.cache_write;
+        self.cache_read += other.cache_read;
+        self.search += other.search;
+    }
+}
+
+fn cost_of(price: Price, usage: &Usage) -> CostParts {
     let per_token = |tokens: u64, per_million: f64| tokens as f64 * per_million / 1_000_000.0;
-    per_token(usage.input_tokens, price.input)
-        + per_token(usage.output_tokens, price.output)
-        + per_token(usage.cache_creation_input_tokens, price.cache_write)
-        + per_token(usage.cache_read_input_tokens, price.cache_read)
+    CostParts {
+        input: per_token(usage.input_tokens, price.input),
+        output: per_token(usage.output_tokens, price.output),
+        cache_write: per_token(usage.cache_creation_input_tokens, price.cache_write),
+        cache_read: per_token(usage.cache_read_input_tokens, price.cache_read),
+        search: 0.0,
+    }
 }
 
 /// Web search is billed per search on top of tokens.
@@ -68,22 +111,28 @@ fn server_tool_cost(usage: &Map<String, Value>) -> f64 {
 /// When the response carries `usage.iterations` (one entry per model that
 /// ran, e.g. after a server-side fallback), every attempt is counted.
 pub fn estimate_cost(model: &str, usage: &Map<String, Value>) -> f64 {
-    server_tool_cost(usage) + token_cost(model, usage)
+    estimate_parts(model, usage).total()
 }
 
-fn token_cost(model: &str, usage: &Map<String, Value>) -> f64 {
+/// [`estimate_cost`], split into input, output, cache and search.
+pub fn estimate_parts(model: &str, usage: &Map<String, Value>) -> CostParts {
+    let mut parts = token_cost(model, usage);
+    parts.search = server_tool_cost(usage);
+    parts
+}
+
+fn token_cost(model: &str, usage: &Map<String, Value>) -> CostParts {
     let price_or_fallback = |model: &str| price_for(model).unwrap_or(FALLBACK);
 
     if let Some(iterations) =
         usage.get("iterations").and_then(Value::as_array).filter(|i| !i.is_empty())
     {
-        return iterations
-            .iter()
-            .map(|entry| {
-                let entry_model = entry.get("model").and_then(Value::as_str).unwrap_or(model);
-                cost_of(price_or_fallback(entry_model), &Usage::from_json(entry))
-            })
-            .sum();
+        let mut parts = CostParts::default();
+        for entry in iterations {
+            let entry_model = entry.get("model").and_then(Value::as_str).unwrap_or(model);
+            parts.add(&cost_of(price_or_fallback(entry_model), &Usage::from_json(entry)));
+        }
+        return parts;
     }
     cost_of(price_or_fallback(model), &Usage::from_json(&Value::Object(usage.clone())))
 }
@@ -109,6 +158,20 @@ mod tests {
         let cost = estimate_cost("claude-opus-5-5", &usage);
         // 4.00 + 2.00 + 1.00 + 0.20
         assert!((cost - 7.2).abs() < 1e-9, "{cost}");
+        let parts = estimate_parts("claude-opus-5-5", &usage);
+        assert!((parts.input - 4.0).abs() < 1e-9);
+        assert!((parts.output - 2.0).abs() < 1e-9);
+        assert!((parts.cache_write - 1.0).abs() < 1e-9);
+        assert!((parts.cache_read - 0.2).abs() < 1e-9);
+        assert_eq!(parts.search, 0.0);
+    }
+
+    #[test]
+    fn parts_load_with_missing_fields() {
+        let parts: CostParts = serde_json::from_str("{\"input\":0.5}").expect("parts");
+        assert_eq!(parts.input, 0.5);
+        assert_eq!(parts.total(), 0.5);
+        assert!(CostParts::default().is_zero() && !parts.is_zero());
     }
 
     #[test]
@@ -123,6 +186,7 @@ mod tests {
     fn web_searches_are_charged_per_request() {
         let usage = map(json!({"server_tool_use": {"web_search_requests": 3}}));
         assert!((estimate_cost("claude-opus-5-5", &usage) - 0.03).abs() < 1e-9);
+        assert!((estimate_parts("claude-opus-5-5", &usage).search - 0.03).abs() < 1e-9);
     }
 
     #[test]

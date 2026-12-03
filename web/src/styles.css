@@ -3409,6 +3409,8 @@ table {
 
 .k-spend {
   display: grid;
+  /* A wide table scrolls in its own box instead of widening the page. */
+  grid-template-columns: minmax(0, 1fr);
   gap: 24px;
 }
 
@@ -3432,6 +3434,9 @@ table {
 
 .k-spend-top dd {
   margin: 4px 0 0;
+}
+
+.k-spend-top .k-spend-figure {
   font: 700 var(--fs-6) / 1.3 var(--font-ui);
 }
 
@@ -3470,6 +3475,365 @@ table {
 
 .k-spend-days small {
   color: var(--ink-3);
+}
+
+/* 쓴 돈's kinds of cost. One colour each, in the order they stack; checked with the data-viz
+   palette validator (adjacent pairs under protan/deutan simulation, lightness band, 3:1 against
+   the sheet) in both themes. Text never wears these colours: a swatch or key beside the words
+   carries them. 구분 없음 is a neutral grey on purpose. */
+.k-spend {
+  --spend-input: #2f6fd6;
+  --spend-cache: #0e9c86;
+  --spend-output: #8a5ce0;
+  --spend-search: #d4578f;
+  --spend-unsplit: #7d8796;
+  --spend-fill: 0.2;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .k-spend {
+    --spend-input: #5b8ef0;
+    --spend-cache: #1fae95;
+    --spend-output: #9a80ee;
+    --spend-search: #e2649b;
+    --spend-unsplit: #6b7584;
+    --spend-fill: 0.28;
+  }
+}
+
+:root[data-theme="dark"] .k-spend {
+  --spend-input: #5b8ef0;
+  --spend-cache: #1fae95;
+  --spend-output: #9a80ee;
+  --spend-search: #e2649b;
+  --spend-unsplit: #6b7584;
+  --spend-fill: 0.28;
+}
+
+.k-spend .is-input {
+  --c: var(--spend-input);
+}
+
+.k-spend .is-cache {
+  --c: var(--spend-cache);
+}
+
+.k-spend .is-output {
+  --c: var(--spend-output);
+}
+
+.k-spend .is-search {
+  --c: var(--spend-search);
+}
+
+.k-spend .is-unsplit {
+  --c: var(--spend-unsplit);
+}
+
+.k-swatch {
+  flex: none;
+  width: 10px;
+  height: 10px;
+  border-radius: 3px;
+  background: var(--c);
+}
+
+/* A figure split into its kinds: a thin bar, then the parts in words. */
+.k-spend-top .k-split {
+  margin-top: 10px;
+}
+
+.k-split-bar {
+  display: flex;
+  gap: 2px;
+  height: 8px;
+  overflow: hidden;
+  border-radius: var(--r-full);
+}
+
+.k-split-bar i {
+  flex: 1 1 0;
+  min-width: 3px;
+  background: var(--c);
+}
+
+.k-split ul {
+  display: grid;
+  gap: 3px;
+  margin: 10px 0 0;
+  padding: 0;
+  list-style: none;
+  font-size: var(--fs-2);
+  color: var(--ink-2);
+}
+
+.k-split li {
+  display: grid;
+  grid-template-columns: 10px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+}
+
+.k-split li b {
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.k-spend-estimate {
+  margin: 4px 0 0;
+  font-size: var(--fs-2);
+  line-height: 1.6;
+  color: var(--ink-2);
+}
+
+.k-spend-estimate b {
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.k-spend-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  margin-bottom: 12px;
+}
+
+.k-spend-head h3 {
+  margin: 0;
+}
+
+.k-segments.is-compact {
+  width: auto;
+  max-width: none;
+}
+
+.k-segments.is-compact label {
+  min-height: 30px;
+  padding: 0 14px;
+  font-size: var(--fs-2);
+}
+
+.k-legend {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(176px, 1fr));
+  align-items: start;
+  gap: 8px 16px;
+  margin: 0 0 12px;
+  padding: 0;
+  list-style: none;
+}
+
+.k-legend li {
+  display: grid;
+  grid-template-columns: 10px auto minmax(0, 1fr);
+  align-content: start;
+  align-items: center;
+  gap: 2px 8px;
+  font-size: var(--fs-2);
+}
+
+.k-legend-name {
+  color: var(--ink-2);
+}
+
+.k-legend b {
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.k-legend small {
+  grid-column: 2 / -1;
+  font-size: var(--fs-1);
+  line-height: 1.4;
+  color: var(--ink-3);
+}
+
+/* The chart: sized in pixels to its box, so its text stays the page's size. */
+.k-chart {
+  position: relative;
+  border-radius: var(--r-s);
+  outline: none;
+}
+
+.k-chart:focus-visible {
+  box-shadow: 0 0 0 2px var(--brand);
+}
+
+.k-chart-svg {
+  display: block;
+  overflow: visible;
+}
+
+.k-chart-svg text {
+  font: 500 12px / 1 var(--font-ui);
+  font-variant-numeric: tabular-nums;
+  fill: var(--ink-3);
+}
+
+.k-chart-svg .k-chart-unit {
+  font-weight: 600;
+}
+
+.k-chart-grid line {
+  stroke: var(--line);
+  stroke-width: 1;
+  shape-rendering: crispEdges;
+}
+
+.k-chart-grid line.is-base {
+  stroke: var(--line-strong);
+}
+
+.k-chart-area {
+  fill: var(--c);
+  fill-opacity: var(--spend-fill);
+  stroke: none;
+}
+
+.k-chart-line {
+  fill: none;
+  stroke: var(--c);
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.k-chart-cross line {
+  stroke: var(--ink-3);
+  stroke-width: 1;
+  shape-rendering: crispEdges;
+}
+
+.k-chart-cross circle {
+  fill: var(--c);
+  stroke: var(--sheet);
+  stroke-width: 2;
+}
+
+.k-chart-hit {
+  fill: transparent;
+  cursor: crosshair;
+  touch-action: pan-y;
+}
+
+.k-chart-tip {
+  position: absolute;
+  top: 6px;
+  z-index: 2;
+  min-width: 172px;
+  padding: 10px 12px;
+  border-radius: var(--r-s);
+  background: var(--raised);
+  box-shadow:
+    0 0 0 1px var(--line),
+    var(--elev-3);
+  font-size: var(--fs-2);
+  pointer-events: none;
+}
+
+.k-chart-tip p {
+  margin: 0;
+}
+
+.k-chart-tip-day {
+  display: grid;
+  gap: 1px;
+  margin-bottom: 8px !important;
+}
+
+.k-chart-tip-day b {
+  font-weight: 700;
+  color: var(--ink);
+}
+
+.k-chart-tip-day span,
+.k-chart-tip li span,
+.k-chart-tip-total span {
+  color: var(--ink-2);
+}
+
+.k-chart-tip ul {
+  display: grid;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.k-chart-tip li {
+  display: grid;
+  grid-template-columns: 12px auto minmax(0, 1fr);
+  align-items: center;
+  gap: 8px;
+}
+
+.k-chart-tip li b,
+.k-chart-tip-total b {
+  font-weight: 700;
+  color: var(--ink);
+}
+
+.k-tipkey {
+  width: 12px;
+  height: 3px;
+  border-radius: 2px;
+  background: var(--c);
+}
+
+.k-chart-tip-total {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 8px !important;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+}
+
+.k-spend-table {
+  margin-top: 6px;
+}
+
+.k-spend-table > summary {
+  display: inline-flex;
+  align-items: center;
+  min-height: 32px;
+  font: 600 var(--fs-2) / 1 var(--font-ui);
+  color: var(--brand);
+  cursor: pointer;
+}
+
+.k-table-scroll {
+  margin-top: 6px;
+  overflow-x: auto;
+}
+
+.k-spend-table table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--fs-2);
+}
+
+.k-spend-table th,
+.k-spend-table td {
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--line);
+  text-align: right;
+  white-space: nowrap;
+}
+
+.k-spend-table th:first-child {
+  text-align: left;
+}
+
+.k-spend-table thead th {
+  font-weight: 600;
+  color: var(--ink-2);
+}
+
+.k-spend-table tbody th {
+  font-weight: 500;
 }
 
 .k-spend-limits {
@@ -3895,14 +4259,310 @@ table {
   overflow-wrap: anywhere;
 }
 
-/* 권한 and 보관함 */
-.k-permissions h3 {
-  margin: 20px 0 8px;
-  font-size: var(--fs-4);
+/* 권한: three places, each a list of kinds of act with a 옮기기 menu; and 보관함 */
+.k-permissions {
+  display: grid;
+  gap: 16px;
 }
 
-.k-permissions h3:first-child {
+.k-perm-sec {
+  padding: 14px 16px 4px;
+  border-radius: var(--r-m);
+  background: var(--raised);
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+
+.k-perm-head {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 12px;
+  padding-bottom: 12px;
+}
+
+.k-perm-head h3 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  font: 700 var(--fs-4) / 1.35 var(--font-ui);
+}
+
+.k-perm-head p {
+  margin: 2px 0 0;
+  font-size: var(--fs-2);
+  line-height: 1.55;
+  color: var(--ink-2);
+}
+
+.k-perm-badge {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 9px;
+  background: var(--soft);
+  color: var(--ink-2);
+}
+
+.k-perm-sec.is-allow .k-perm-badge {
+  background: var(--ok-soft);
+  color: var(--ok);
+}
+
+.k-perm-sec.is-granted .k-perm-badge {
+  background: var(--brand-soft);
+  color: var(--brand);
+}
+
+.k-perm-count {
+  padding: 0 8px;
+  border-radius: var(--r-full);
+  background: var(--soft);
+  font: 600 var(--fs-1) / 1.6 var(--font-ui);
+  color: var(--ink-2);
+}
+
+.k-perm-sec > .k-empty {
+  margin: 0;
+  padding: 12px 0 14px;
+  border-top: 1px solid var(--line);
+}
+
+.k-perm-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.k-perm-row {
+  display: grid;
+  grid-template-columns: 28px minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 12px;
+  padding: 12px 0;
+  border-top: 1px solid var(--line);
+  transition: opacity var(--t-fast);
+}
+
+.k-perm-row.is-busy {
+  opacity: 0.6;
+}
+
+.k-perm-icon {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  margin-top: 1px;
+  border-radius: 8px;
+  background: var(--soft);
+  color: var(--ink-2);
+}
+
+.k-perm-main {
+  min-width: 0;
+}
+
+.k-perm-name {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 8px;
+  margin: 0;
+  font: 600 var(--fs-3) / 1.45 var(--font-ui);
+  overflow-wrap: anywhere;
+}
+
+.k-perm-tag {
+  padding: 0 7px;
+  border-radius: 6px;
+  background: var(--soft);
+  box-shadow: inset 0 0 0 1px var(--line);
+  font: 600 var(--fs-1) / 1.5 var(--font-ui);
+  color: var(--ink-2);
+}
+
+.k-perm-what {
+  margin: 2px 0 0;
+  font-size: var(--fs-2);
+  line-height: 1.55;
+  color: var(--ink-2);
+}
+
+.k-perm-mode {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  margin: 8px 0 0;
+  font-size: var(--fs-2);
+  color: var(--ink-2);
+}
+
+.k-permissions .k-perm-mode select {
+  width: auto;
+  max-width: 100%;
+  min-height: 32px;
+  padding: 4px 8px;
+  border-color: var(--line-strong);
+  border-radius: var(--r-s);
+  background: var(--raised);
+  font-size: var(--fs-2);
+  color: var(--ink);
+}
+
+.k-perm-confirm {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border-radius: var(--r-s);
+  background: var(--turn-soft);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--turn) 45%, transparent);
+}
+
+.k-perm-row-confirm {
+  grid-column: 2 / -1;
+  max-width: 560px;
+}
+
+.k-perm-row-confirm .k-perm-confirm {
   margin-top: 0;
+}
+
+.k-perm-confirm p {
+  margin: 0;
+  font-size: var(--fs-2);
+  line-height: 1.6;
+  color: var(--ink);
+}
+
+.k-perm-confirm .k-acts {
+  margin-top: 8px;
+}
+
+.k-perm-pending {
+  padding-bottom: 12px;
+}
+
+.k-perm-pending .k-perm-confirm {
+  margin-top: 0;
+}
+
+/* The 옮기기 menu and the 추가 lists: a panel under their button. */
+.k-fly {
+  position: relative;
+  flex: none;
+}
+
+.k-fly > .k-btn {
+  gap: 4px;
+  white-space: nowrap;
+}
+
+.k-fly > .k-btn.is-open {
+  background: var(--soft-hover);
+}
+
+.k-fly-panel {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 30;
+  width: min(320px, calc(100vw - 40px));
+  max-height: min(440px, 60vh);
+  overflow: auto;
+  padding: 6px;
+  border-radius: var(--r-m);
+  background: var(--raised);
+  box-shadow:
+    0 0 0 1px var(--line),
+    var(--elev-3);
+  outline: none;
+  transform-origin: calc(100% - 24px) 0;
+  animation: k-popup 160ms var(--ease) both;
+}
+
+.k-fly-panel.is-up {
+  top: auto;
+  bottom: calc(100% + 6px);
+  transform-origin: calc(100% - 24px) 100%;
+}
+
+.k-fly-head {
+  margin: 4px 10px 6px;
+  font-size: var(--fs-1);
+  color: var(--ink-3);
+}
+
+.k-fly-head b {
+  color: var(--ink);
+}
+
+.k-fly-item {
+  display: grid;
+  gap: 2px;
+  width: 100%;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: var(--r-s);
+  background: none;
+  font: 500 var(--fs-3) / 1.4 var(--font-ui);
+  color: var(--ink);
+  text-align: left;
+}
+
+@media (hover: hover) {
+  .k-fly-item:not(.is-off):hover {
+    background: var(--soft);
+  }
+}
+
+.k-fly-item:focus-visible {
+  outline: none;
+  background: var(--soft-hover);
+  box-shadow: inset 0 0 0 2px var(--brand);
+}
+
+.k-fly-item small {
+  font-size: var(--fs-1);
+  line-height: 1.45;
+  color: var(--ink-3);
+}
+
+.k-fly-item.is-off {
+  cursor: not-allowed;
+}
+
+.k-fly-item.is-off .k-fly-title {
+  color: var(--ink-3);
+}
+
+.k-fly-item.is-off small {
+  color: var(--ink-2);
+}
+
+.k-fly-now {
+  margin-left: 4px;
+  font-size: var(--fs-1);
+  font-weight: 400;
+  color: var(--ink-3);
+}
+
+.k-fly-empty {
+  margin: 0;
+  padding: 6px 10px 8px;
+  font-size: var(--fs-2);
+  line-height: 1.55;
+  color: var(--ink-2);
+}
+
+.k-fly-foot {
+  margin: 6px 4px 2px;
+  padding: 8px 6px 2px;
+  border-top: 1px solid var(--line);
+  font-size: var(--fs-1);
+  line-height: 1.45;
+  color: var(--ink-3);
 }
 
 .k-plain-list {
@@ -3917,7 +4577,6 @@ table {
   margin-top: 4px;
 }
 
-.k-grants,
 .k-holds {
   list-style: none;
   display: grid;
@@ -3926,7 +4585,6 @@ table {
   padding: 0;
 }
 
-.k-grant,
 .k-hold {
   padding: 12px 14px;
   border-radius: var(--r-s);
@@ -3938,12 +4596,6 @@ table {
   box-shadow: inset 0 0 0 1px var(--turn), inset 4px 0 0 var(--turn);
 }
 
-.k-grant-what {
-  margin: 0;
-  font-size: var(--fs-3);
-  line-height: var(--lh-ui);
-}
-
 .k-grant-meta {
   display: flex;
   flex-wrap: wrap;
@@ -3953,7 +4605,6 @@ table {
   color: var(--ink-3);
 }
 
-.k-grant .k-acts,
 .k-hold .k-acts {
   margin-top: 8px;
 }
@@ -4037,10 +4688,6 @@ table {
 
 .k-told ul {
   margin-top: 2px;
-}
-
-.k-permissions .k-plain-list {
-  margin-bottom: 18px;
 }
 
 /* Promises and kept lines in the thread: made (with 취소 while kept), come due */

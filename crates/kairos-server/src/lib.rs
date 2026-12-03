@@ -37,6 +37,7 @@ mod memory_api;
 mod model_api;
 mod native;
 mod onboarding;
+mod permissions_api;
 mod preview;
 mod reach;
 mod rules_api;
@@ -302,6 +303,9 @@ pub fn router(state: AppState) -> Router {
         .route("/usage", get(manage::usage))
         .route("/grants", get(hands_api::grants))
         .route("/grants/{id}", axum::routing::delete(hands_api::revoke))
+        .route("/permissions", get(permissions_api::get))
+        .route("/permissions/move", post(permissions_api::move_to))
+        .route("/permissions/grants", post(permissions_api::grant))
         .route("/undo/{key}", get(hands_api::undo_view).post(hands_api::undo))
         .route("/held", get(hands_api::held_list))
         .route("/held/{id}/restore", post(hands_api::held_restore))

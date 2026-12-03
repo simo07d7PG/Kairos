@@ -1,4 +1,7 @@
 //! Daily spending ledger, one small JSON file per local day.
+//!
+//! Every amount is an estimate from token usage and the price list (`kairos_llm::pricing`),
+//! not a billing record.
 
 use std::{
     collections::BTreeMap,
@@ -6,6 +9,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use kairos_llm::pricing::CostParts;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -18,6 +22,11 @@ struct DayRecord {
     /// Part of `cost_usd` that the heartbeat spent.
     #[serde(default, skip_serializing_if = "is_zero")]
     heartbeat_usd: f64,
+    /// Spend by what it paid for (input, output, cache, search). Files from before this field
+    /// existed have none, and spend added without a split is not in it either: `cost_usd` can
+    /// exceed its total.
+    #[serde(default, skip_serializing_if = "CostParts::is_zero")]
+    parts: CostParts,
 }
 
 fn is_zero(value: &f64) -> bool {
@@ -33,6 +42,17 @@ pub struct Day {
     pub models: BTreeMap<String, f64>,
     /// What the heartbeat spent (included in `cost_usd`).
     pub heartbeat_usd: f64,
+    /// The part of `cost_usd` recorded with a split by kind.
+    pub parts: CostParts,
+}
+
+impl Day {
+    /// The part of the day's spend recorded without a split (older files, plain [`Ledger::add`]).
+    pub fn unsplit(&self) -> f64 {
+        let rest = self.cost_usd - self.parts.total();
+        // Rounding in the sums must not show up as a sliver of unsplit spend.
+        if rest > 1e-9 { rest } else { 0.0 }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -84,6 +104,7 @@ impl Ledger {
                     cost_usd: record.cost_usd,
                     models: record.models,
                     heartbeat_usd: record.heartbeat_usd,
+                    parts: record.parts,
                 }
             })
             .collect()
@@ -96,13 +117,18 @@ impl Ledger {
 
     /// Like [`Ledger::add`], also recording which model the spend was for.
     pub fn add_for(&self, model: &str, cost_usd: f64) -> io::Result<()> {
-        self.add_inner(model, cost_usd, false)
+        self.add_inner(model, cost_usd, None, false)
+    }
+
+    /// Adds one response's estimate, split by kind, for `model`.
+    pub fn add_parts(&self, model: &str, parts: &CostParts) -> io::Result<()> {
+        self.add_inner(model, parts.total(), Some(parts), false)
     }
 
     /// Like [`Ledger::add_for`] for the heartbeat's own requests, which also
     /// count toward the heartbeat's separate daily cap.
     pub fn add_heartbeat(&self, model: &str, cost_usd: f64) -> io::Result<()> {
-        self.add_inner(model, cost_usd, true)
+        self.add_inner(model, cost_usd, None, true)
     }
 
     /// What the heartbeat spent today.
@@ -110,7 +136,13 @@ impl Ledger {
         read(&self.file()).heartbeat_usd
     }
 
-    fn add_inner(&self, model: &str, cost_usd: f64, heartbeat: bool) -> io::Result<()> {
+    fn add_inner(
+        &self,
+        model: &str,
+        cost_usd: f64,
+        parts: Option<&CostParts>,
+        heartbeat: bool,
+    ) -> io::Result<()> {
         if cost_usd <= 0.0 {
             return Ok(());
         }
@@ -130,6 +162,9 @@ impl Ledger {
         }
         if !model.is_empty() {
             *record.models.entry(model.to_owned()).or_insert(0.0) += cost_usd;
+        }
+        if let Some(parts) = parts {
+            record.parts.add(parts);
         }
         let text = serde_json::to_string(&record).map_err(io::Error::other)?;
         let temporary = path.with_extension("json.tmp");
@@ -185,6 +220,40 @@ mod tests {
         assert!(today.models.contains_key("claude-haiku-5-5"));
         assert!(dir.path().join("nothing").read_dir().is_err());
         assert!(Ledger::new(dir.path().join("nothing")).days(2).iter().all(|d| d.cost_usd == 0.0));
+    }
+
+    #[test]
+    fn spend_split_by_kind_and_old_files() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let ledger = Ledger::new(dir.path().to_path_buf());
+        // A file from before the split: all of it stays unsplit.
+        fs::write(ledger.file(), "{\"cost_usd\":1.0,\"models\":{\"claude-opus-5-5\":1.0}}")
+            .expect("write");
+        let today = ledger.days(1).pop().expect("today");
+        assert!(today.parts.is_zero());
+        assert_eq!(today.unsplit(), 1.0);
+
+        let parts = CostParts {
+            input: 0.5,
+            output: 0.25,
+            cache_write: 0.125,
+            cache_read: 0.0625,
+            search: 0.0,
+        };
+        ledger.add_parts("claude-opus-5-5", &parts).expect("add");
+        ledger.add_parts("claude-opus-5-5", &parts).expect("add");
+        // Spend added without a split stays unsplit.
+        ledger.add(0.5).expect("add");
+        let today = ledger.days(1).pop().expect("today");
+        assert!((today.cost_usd - 3.375).abs() < 1e-9);
+        assert!((today.parts.input - 1.0).abs() < 1e-9);
+        assert!((today.parts.cache_read - 0.125).abs() < 1e-9);
+        assert!((today.unsplit() - 1.5).abs() < 1e-9);
+        assert!((today.models["claude-opus-5-5"] - 2.875).abs() < 1e-9);
+        // Parts at zero are not written.
+        let written = fs::read_to_string(ledger.file()).expect("read");
+        assert!(written.contains("\"cache_write\":0.25"), "{written}");
+        assert!(!written.contains("search"), "{written}");
     }
 
     #[test]

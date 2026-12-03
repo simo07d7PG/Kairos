@@ -1155,6 +1155,105 @@ step: string, question: number,
  */
 times: Array<[string, string]>, };
 
+export type MoveView = { 
+/**
+ * `allow`, `ask` or `granted`.
+ */
+to: string, 
+/**
+ * Why it cannot go there: `irreversible`, `reversible`, `narrow`, `pick_tool` (a grant
+ * needs a tool picked first), `on_card` or `job_only`. Null when it can.
+ */
+blocked: string | null, };
+
+export type FlagView = { 
+/**
+ * `send`, `service:mail` or `grant:G-3`.
+ */
+id: string, 
+/**
+ * `category`, `service` or `grant`.
+ */
+kind: string, 
+/**
+ * `allow` (묻지 않기), `ask` (묻기) or `granted` (허락한 것).
+ */
+place: string, 
+/**
+ * How it asks, for a kind that can ask in more than one way.
+ */
+mode: string | null, 
+/**
+ * The ways it can ask, the default first; empty when there is one.
+ */
+modes: Array<string>, 
+/**
+ * It cannot be undone, so it always asks.
+ */
+irreversible: boolean, 
+/**
+ * The other two places.
+ */
+moves: Array<MoveView>, 
+/**
+ * The connected service of a `service` kind.
+ */
+service: string | null, 
+/**
+ * The grant of a `grant` kind.
+ */
+grant: GrantView | null, };
+
+export type ToolChoice = { server: string, 
+/**
+ * Its name on the server.
+ */
+tool: string, description: string, 
+/**
+ * A grant in force covers it for any recipient.
+ */
+granted: boolean, 
+/**
+ * Its service never asks already.
+ */
+allowed: boolean, };
+
+export type FlagChange = { at: string, flag: string, from: string, to: string, mode: string | null, };
+
+export type PermissionsView = { flags: Array<FlagView>, 
+/**
+ * Connected tools a grant can be given for, by service.
+ */
+tools: Array<ToolChoice>, 
+/**
+ * How long a grant given here lasts.
+ */
+grant_days: number, 
+/**
+ * Moves of the kinds, newest first.
+ */
+history: Array<FlagChange>, 
+/**
+ * Changes of the grants, newest first.
+ */
+grant_history: Array<GrantChange>, 
+/**
+ * The settings can be changed (there is a config file to keep them in).
+ */
+editable: boolean, };
+
+export type FlagMoveBody = { flag: string, 
+/**
+ * `allow`, `ask` or `granted`.
+ */
+to: string, 
+/**
+ * How it asks after the move, for a kind with more than one way.
+ */
+mode?: string | null, };
+
+export type ToolGrantBody = { server: string, tool: string, };
+
 export type FileText = { path: string, text: string, };
 
 export type SkillFile = { path: string, size: number, };
@@ -1173,6 +1272,16 @@ export type DeletedSkills = { deleted: Array<DeletedItem>, };
 
 export type ModelCost = { model: string, cost_usd: number, };
 
+export type SpendParts = { input: number, output: number, cache_write: number, cache_read: number, 
+/**
+ * Web searches, billed per search.
+ */
+search: number, 
+/**
+ * Spend recorded before the ledger kept the split (or without one).
+ */
+unsplit: number, };
+
 export type UsageDay = { 
 /**
  * Local date, `YYYY-MM-DD`.
@@ -1181,7 +1290,11 @@ date: string, cost_usd: number,
 /**
  * Per model, for the part of the day's spend that recorded one.
  */
-models: Array<ModelCost>, };
+models: Array<ModelCost>, 
+/**
+ * The day's spend by kind.
+ */
+parts: SpendParts, };
 
 export type UsageTask = { id: string, title: string, cost_usd: number, created_at: string, turns: number, };
 
@@ -1198,6 +1311,14 @@ top_tasks: Array<UsageTask>,
  * This calendar month so far.
  */
 month_usd: number, 
+/**
+ * `month_usd` by kind.
+ */
+month_parts: SpendParts, 
+/**
+ * `today_usd` by kind.
+ */
+today_parts: SpendParts, 
 /**
  * The rate the amounts in won use.
  */
