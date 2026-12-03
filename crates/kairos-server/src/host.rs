@@ -438,13 +438,25 @@ impl Host for DeskHost {
             self.manager.draw_remembered(Speaker::Desk, None, id, action, None);
             return;
         }
+        // What this request carried is what the conversation holds now (the context line).
+        let request = match &event {
+            AgentEvent::TurnFinished { usage, .. } => Some(
+                usage.input_tokens
+                    + usage.cache_read_input_tokens
+                    + usage.cache_creation_input_tokens,
+            ),
+            _ => None,
+        };
+        if let Some(used) = request {
+            self.manager.desk().note_request(used);
+        }
         if let Some(event) = task_event(event) {
-            let step = matches!(event, TaskEvent::ToolStarted { .. });
+            let changed = matches!(event, TaskEvent::ToolStarted { .. }) || request.is_some();
             if let TaskEvent::ToolStarted { name, summary } = &event {
                 self.manager.desk().set_step(Some((name.clone(), summary.clone())));
             }
             self.record(event);
-            if step {
+            if changed {
                 self.manager.state_changed();
             }
         }

@@ -2055,11 +2055,15 @@ table {
 }
 
 /* The composer: present on every view, never disabled */
-.k-composer {
-  position: relative;
+/* The box and, under it, the conversation's model and its context */
+.k-composer-wrap {
   flex: none;
   width: min(720px, calc(100% - 2 * var(--edge, 28px)));
-  margin: 0 auto 20px;
+  margin: 0 auto 10px;
+}
+
+.k-composer {
+  position: relative;
   padding: 6px;
   border-radius: 14px;
   background: var(--sheet);
@@ -2200,6 +2204,451 @@ table {
 .k-composer .staged,
 .k-composer .voice-status {
   margin: 4px 6px 6px;
+}
+
+/* Under the box: small and quiet, the model on the left and the context on the right */
+.k-composer-foot {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 30px;
+  padding: 2px 2px 0;
+  font-size: var(--fs-1);
+  color: var(--ink-3);
+}
+
+.k-model,
+.k-ctx {
+  position: relative;
+  min-width: 0;
+}
+
+.k-ctx {
+  margin-left: auto;
+}
+
+.k-model-btn,
+.k-ctx-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 28px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--r-s);
+  background: none;
+  font: 500 var(--fs-1) / 1 var(--font-ui);
+  color: var(--ink-2);
+  transition:
+    background var(--t-fast),
+    color var(--t-fast),
+    transform var(--t-fast) var(--ease);
+}
+
+.k-model-btn {
+  margin-left: -2px;
+  color: var(--ink-2);
+}
+
+.k-model-btn .icon {
+  color: var(--ink-3);
+}
+
+.k-model-btn.is-chosen .icon {
+  color: var(--brand);
+}
+
+.k-model-caret {
+  color: var(--ink-3);
+  transition: transform var(--t-fast) var(--ease);
+}
+
+.k-model-btn.is-open .k-model-caret {
+  transform: rotate(180deg);
+}
+
+@media (hover: hover) {
+  .k-model-btn:hover,
+  .k-ctx-btn:hover {
+    background: var(--soft);
+    color: var(--ink);
+  }
+}
+
+.k-model-btn:active,
+.k-ctx-btn:active {
+  transform: scale(0.97);
+}
+
+.k-model-btn.is-open {
+  background: var(--soft);
+  color: var(--ink);
+}
+
+.k-ctx-btn {
+  margin-right: -2px;
+  color: var(--ink-3);
+}
+
+.k-ctx-text {
+  white-space: nowrap;
+}
+
+.k-ctx-bar {
+  position: relative;
+  flex: none;
+  width: 44px;
+  height: 3px;
+  overflow: hidden;
+  border-radius: 2px;
+  background: var(--line);
+}
+
+.k-ctx-bar i {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: var(--ink-3);
+  transform: translateX(-100%);
+  transition: transform 0.4s var(--ease);
+}
+
+.k-ctx.is-warn .k-ctx-btn {
+  color: var(--turn-ink);
+}
+
+.k-ctx.is-warn .k-ctx-bar {
+  background: var(--turn-soft);
+}
+
+.k-ctx.is-warn .k-ctx-bar i {
+  background: var(--turn);
+}
+
+.k-ctx-warn {
+  font-weight: 600;
+}
+
+.k-foot-note {
+  margin: 0 0 0 auto;
+  padding: 0 4px;
+  font-size: var(--fs-1);
+  color: var(--ink-2);
+  text-align: right;
+  animation: k-fade var(--t) ease both;
+}
+
+/* The two popovers open upward from their button */
+.k-model-menu,
+.k-ctx-about {
+  position: absolute;
+  bottom: calc(100% + 6px);
+  z-index: 30;
+  border-radius: var(--r-m);
+  background: var(--raised);
+  box-shadow:
+    0 0 0 1px var(--line),
+    var(--elev-3);
+  animation: k-popup 160ms var(--ease) both;
+}
+
+.k-model-menu {
+  left: -2px;
+  width: min(360px, calc(100vw - 32px));
+  max-height: min(520px, calc(100dvh - 160px));
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  outline: none;
+  transform-origin: 16px 100%;
+}
+
+.k-ctx-about {
+  right: -2px;
+  width: min(340px, calc(100vw - 32px));
+  padding: 14px 16px 6px;
+  font-size: var(--fs-2);
+  line-height: var(--lh-ui);
+  color: var(--ink-2);
+  transform-origin: calc(100% - 24px) 100%;
+}
+
+.k-ctx-about > b {
+  display: block;
+  margin-bottom: 4px;
+  font-size: var(--fs-3);
+  color: var(--ink);
+}
+
+.k-ctx-about p {
+  margin: 0 0 8px;
+}
+
+.k-ctx-about p b {
+  color: var(--ink);
+  font-weight: 600;
+}
+
+@keyframes k-popup {
+  from {
+    opacity: 0;
+    transform: translateY(4px) scale(0.97);
+  }
+}
+
+.k-mm-head {
+  display: grid;
+  gap: 2px;
+  padding: 14px 16px 10px;
+  border-bottom: 1px solid var(--line);
+}
+
+.k-mm-head b {
+  font: 600 var(--fs-3) / 1.35 var(--font-ui);
+  color: var(--ink);
+}
+
+.k-mm-head span {
+  font-size: var(--fs-1);
+  line-height: 1.45;
+  color: var(--ink-2);
+}
+
+.k-mm-list {
+  display: grid;
+  padding: 4px;
+}
+
+.k-model-menu > .k-mm-list {
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.k-mm-row {
+  display: grid;
+  grid-template-columns: 18px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 52px;
+  padding: 8px 12px 8px 10px;
+  border: 0;
+  border-radius: var(--r-s);
+  background: none;
+  text-align: left;
+  color: var(--ink);
+  transition: background var(--t-fast);
+}
+
+@media (hover: hover) {
+  .k-mm-row:hover {
+    background: var(--soft);
+  }
+}
+
+.k-mm-row:focus-visible,
+.k-mm-more:focus-visible,
+.k-mm-action:focus-visible {
+  outline: none;
+  background: var(--soft-hover);
+  box-shadow: inset 0 0 0 2px var(--brand);
+}
+
+.k-mm-row.is-on {
+  background: var(--brand-soft);
+}
+
+.k-mm-row.is-on:focus-visible {
+  background: var(--brand-soft);
+}
+
+.k-mm-row.is-on .k-model-tag {
+  background: var(--sheet);
+}
+
+.k-mm-row[aria-busy="true"] {
+  opacity: 0.7;
+}
+
+.k-mm-check {
+  display: grid;
+  place-items: center;
+  color: var(--brand);
+}
+
+.k-mm-main {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.k-mm-name {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font: 600 var(--fs-3) / 1.35 var(--font-ui);
+}
+
+.k-mm-main small {
+  font-size: var(--fs-1);
+  line-height: 1.4;
+  color: var(--ink-2);
+}
+
+.k-mm-cost {
+  font-size: var(--fs-1);
+  color: var(--ink-2);
+  white-space: nowrap;
+}
+
+.k-mm-more {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 36px;
+  margin: 0 4px 4px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: var(--r-s);
+  background: none;
+  font: 500 var(--fs-2) / 1 var(--font-ui);
+  color: var(--brand);
+}
+
+.k-mm-more .icon {
+  transform: rotate(90deg);
+  transition: transform var(--t-fast) var(--ease);
+}
+
+.k-mm-more[aria-expanded="true"] .icon {
+  transform: rotate(-90deg);
+}
+
+.k-mm-empty {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 18px 16px;
+  font-size: var(--fs-2);
+  color: var(--ink-2);
+}
+
+.k-mm-error {
+  margin: 0;
+  padding: 0 16px 10px;
+  font-size: var(--fs-2);
+  color: var(--bad);
+}
+
+.k-mm-foot {
+  display: grid;
+  padding: 4px;
+  border-top: 1px solid var(--line);
+}
+
+.k-mm-action {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 40px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: var(--r-s);
+  background: none;
+  font: 500 var(--fs-2) / 1.3 var(--font-ui);
+  color: var(--ink);
+  text-align: left;
+}
+
+.k-mm-action .icon {
+  flex: none;
+  color: var(--ink-2);
+}
+
+.k-mm-action small {
+  margin-left: 4px;
+  font-size: var(--fs-1);
+  color: var(--ink-3);
+}
+
+@media (hover: hover) {
+  .k-mm-more:hover,
+  .k-mm-action:hover {
+    background: var(--soft);
+  }
+}
+
+.k-mm-scrim {
+  display: none;
+}
+
+/* On a phone: the context in short, and the menu as a sheet from the bottom */
+.is-phone .k-ctx-long {
+  display: none;
+}
+
+.is-phone .k-mm-scrim {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: block;
+  background: var(--scrim);
+  animation: k-fade var(--t) ease both;
+}
+
+.is-phone .k-model-menu {
+  position: fixed;
+  inset: auto 0 0;
+  z-index: 61;
+  width: auto;
+  max-height: min(78dvh, 640px);
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+  border-radius: var(--r-l) var(--r-l) 0 0;
+  animation: k-sheet 260ms var(--ease) both;
+}
+
+.is-phone .k-model-menu::before {
+  content: "";
+  align-self: center;
+  flex: none;
+  width: 36px;
+  height: 4px;
+  margin: 8px 0 0;
+  border-radius: 2px;
+  background: var(--line-strong);
+}
+
+.is-phone .k-mm-head {
+  padding-top: 10px;
+}
+
+.is-phone .k-mm-row {
+  min-height: 56px;
+}
+
+.is-phone .k-mm-action {
+  min-height: 48px;
+}
+
+/* The explanation spans the composer's width, above the line */
+.is-phone .k-ctx {
+  position: static;
+}
+
+.is-phone .k-ctx-about {
+  right: 0;
+  bottom: 100%;
+  left: 0;
+  width: auto;
+}
+
+@keyframes k-sheet {
+  from {
+    transform: translateY(100%);
+  }
 }
 
 /* 오늘 and 기억 */
@@ -2674,15 +3123,15 @@ table {
   gap: 0;
 }
 
-.is-phone .k-composer,
+.is-phone .k-composer-wrap,
 .is-phone .k-tray {
   width: auto;
   margin-right: max(12px, env(safe-area-inset-right, 0px));
   margin-left: max(12px, env(safe-area-inset-left, 0px));
 }
 
-.is-phone .k-composer {
-  margin-bottom: 8px;
+.is-phone .k-composer-wrap {
+  margin-bottom: 2px;
 }
 
 .is-phone .k-page {

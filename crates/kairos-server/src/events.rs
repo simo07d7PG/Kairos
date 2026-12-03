@@ -332,6 +332,17 @@ pub enum TaskEvent {
         before: String,
         after: String,
     },
+    /// He picked another model for the conversation (`chosen`), or went back to the settings'
+    /// one. It applies from the next answer and the next job on.
+    ModelChanged {
+        before: String,
+        after: String,
+        /// The name of `after`, e.g. `Claude Sonnet 5.5`.
+        #[serde(default)]
+        name: String,
+        #[serde(default)]
+        chosen: bool,
+    },
     /// The daily consolidation proposes a line for his profile; nothing is kept until he says
     /// it is right.
     Proposal {

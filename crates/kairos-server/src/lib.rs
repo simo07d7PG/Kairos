@@ -34,6 +34,7 @@ mod jobs;
 mod keys;
 mod manage;
 mod memory_api;
+mod model_api;
 mod native;
 mod onboarding;
 mod preview;
@@ -340,6 +341,7 @@ pub fn router(state: AppState) -> Router {
         .route("/thread", get(thread_window))
         .route("/thread/events", get(thread_events))
         .route("/thread/state", get(thread_state))
+        .route("/thread/model", get(model_api::get).put(model_api::put))
         .route("/thread/messages", post(post_message))
         .route("/thread/reviewed", post(reviewed))
         .route("/decisions/{id}/approve", post(approve))

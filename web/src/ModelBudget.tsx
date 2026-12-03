@@ -4,13 +4,14 @@
 // on the day's); a save applies at once to the next answer and the next job.
 
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { particle } from "./address";
 import { ApiError, AuthError, api } from "./api";
 import { EFFORT_LABEL, modelLabel } from "./format";
 import { Icon } from "./icons";
 import { SAVED_MS } from "./KeyForm";
 import { PageSkeleton } from "./Skeleton";
 import { won } from "./Spend";
-import type { ConfigView, ModelOption, Usage } from "./types";
+import type { ConfigView, DeskModelView, ModelOption, Usage } from "./types";
 
 type Values = Record<string, string | number | boolean | string[] | null>;
 
@@ -184,6 +185,15 @@ export function ModelBudget({ onChanged, onAuthError, onOpenSpend, focusLimit = 
   const [showOlder, setShowOlder] = useState(false);
   const [modelDetails, setModelDetails] = useState(false);
   const [budgetDetails, setBudgetDetails] = useState(false);
+  // The model picked in the conversation, apart from this page's.
+  const [threadModel, setThreadModel] = useState<DeskModelView | null>(null);
+
+  const loadThreadModel = useCallback(() => {
+    api.threadModel().then(
+      (view) => setThreadModel(view.current),
+      () => setThreadModel(null),
+    );
+  }, []);
 
   const adopt = useCallback((next: ConfigView) => {
     setView(next);
@@ -211,10 +221,11 @@ export function ModelBudget({ onChanged, onAuthError, onOpenSpend, focusLimit = 
         else setLoadError(error instanceof Error ? error.message : String(error));
       });
     loadUsage();
+    loadThreadModel();
     return () => {
       cancelled = true;
     };
-  }, [adopt, loadUsage, onAuthError]);
+  }, [adopt, loadUsage, loadThreadModel, onAuthError]);
 
   const problems = useMemo(() => (draft ? check(draft) : {}), [draft]);
 
@@ -286,6 +297,7 @@ export function ModelBudget({ onChanged, onAuthError, onOpenSpend, focusLimit = 
       setSaved(true);
       onChanged();
       loadUsage();
+      loadThreadModel();
     } catch (error) {
       if (error instanceof AuthError) onAuthError();
       else if (error instanceof ApiError) {
@@ -432,6 +444,24 @@ export function ModelBudget({ onChanged, onAuthError, onOpenSpend, focusLimit = 
           </button>
         )}
         {errorOf("llm.model") && <p className="field-error">{errorOf("llm.model")}</p>}
+        {threadModel?.chosen && (
+          <p className="hint k-thread-model-hint">
+            지금 대화는 대화 화면에서 고른 <b>{threadModel.name}</b>
+            {particle(threadModel.name, "으로/로")} 답하고 있어요. 여기서 다른 모델을 저장하면 대화도 그 모델로 바뀌어요.{" "}
+            <button
+              type="button"
+              className="k-link"
+              onClick={() =>
+                api.setThreadModel(null).then(
+                  (view) => setThreadModel(view.current),
+                  (error: unknown) => setSaveError(error instanceof Error ? error.message : String(error)),
+                )
+              }
+            >
+              대화도 설정한 모델({threadModel.default_name}){particle(threadModel.default_name, "으로/로")} 되돌리기
+            </button>
+          </p>
+        )}
       </section>
 
       <section className="k-sgrp" aria-labelledby="mb-effort">

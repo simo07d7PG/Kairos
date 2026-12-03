@@ -195,7 +195,11 @@ source: string,
 /**
  * The profile's section, or the note's topic.
  */
-section?: string | null, topic?: string | null, } | { "type": "addressed", before: string, after: string, } | { "type": "proposal", id: number, section: string, text: string, 
+section?: string | null, topic?: string | null, } | { "type": "addressed", before: string, after: string, } | { "type": "model_changed", before: string, after: string, 
+/**
+ * The name of `after`, e.g. `Claude Sonnet 5.5`.
+ */
+name: string, chosen: boolean, } | { "type": "proposal", id: number, section: string, text: string, 
 /**
  * Why Kairos thinks so, in his language.
  */
@@ -252,6 +256,45 @@ has_more: boolean, };
 
 export type StepView = { name: string, summary: string, };
 
+export type DeskModelView = { 
+/**
+ * The model the next answer and the next job use.
+ */
+id: string, 
+/**
+ * Its name, e.g. `Claude Opus 5.5`.
+ */
+name: string, 
+/**
+ * The settings' model (모델과 예산), which applies unless he picked another.
+ */
+default_id: string, default_name: string, 
+/**
+ * He picked `id` in the conversation.
+ */
+chosen: boolean, };
+
+export type ContextView = { 
+/**
+ * Input tokens of the desk's latest request, cache included: what the model reads of the
+ * conversation now. 0 before the session's first request.
+ */
+used: number, 
+/**
+ * At this many the desk closes the session with a handoff note, after the answer, and the
+ * next session opens from that note and the latest messages.
+ */
+limit: number, 
+/**
+ * The model's context window, when known.
+ */
+window: number | null, 
+/**
+ * A session past this many also rolls over when he writes again after `idle_minutes`
+ * (its cache has gone by then).
+ */
+cold_limit: number, idle_minutes: number, };
+
 export type DeskView = { 
 /**
  * The desk is answering.
@@ -264,7 +307,15 @@ waiting: number,
 /**
  * The tool it is using, if any.
  */
-step?: StepView | null, };
+step?: StepView | null, 
+/**
+ * The model the conversation uses.
+ */
+model: DeskModelView, 
+/**
+ * How much of the conversation the model reads now.
+ */
+context: ContextView, };
 
 export type JobView = { id: string, title: string, goal: string, status: Status, created_at: string, started_at?: string | null, plan: Array<PlanStep>, step?: StepView | null, 
 /**
@@ -967,6 +1018,10 @@ cost_ratio: number | null,
  */
 max_output: number | null, 
 /**
+ * The most input tokens one request may carry (the context window), when known.
+ */
+context_window: number | null, 
+/**
  * Long work is summarized on the server, so `llm.compact_at_tokens` applies.
  */
 compaction: boolean, 
@@ -998,6 +1053,22 @@ export type ConfigChanges = {
  * New values by key. `null` puts the default back.
  */
 values: Record<string, string | number | boolean | string[] | null>, };
+
+export type ThreadModelView = { current: DeskModelView, 
+/**
+ * The models offered, described as the settings describe them, in the same order.
+ */
+options: Array<ModelOption>, 
+/**
+ * The desk is answering now: a change applies from its next answer.
+ */
+busy: boolean, };
+
+export type ThreadModelBody = { 
+/**
+ * A model id, or null for the settings' model.
+ */
+model?: string | null, };
 
 export type DeletedItem = { 
 /**

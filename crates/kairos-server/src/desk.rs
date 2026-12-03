@@ -6,9 +6,13 @@
 //! message and the loop adds the now-block. A session rolls over, never in the middle of a
 //! turn, when its requests reach 150k input tokens, or 60k with a cold cache: the model writes
 //! a handoff note in the old session and the next one opens from it.
+//!
+//! The desk also keeps the model he picked for the conversation (`thread/model.json`; without
+//! it the settings' model applies) and what the newest session carries, for the context line
+//! under the composer.
 
 use std::{
-    fs,
+    fs, io,
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex, PoisonError,
@@ -20,7 +24,7 @@ use std::{
 use kairos_core::{
     agent::{self, Lane, Resume, Settings, Task},
     prompt, secretary,
-    session::{self, Line, Session},
+    session::{self, Line, Request, Session},
     toolbox::Toolbox,
 };
 use kairos_llm::{Client, Message, Role, models};
@@ -33,7 +37,7 @@ use crate::{
     host::DeskHost,
     jobs::{TaskManager, clip, finished_event},
     reach::Cause,
-    thread::Speaker,
+    thread::{self, Speaker},
     wake::{Wake, WakeKind},
 };
 
@@ -51,6 +55,8 @@ const MAX_NEW_FILES: usize = 10;
 const PRESENCE_FILE: &str = "presence.json";
 /// In the sessions folder: the sessions go before the next wake reads them (an erase).
 const RESET_MARK: &str = "reset";
+/// In the thread folder: the model he picked for the conversation.
+const MODEL_FILE: &str = "model.json";
 /// How long the morning's calendar read may take.
 const CALENDAR_WAIT: Duration = Duration::from_secs(20);
 /// The most of the calendar's answer the desk sees.
@@ -65,6 +71,22 @@ pub(crate) struct CalendarRead {
     text: String,
 }
 
+/// Where a session on a model with this context window rolls over: at [`ROLL_AT`], or at three
+/// quarters of a smaller window, so a request never reaches the model's limit.
+pub fn roll_at(window: Option<u32>) -> u64 {
+    window.map_or(ROLL_AT, |window| ROLL_AT.min(u64::from(window) / 4 * 3))
+}
+
+/// The model he picked in the conversation, as kept on disk.
+#[derive(Default, Serialize, Deserialize)]
+struct ModelChoice {
+    #[serde(default)]
+    model: String,
+    /// When (RFC 3339).
+    #[serde(default)]
+    at: String,
+}
+
 /// The desk's live state.
 pub(crate) struct Desk {
     dir: PathBuf,
@@ -73,16 +95,100 @@ pub(crate) struct Desk {
     presence: Mutex<()>,
     /// Held while a wake is handled: the session files are the wake's then.
     files: tokio::sync::Mutex<()>,
+    model_file: PathBuf,
+    /// The model he picked in the conversation; `None` follows the settings.
+    model: Mutex<Option<String>>,
+    /// Input tokens of the newest session's last request; `None` until read from the files.
+    context: Mutex<Option<u64>>,
 }
 
 impl Desk {
     pub fn new(root: &Path) -> Self {
+        let model_file = root.join(thread::DIR).join(MODEL_FILE);
+        // A missing or damaged file means he never picked one.
+        let model = fs::read_to_string(&model_file)
+            .ok()
+            .and_then(|text| serde_json::from_str::<ModelChoice>(&text).ok())
+            .map(|choice| choice.model.trim().to_owned())
+            .filter(|model| !model.is_empty());
         Self {
             dir: root.join(DIR),
             busy: AtomicBool::new(false),
             step: Mutex::new(None),
             presence: Mutex::new(()),
             files: tokio::sync::Mutex::new(()),
+            model_file,
+            model: Mutex::new(model),
+            context: Mutex::new(None),
+        }
+    }
+
+    /// The model he picked in the conversation, if he did.
+    pub fn chosen_model(&self) -> Option<String> {
+        self.model.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
+    /// Keeps `model` as the conversation's model, made at `at`; `None` goes back to the
+    /// settings' model.
+    pub fn choose_model(&self, model: Option<&str>, at: &str) -> io::Result<()> {
+        let mut chosen = self.model.lock().unwrap_or_else(PoisonError::into_inner);
+        match model {
+            Some(model) => {
+                if let Some(parent) = self.model_file.parent() {
+                    fs::create_dir_all(parent)?;
+                }
+                let choice = ModelChoice { model: model.to_owned(), at: at.to_owned() };
+                crate::store::write_atomic(&self.model_file, &choice)?;
+            }
+            None => match fs::remove_file(&self.model_file) {
+                Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+                _ => {}
+            },
+        }
+        *chosen = model.map(str::to_owned);
+        Ok(())
+    }
+
+    /// What the conversation carries now: the input tokens of the newest session's last
+    /// request, cache included. 0 before that session's first request, and once the sessions
+    /// are to go (an erase) or the newest has closed with its handoff note.
+    pub fn context_used(&self) -> u64 {
+        let mut known = self.context.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(used) = *known {
+            return used;
+        }
+        let used = self.read_context();
+        *known = Some(used);
+        used
+    }
+
+    fn read_context(&self) -> u64 {
+        if self.dir.join(RESET_MARK).exists() {
+            return 0;
+        }
+        let (n, path) = self.newest();
+        if n == 0 {
+            return 0;
+        }
+        match Session::load(&path) {
+            Ok(session) if session.handoff.is_none() => {
+                session.last_request().map_or(0, Request::input_total)
+            }
+            _ => 0,
+        }
+    }
+
+    /// Sets what the conversation carries; `None` reads it from the files when next asked.
+    fn set_context(&self, used: Option<u64>) {
+        *self.context.lock().unwrap_or_else(PoisonError::into_inner) = used;
+    }
+
+    /// A request of the desk carried `used` input tokens. Sessions marked to go stay at 0.
+    pub fn note_request(&self, used: u64) {
+        if self.dir.join(RESET_MARK).exists() {
+            self.set_context(None);
+        } else {
+            self.set_context(Some(used));
         }
     }
 
@@ -95,6 +201,7 @@ impl Desk {
         if let Err(error) = marked {
             tracing::warn!(%error, "cannot mark the desk sessions for a reset");
         }
+        self.set_context(None);
         if let Ok(_files) = self.files.try_lock() {
             self.reset_if_marked();
         }
@@ -106,6 +213,7 @@ impl Desk {
         if !mark.exists() {
             return;
         }
+        self.set_context(None);
         let sessions = fs::read_dir(&self.dir).map(|entries| {
             entries
                 .flatten()
@@ -411,8 +519,9 @@ impl TaskManager {
         self.desk().set_busy(false);
         self.state_changed();
         // At the hard bound the session rolls over now, between turns.
+        let bound = roll_at(models::find(&settings.model).max_input);
         if let Ok(session) = Session::load(&path)
-            && session.last_request().is_some_and(|r| r.input_total() >= ROLL_AT)
+            && session.last_request().is_some_and(|r| r.input_total() >= bound)
         {
             self.roll_over(&client, &settings, &toolbox, &path, &session).await;
         }
@@ -461,18 +570,17 @@ impl TaskManager {
         }
         if let Some(last) = session.last_request() {
             let total = last.input_total();
+            let model = models::find(&settings.model);
+            let bound = roll_at(model.max_input);
             // The toolbox's clock: the system's in the app, a fixed one in tests and exams.
             let idle = chrono::DateTime::parse_from_rfc3339(&last.at)
                 .map(|at| toolbox.clock.now().signed_duration_since(at))
                 .ok()
                 .and_then(|idle| idle.to_std().ok())
                 .unwrap_or(Duration::ZERO);
-            let ttl = if models::find(&settings.model).cache_1h {
-                Duration::from_secs(3600)
-            } else {
-                Duration::from_secs(300)
-            };
-            if total >= ROLL_AT || (total >= COLD_ROLL_AT && idle > ttl) {
+            let ttl =
+                if model.cache_1h { Duration::from_secs(3600) } else { Duration::from_secs(300) };
+            if total >= bound || (total >= COLD_ROLL_AT.min(bound) && idle > ttl) {
                 let note = self.roll_over(client, settings, toolbox, &path, &session).await;
                 return self.open_session(n + 1, Some(&note), settings, toolbox);
             }
@@ -510,6 +618,8 @@ impl TaskManager {
         if let Err(error) = session::append(path, &[line]) {
             tracing::warn!(%error, "cannot close the desk session");
         }
+        self.desk().set_context(Some(0));
+        self.state_changed();
         tracing::info!(session = session.n, "desk session rolled over");
         note
     }
@@ -554,6 +664,7 @@ impl TaskManager {
         {
             tracing::warn!(%error, "cannot start a desk session");
         }
+        self.desk().set_context(Some(0));
         let session = Session { n, thread_from, messages: vec![message], ..Session::default() };
         (path, session)
     }
@@ -835,5 +946,89 @@ impl TaskManager {
             calendar: today_entries.is_some(),
         };
         Some((text, causes))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use kairos_llm::Usage;
+
+    use super::*;
+
+    #[test]
+    fn a_session_rolls_over_before_a_small_window_fills() {
+        assert_eq!(roll_at(None), ROLL_AT);
+        assert_eq!(roll_at(Some(1_000_000)), ROLL_AT);
+        assert_eq!(roll_at(Some(200_000)), ROLL_AT);
+        assert_eq!(roll_at(Some(100_000)), 75_000);
+    }
+
+    #[test]
+    fn his_pick_is_kept_on_disk_and_a_damaged_file_follows_the_settings() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let desk = Desk::new(dir.path());
+        assert_eq!(desk.chosen_model(), None);
+        desk.choose_model(Some("claude-sonnet-5-5"), "2026-12-03T10:00:00+09:00").expect("kept");
+        assert_eq!(Desk::new(dir.path()).chosen_model().as_deref(), Some("claude-sonnet-5-5"));
+        desk.choose_model(None, "t").expect("cleared");
+        desk.choose_model(None, "t").expect("nothing to clear");
+        assert_eq!(desk.chosen_model(), None);
+        assert_eq!(Desk::new(dir.path()).chosen_model(), None);
+        let file = dir.path().join(thread::DIR).join(MODEL_FILE);
+        fs::write(&file, "{not json").expect("damaged");
+        assert_eq!(Desk::new(dir.path()).chosen_model(), None);
+        // A file with fewer fields still loads.
+        fs::write(&file, r#"{"model": "claude-haiku-5-5"}"#).expect("short");
+        assert_eq!(Desk::new(dir.path()).chosen_model().as_deref(), Some("claude-haiku-5-5"));
+    }
+
+    #[test]
+    fn the_context_is_the_newest_sessions_last_request_until_it_closes_or_goes() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let desk = Desk::new(dir.path());
+        assert_eq!(desk.context_used(), 0, "no session yet");
+        let header = |n| Line::Header {
+            n,
+            started_at: "t".to_owned(),
+            model: "claude-opus-5-5".to_owned(),
+            thread_from: 0,
+        };
+        let usage = |cached| Usage {
+            input_tokens: 10,
+            cache_read_input_tokens: cached,
+            cache_creation_input_tokens: 5,
+            output_tokens: 99,
+        };
+        session::append(&desk.path(1), &[header(1), session::request_line(&usage(985), "", "t")])
+            .expect("first");
+        session::append(
+            &desk.path(1),
+            &[Line::Handoff { at: "t".to_owned(), note: "n".to_owned() }],
+        )
+        .expect("closed");
+        session::append(
+            &desk.path(2),
+            &[
+                header(2),
+                session::request_line(&usage(500), "", "t"),
+                session::request_line(&usage(1985), "", "t"),
+            ],
+        )
+        .expect("second");
+        assert_eq!(desk.context_used(), 0, "known as empty until read again");
+        desk.set_context(None);
+        assert_eq!(desk.context_used(), 2000, "the newest session's last request");
+        desk.note_request(3000);
+        assert_eq!(desk.context_used(), 3000);
+
+        // Marked to go (an erase while a wake runs): nothing, whatever the wake still asks.
+        fs::write(desk.dir.join(RESET_MARK), b"").expect("mark");
+        desk.set_context(None);
+        assert_eq!(desk.context_used(), 0);
+        desk.note_request(4000);
+        assert_eq!(desk.context_used(), 0);
+        desk.reset_if_marked();
+        assert!(!desk.path(2).exists());
+        assert_eq!(desk.context_used(), 0);
     }
 }

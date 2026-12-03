@@ -169,6 +169,8 @@ pub struct ModelOption {
     pub cost_ratio: Option<f64>,
     /// The longest output of one response, when known.
     pub max_output: Option<u32>,
+    /// The most input tokens one request may carry (the context window), when known.
+    pub context_window: Option<u32>,
     /// Long work is summarized on the server, so `llm.compact_at_tokens` applies.
     pub compaction: bool,
     /// A declined request is retried on another model, so `llm.refusal_fallback` applies.
@@ -263,7 +265,7 @@ pub fn view(state: &ConfigState) -> ConfigView {
 }
 
 /// The offered models of `catalog`, described for the picker.
-fn model_options(catalog: &Catalog) -> Vec<ModelOption> {
+pub(crate) fn model_options(catalog: &Catalog) -> Vec<ModelOption> {
     let recommended = Config::default().llm.model;
     let price = |id: &str| kairos_llm::pricing::price_for(id).map(|p| p.input + p.output);
     let base = price(&recommended).filter(|base| *base > 0.0);
@@ -286,6 +288,7 @@ fn model_options(catalog: &Catalog) -> Vec<ModelOption> {
                 .zip(base)
                 .map(|(price, base)| (price / base * 1000.0).round() / 1000.0),
             max_output: model.max_output,
+            context_window: model.max_input,
             compaction: model.compaction,
             fallbacks: model.fallbacks,
         })
@@ -572,6 +575,7 @@ mod tests {
         assert_eq!(opus.cost_ratio, Some(1.0));
         assert_eq!(opus.efforts, ["low", "medium", "high", "xhigh", "max"]);
         assert!(opus.compaction && opus.fallbacks);
+        assert_eq!(opus.context_window, Some(1_000_000));
 
         assert_eq!(option(&options, "claude-fable-5-2").cost_ratio, Some(2.0));
         assert_eq!(option(&options, "claude-sonnet-5-5").cost_ratio, Some(0.5));

@@ -95,6 +95,46 @@ pub struct DeskView {
     /// The tool it is using, if any.
     #[cfg_attr(test, ts(optional = nullable))]
     pub step: Option<StepView>,
+    /// The model the conversation uses.
+    pub model: DeskModelView,
+    /// How much of the conversation the model reads now.
+    pub context: ContextView,
+}
+
+/// The conversation's model: the one he picked in the conversation, or the settings'.
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct DeskModelView {
+    /// The model the next answer and the next job use.
+    pub id: String,
+    /// Its name, e.g. `Claude Opus 5.5`.
+    pub name: String,
+    /// The settings' model (모델과 예산), which applies unless he picked another.
+    pub default_id: String,
+    pub default_name: String,
+    /// He picked `id` in the conversation.
+    pub chosen: bool,
+}
+
+/// What the desk's session carries against where it rolls over.
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ContextView {
+    /// Input tokens of the desk's latest request, cache included: what the model reads of the
+    /// conversation now. 0 before the session's first request.
+    #[cfg_attr(test, ts(type = "number"))]
+    pub used: u64,
+    /// At this many the desk closes the session with a handoff note, after the answer, and the
+    /// next session opens from that note and the latest messages.
+    #[cfg_attr(test, ts(type = "number"))]
+    pub limit: u64,
+    /// The model's context window, when known.
+    pub window: Option<u32>,
+    /// A session past this many also rolls over when he writes again after `idle_minutes`
+    /// (its cache has gone by then).
+    #[cfg_attr(test, ts(type = "number"))]
+    pub cold_limit: u64,
+    pub idle_minutes: u32,
 }
 
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -546,12 +586,21 @@ impl TaskManager {
             Err(error) => return Some(Err(error)),
         };
         let running = crate::config_api::live_merge(&state.running, &saved);
+        let model_changed = running.llm.model != state.running.llm.model;
         *self.settings.write().unwrap_or_else(PoisonError::into_inner) =
             Arc::new(Settings::from_config(&running));
         self.rebuild_toolbox(&running);
         self.activity.set_settings(running.notifications.clone());
         state.saved = saved;
         state.running = running;
+        if model_changed {
+            // A new model in the settings is his latest word: the conversation takes it too.
+            let at = self.toolbox().clock.now().to_rfc3339();
+            if let Err(error) = self.desk.choose_model(None, &at) {
+                tracing::warn!(%error, "cannot clear the conversation's model");
+            }
+            self.state_changed();
+        }
         Some(Ok(state.clone()))
     }
 
@@ -572,13 +621,50 @@ impl TaskManager {
         *self.toolbox.write().unwrap_or_else(PoisonError::into_inner) = Arc::new(toolbox);
     }
 
-    /// The settings of a lane: the desk answers at low effort, a job at the configured one.
+    /// The settings of a lane: the conversation's model; the desk answers at low effort, a job
+    /// at the configured one.
     pub(crate) fn settings_for(&self, lane: Lane) -> Settings {
         let mut settings = (*self.settings()).clone();
+        settings.model = self.thread_model();
         if lane == Lane::Desk {
             settings.effort = Effort::Low;
         }
         settings
+    }
+
+    /// The model the conversation uses: the one he picked there, or the settings'.
+    pub fn thread_model(&self) -> String {
+        self.desk
+            .chosen_model()
+            .filter(|model| kairos_llm::models::find(model).serves())
+            .unwrap_or_else(|| self.settings().model.clone())
+    }
+
+    /// The conversation's model as the composer shows it.
+    pub(crate) fn desk_model_view(&self) -> DeskModelView {
+        let name = |id: &str| kairos_llm::models::find(id).name;
+        let id = self.thread_model();
+        let default_id = self.settings().model.clone();
+        DeskModelView {
+            name: name(&id),
+            default_name: name(&default_id),
+            chosen: self.desk.chosen_model().is_some() && id != default_id,
+            id,
+            default_id,
+        }
+    }
+
+    /// What the desk's session carries, against the conversation's model.
+    fn context_view(&self) -> ContextView {
+        let model = kairos_llm::models::find(&self.thread_model());
+        let limit = crate::desk::roll_at(model.max_input);
+        ContextView {
+            used: self.desk.context_used(),
+            limit,
+            window: model.max_input,
+            cold_limit: crate::desk::COLD_ROLL_AT.min(limit),
+            idle_minutes: if model.cache_1h { 60 } else { 5 },
+        }
     }
 
     pub fn data_dir(&self) -> &Path {
@@ -835,6 +921,8 @@ impl TaskManager {
                 busy: self.desk.busy(),
                 waiting: self.wakes.waiting(),
                 step: self.desk.step().map(|(name, summary)| StepView { name, summary }),
+                model: self.desk_model_view(),
+                context: self.context_view(),
             },
             jobs,
             pending,

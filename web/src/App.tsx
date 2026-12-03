@@ -548,6 +548,9 @@ function Shell({ onAuthError }: { onAuthError: () => void }) {
       fill={fill}
       offline={offline}
       onSend={send}
+      desk={state?.desk ?? null}
+      onOpenModelSettings={() => openSettings("budget")}
+      onAuthError={onAuthError}
     />
   );
   // The day's limit reached: nothing would answer, so the composer gives way to the reason and a

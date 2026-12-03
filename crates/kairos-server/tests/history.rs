@@ -1,7 +1,8 @@
 //! What the owner keeps control of in the thread itself: how Kairos addresses him (a setting
-//! with its history, changed by him or by Kairos at his request) and erasing conversation
-//! history (by him on the screens, or by the desk after his yes on a card), with a day to
-//! bring an erase back.
+//! with its history, changed by him or by Kairos at his request), the conversation's model
+//! (picked from the composer, with how much of the conversation the model reads), and erasing
+//! conversation history (by him on the screens, or by the desk after his yes on a card), with
+//! a day to bring an erase back.
 
 use std::{
     collections::VecDeque,
@@ -27,7 +28,7 @@ use kairos_core::{
 };
 use kairos_llm::{
     Client, ClientOptions,
-    testing::{MockReply, MockServer, message_stream},
+    testing::{MockReply, MockServer, message_stream, message_stream_with},
 };
 use kairos_server::{AppState, TaskManager, router};
 use serde_json::{Value, json};
@@ -135,6 +136,20 @@ impl Fixture {
 
     async fn idle(&self) {
         self.until_state("the desk idle", |s| s["desk"]["busy"] == false).await;
+    }
+
+    async fn state(&self) -> Value {
+        api(&self.app, "GET", "/api/thread/state", None).await.1
+    }
+
+    /// The thread state as a second server over the same data sees it, as after a restart.
+    async fn state_after_restart(&self) -> Value {
+        let (app, _state, loops) = start(self.temp.path(), &self.server, Config::default());
+        let (_, state) = api(&app, "GET", "/api/thread/state", None).await;
+        for task in loops {
+            task.abort();
+        }
+        state
     }
 
     async fn entries(&self) -> Vec<Value> {
@@ -368,6 +383,194 @@ async fn with_every_change_asked_a_new_form_of_address_waits_for_his_yes() {
 }
 
 // ---- erasing conversation history ----
+
+// ---- the conversation's model and its context ----
+
+fn model_lines(entries: &[Value]) -> Vec<Value> {
+    of(entries, "owner", "model_changed").iter().map(|e| e["event"].clone()).collect()
+}
+
+#[tokio::test]
+async fn his_pick_of_model_runs_the_next_answer_and_job_until_he_goes_back_to_the_settings() {
+    let fixture = Fixture::new().await;
+    let state = fixture.state().await;
+    assert_eq!(
+        state["desk"]["model"],
+        json!({"id": "claude-opus-5-5", "name": "Claude Opus 5.5", "default_id": "claude-opus-5-5",
+               "default_name": "Claude Opus 5.5", "chosen": false})
+    );
+    let (status, menu) = api(&fixture.app, "GET", "/api/thread/model", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(menu["current"]["id"], "claude-opus-5-5");
+    assert_eq!(menu["busy"], false);
+    let options = menu["options"].as_array().expect("options");
+    let sonnet = options.iter().find(|o| o["id"] == "claude-sonnet-5-5").expect("sonnet offered");
+    assert_eq!(
+        (sonnet["name"].as_str(), sonnet["cost_ratio"].as_f64()),
+        (Some("Claude Sonnet 5.5"), Some(0.5))
+    );
+    assert!(options.iter().any(|o| o["recommended"] == true));
+
+    // Only a model the app offers can be picked; a refusal changes nothing.
+    for bad in ["gpt-9", "claude-haiku-4-5"] {
+        let (status, body) =
+            api(&fixture.app, "PUT", "/api/thread/model", Some(json!({"model": bad}))).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{bad}");
+        assert_eq!(body["error"], "목록에 있는 모델을 골라 주세요.");
+    }
+    assert_eq!(fixture.state().await["desk"]["model"]["id"], "claude-opus-5-5");
+
+    let (status, picked) = api(
+        &fixture.app,
+        "PUT",
+        "/api/thread/model",
+        Some(json!({"model": " claude-sonnet-5-5 "})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{picked}");
+    assert_eq!(picked["current"]["id"], "claude-sonnet-5-5");
+    assert_eq!(picked["current"]["name"], "Claude Sonnet 5.5");
+    assert_eq!(picked["current"]["chosen"], true);
+    assert_eq!(picked["current"]["default_id"], "claude-opus-5-5");
+    assert_eq!(fixture.state().await["desk"]["model"]["id"], "claude-sonnet-5-5");
+    assert_eq!(
+        model_lines(&fixture.entries().await),
+        [
+            json!({"type": "model_changed", "before": "claude-opus-5-5", "after": "claude-sonnet-5-5",
+                "name": "Claude Sonnet 5.5", "chosen": true})
+        ]
+    );
+    // The settings are not touched.
+    assert!(!fixture.config_text().contains("sonnet"), "{}", fixture.config_text());
+
+    // The desk's next answer and the job it starts run on it, at their own efforts.
+    fixture.desk(vec![
+        calls(vec![tool(
+            "toolu_job",
+            "start_job",
+            json!({"goal": "다운로드 정리", "done_when": "정리됐다"}),
+        )]),
+        done("맡았어요."),
+    ]);
+    fixture.job(vec![report("done", "정리했어요."), done("정리했어요.")]);
+    fixture.post("다운로드 정리해줘").await;
+    fixture.until("the report", |e| !of(e, "job", "finished").is_empty()).await;
+    fixture.idle().await;
+    let desk = fixture.requests("desk");
+    assert!(desk.iter().all(|r| r["model"] == "claude-sonnet-5-5"), "{desk:?}");
+    assert_eq!(desk[0]["output_config"]["effort"], "low");
+    let job = fixture.requests("job");
+    assert!(!job.is_empty() && job.iter().all(|r| r["model"] == "claude-sonnet-5-5"));
+
+    // Kept on disk across a restart.
+    let restarted = fixture.state_after_restart().await;
+    assert_eq!(restarted["desk"]["model"]["id"], "claude-sonnet-5-5");
+    assert_eq!(restarted["desk"]["model"]["chosen"], true);
+
+    // Back to the settings' model.
+    let (status, back) =
+        api(&fixture.app, "PUT", "/api/thread/model", Some(json!({"model": null}))).await;
+    assert_eq!(status, StatusCode::OK, "{back}");
+    assert_eq!(back["current"]["id"], "claude-opus-5-5");
+    assert_eq!(back["current"]["chosen"], false);
+    fixture.desk(vec![done("다시 기본 모델이에요.")]);
+    fixture.talk("안녕", "다시 기본 모델이에요.").await;
+    assert_eq!(fixture.requests("desk").last().expect("request")["model"], "claude-opus-5-5");
+    let lines = model_lines(&fixture.entries().await);
+    assert_eq!(lines.len(), 2);
+    assert_eq!(
+        (lines[1]["after"].as_str(), lines[1]["chosen"].as_bool()),
+        (Some("claude-opus-5-5"), Some(false))
+    );
+
+    // Picking the settings' model is going back too, and no change draws no line.
+    let (_, same) =
+        api(&fixture.app, "PUT", "/api/thread/model", Some(json!({"model": "claude-opus-5-5"})))
+            .await;
+    assert_eq!(same["current"]["chosen"], false);
+    assert_eq!(model_lines(&fixture.entries().await).len(), 2);
+    assert!(!fixture.data().join("thread").join("model.json").exists());
+}
+
+#[tokio::test]
+async fn a_new_model_saved_in_the_settings_replaces_his_pick_and_other_settings_do_not() {
+    let fixture = Fixture::new().await;
+    let pick = |model: &str| json!({"model": model});
+    api(&fixture.app, "PUT", "/api/thread/model", Some(pick("claude-sonnet-5-5"))).await;
+    let (status, _) = api(
+        &fixture.app,
+        "PUT",
+        "/api/config",
+        Some(json!({"values": {"budget.daily_usd": 30.0}})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(fixture.state().await["desk"]["model"]["id"], "claude-sonnet-5-5");
+
+    let (status, _) = api(
+        &fixture.app,
+        "PUT",
+        "/api/config",
+        Some(json!({"values": {"llm.model": "claude-fable-5-2"}})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let model = &fixture.state().await["desk"]["model"];
+    assert_eq!(
+        (model["id"].as_str(), model["chosen"].as_bool()),
+        (Some("claude-fable-5-2"), Some(false))
+    );
+    assert_eq!(model["default_name"], "Claude Fable 5.2");
+    assert!(!fixture.data().join("thread").join("model.json").exists());
+}
+
+#[tokio::test]
+async fn a_damaged_model_file_follows_the_settings() {
+    let fixture = Fixture::new().await;
+    fs::create_dir_all(fixture.data().join("thread")).expect("dir");
+    fs::write(fixture.data().join("thread").join("model.json"), "{\"model\": 7").expect("write");
+    let state = fixture.state_after_restart().await;
+    assert_eq!(state["desk"]["model"]["id"], "claude-opus-5-5");
+    assert_eq!(state["desk"]["model"]["chosen"], false);
+}
+
+#[tokio::test]
+async fn the_context_line_counts_the_last_request_and_starts_over_after_an_erase() {
+    let fixture = Fixture::new().await;
+    assert_eq!(
+        fixture.state().await["desk"]["context"],
+        json!({"used": 0, "limit": 150_000, "window": 1_000_000, "cold_limit": 60_000, "idle_minutes": 60})
+    );
+    fixture.desk(vec![MockReply::Stream(message_stream_with(
+        vec![json!({"type": "text", "text": "네, 들었어요."})],
+        json!({"stop_reason": "end_turn"}),
+        json!({"input_tokens": 1200, "cache_read_input_tokens": 40_000,
+               "cache_creation_input_tokens": 800, "output_tokens": 30}),
+    ))]);
+    fixture.talk("긴 이야기를 해 볼게", "네, 들었어요.").await;
+    // Cache reads and writes are part of what the model reads.
+    assert_eq!(fixture.state().await["desk"]["context"]["used"], 42_000);
+    // Read back from the session after a restart.
+    assert_eq!(fixture.state_after_restart().await["desk"]["context"]["used"], 42_000);
+    // Another model: the same session against that model's bound.
+    api(&fixture.app, "PUT", "/api/thread/model", Some(json!({"model": "claude-sonnet-5-5"})))
+        .await;
+    let context = &fixture.state().await["desk"]["context"];
+    assert_eq!(
+        (context["used"].as_u64(), context["limit"].as_u64()),
+        (Some(42_000), Some(150_000))
+    );
+
+    // An erase takes the sessions: the next answer starts a fresh one.
+    let (status, _) =
+        api(&fixture.app, "POST", "/api/history/erase", Some(json!({"all": true}))).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(fixture.state().await["desk"]["context"]["used"], 0);
+    assert_eq!(fixture.state_after_restart().await["desk"]["context"]["used"], 0);
+    fixture.desk(vec![done("새로 시작해요.")]);
+    fixture.talk("안녕", "새로 시작해요.").await;
+    assert_eq!(fixture.state().await["desk"]["context"]["used"], 100);
+}
 
 #[tokio::test]
 async fn a_message_or_a_desk_turn_is_erased_and_brought_back() {

@@ -43,6 +43,8 @@ import type {
   TaskSummary,
   ThreadEntry,
   ThreadMessageBody,
+  ThreadModelBody,
+  ThreadModelView,
   ThreadSnapshot,
   ThreadState,
   ThreadWindow,
@@ -173,6 +175,10 @@ export const api = {
   thread: (before: number | null, limit = 200) =>
     request<ThreadWindow>("GET", `/api/thread?limit=${limit}${before !== null ? `&before=${before}` : ""}`),
   threadState: () => request<ThreadState>("GET", "/api/thread/state"),
+  /** The conversation's model and the models the composer's menu offers. */
+  threadModel: () => request<ThreadModelView>("GET", "/api/thread/model"),
+  /** Picks the conversation's model from the next answer on; `null` goes back to the settings' model. */
+  setThreadModel: (model: string | null) => request<ThreadModelView>("PUT", "/api/thread/model", { model } satisfies ThreadModelBody),
   /** Writes in the thread; the desk answers, a job reads it through the desk. */
   post: (text: string, uploads: string[]) =>
     request<Posted>("POST", "/api/thread/messages", { text, uploads } satisfies ThreadMessageBody),

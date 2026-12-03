@@ -365,6 +365,9 @@ export function Thread({
           </Slot>,
         );
         break;
+      case "model":
+        nodes.push(<ModelLine key={message.key} message={message} />);
+        break;
       case "addressed":
         if (message.by === "owner") nodes.push(<AddressedLine key={message.key} message={message} />);
         else
@@ -651,6 +654,21 @@ function RememberedMessage({ message, onCancel }: { message: Remembered; onCance
         )}
       </div>
     </div>
+  );
+}
+
+/** He changed the conversation's model from the composer: where it changed, in one line. */
+function ModelLine({ message }: { message: Extract<Message, { kind: "model" }> }) {
+  return (
+    <p className="k-jobline">
+      <Icon name="spark" size={14} />
+      <span>
+        {message.chosen
+          ? `이 대화의 모델을 ${message.name}${particle(message.name, "으로/로")} 바꾸셨어요`
+          : `설정한 모델(${message.name})${particle(message.name, "으로/로")} 되돌리셨어요`}
+      </span>
+      <time className="num">{clock(message.at)}</time>
+    </p>
   );
 }
 

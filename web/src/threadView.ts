@@ -176,6 +176,7 @@ export type Message =
       /** The latest change, the one a 되돌리기 can still take back. */
       current: boolean;
     })
+  | (Base & { kind: "model"; name: string; chosen: boolean })
   | (Base & FromJob & { kind: "tamper"; id: number; fileKind: string; files: string[]; canRestore: boolean; outcome: "kept" | "restored" | null });
 
 /** Events of the desk that belong to its turn (its words and steps). */
@@ -380,6 +381,9 @@ export function messagesOf(entries: readonly ThreadEntry[]): Message[] {
         break;
       case "offer":
         out.push({ ...base, kind: "offer", offer: event.kind });
+        break;
+      case "model_changed":
+        out.push({ ...base, kind: "model", name: event.name || event.after, chosen: event.chosen });
         break;
       case "addressed":
         out.push({

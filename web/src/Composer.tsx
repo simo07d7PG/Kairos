@@ -4,9 +4,10 @@
 
 import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent, type ReactNode } from "react";
 import { AttachButton, StagedChips, blockedReason, pasteImages, useAttachments, useDropZone } from "./Attachments";
+import { ComposerFoot } from "./ComposerFoot";
 import { Icon } from "./icons";
 import { headline } from "./threadView";
-import type { Info } from "./types";
+import type { DeskView, Info } from "./types";
 import { isSendKey, useAutoGrow } from "./useAutoGrow";
 import { VoiceButton, VoiceStatus, useVoice } from "./Voice";
 
@@ -29,9 +30,28 @@ interface Props {
   context?: ReactNode;
   /** `answering`: the text answers the question card the composer is set to. */
   onSend: (text: string, uploads: string[], answering: boolean) => Promise<boolean>;
+  /** The desk's live state: the model and the context shown under the box. */
+  desk?: DeskView | null;
+  onOpenModelSettings?: () => void;
+  onAuthError?: () => void;
 }
 
-export function Composer({ info, reply, onPlainMessage, jobRunning, placeholder, focusSignal, error, fill = null, offline = false, context, onSend }: Props) {
+export function Composer({
+  info,
+  reply,
+  onPlainMessage,
+  jobRunning,
+  placeholder,
+  focusSignal,
+  error,
+  fill = null,
+  offline = false,
+  context,
+  onSend,
+  desk = null,
+  onOpenModelSettings = () => undefined,
+  onAuthError = () => undefined,
+}: Props) {
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
   const input = useRef<HTMLTextAreaElement>(null);
@@ -116,47 +136,50 @@ export function Composer({ info, reply, onPlainMessage, jobRunning, placeholder,
   }
 
   return (
-    <form className={`k-composer ${drop.dragging ? "is-dragging" : ""} ${answering ? "is-answering" : ""}`} onSubmit={submit} {...drop.handlers}>
-      {drop.dragging && (
-        <div className="k-drop" aria-hidden="true">
-          <Icon name="paperclip" size={20} /> 여기에 놓으면 붙여요
+    <div className="k-composer-wrap">
+      <form className={`k-composer ${drop.dragging ? "is-dragging" : ""} ${answering ? "is-answering" : ""}`} onSubmit={submit} {...drop.handlers}>
+        {drop.dragging && (
+          <div className="k-drop" aria-hidden="true">
+            <Icon name="paperclip" size={20} /> 여기에 놓으면 붙여요
+          </div>
+        )}
+        {context}
+        {note}
+        {error && (
+          <p className="k-composer-note is-error" role="alert">
+            {error}
+          </p>
+        )}
+        <StagedChips attachments={attachments} />
+        <VoiceStatus voice={voice} />
+        <div className="k-composer-row">
+          <AttachButton onFiles={attachments.add} />
+          <label className="sr-only" htmlFor="k-say">
+            {answering ? "질문에 답하기" : "Kairos에게 말하기"}
+          </label>
+          <textarea
+            id="k-say"
+            ref={input}
+            value={text}
+            rows={1}
+            placeholder={answering ? "답을 적어 주세요" : placeholder}
+            onChange={(event) => setText(event.target.value)}
+            onKeyDown={onKeyDown}
+            onPaste={(event) => pasteImages(event, attachments.add)}
+          />
+          <VoiceButton voice={voice} />
+          <button
+            type="submit"
+            className="k-send"
+            disabled={!text.trim() || busy || blocked !== null}
+            aria-label={answering ? "답 보내기" : "보내기"}
+            title={blocked ?? (answering ? "답 보내기 (Enter)" : "보내기 (Enter)")}
+          >
+            <Icon name="send" size={18} />
+          </button>
         </div>
-      )}
-      {context}
-      {note}
-      {error && (
-        <p className="k-composer-note is-error" role="alert">
-          {error}
-        </p>
-      )}
-      <StagedChips attachments={attachments} />
-      <VoiceStatus voice={voice} />
-      <div className="k-composer-row">
-        <AttachButton onFiles={attachments.add} />
-        <label className="sr-only" htmlFor="k-say">
-          {answering ? "질문에 답하기" : "Kairos에게 말하기"}
-        </label>
-        <textarea
-          id="k-say"
-          ref={input}
-          value={text}
-          rows={1}
-          placeholder={answering ? "답을 적어 주세요" : placeholder}
-          onChange={(event) => setText(event.target.value)}
-          onKeyDown={onKeyDown}
-          onPaste={(event) => pasteImages(event, attachments.add)}
-        />
-        <VoiceButton voice={voice} />
-        <button
-          type="submit"
-          className="k-send"
-          disabled={!text.trim() || busy || blocked !== null}
-          aria-label={answering ? "답 보내기" : "보내기"}
-          title={blocked ?? (answering ? "답 보내기 (Enter)" : "보내기 (Enter)")}
-        >
-          <Icon name="send" size={18} />
-        </button>
-      </div>
-    </form>
+      </form>
+      <ComposerFoot desk={desk} onOpenSettings={onOpenModelSettings} onAuthError={onAuthError} />
+    </div>
   );
 }

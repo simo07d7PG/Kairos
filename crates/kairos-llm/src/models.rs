@@ -89,6 +89,8 @@ pub struct Model {
     pub efforts: Vec<&'static str>,
     /// Largest `max_tokens`, when known.
     pub max_output: Option<u32>,
+    /// The context window: the most input tokens one request may carry, when known.
+    pub max_input: Option<u32>,
     /// Server-side compaction (`compact_20260112`).
     pub compaction: bool,
     /// Server-side retry on another model after a refusal.
@@ -124,6 +126,7 @@ impl Model {
             thinking_off: ThinkingOff::Disabled,
             efforts: vec!["low", "medium", "high"],
             max_output: None,
+            max_input: None,
             compaction: false,
             fallbacks: false,
             tool_search: false,
@@ -141,6 +144,7 @@ impl Model {
         Self {
             efforts: ALL_EFFORTS.to_vec(),
             max_output: Some(128_000),
+            max_input: Some(1_000_000),
             compaction: true,
             tool_search: true,
             cache_1h: true,
@@ -368,6 +372,7 @@ fn builtin_rows() -> Vec<Model> {
         thinking: Thinking::BudgetOnly,
         efforts: Vec::new(),
         max_output: Some(64_000),
+        max_input: Some(200_000),
         compaction: false,
         ..Model::current("claude-haiku-4-5", "Claude Haiku 4.5")
     };
@@ -413,6 +418,8 @@ pub struct ApiModel {
     pub id: String,
     pub display_name: String,
     pub max_output: Option<u32>,
+    /// The context window (`max_input_tokens`).
+    pub max_input: Option<u32>,
     capabilities: Value,
 }
 
@@ -427,6 +434,10 @@ impl ApiModel {
                 .to_owned(),
             max_output: value
                 .get("max_tokens")
+                .and_then(Value::as_u64)
+                .and_then(|n| u32::try_from(n).ok()),
+            max_input: value
+                .get("max_input_tokens")
                 .and_then(Value::as_u64)
                 .and_then(|n| u32::try_from(n).ok()),
             capabilities: value.get("capabilities").cloned().unwrap_or(Value::Null),
@@ -519,6 +530,9 @@ impl Catalog {
             }
             if reported.max_output.is_some() {
                 model.max_output = reported.max_output;
+            }
+            if reported.max_input.is_some() {
+                model.max_input = reported.max_input;
             }
             // A dated id whose undated alias is listed too is not offered twice.
             let alias_listed =
@@ -977,12 +991,27 @@ mod tests {
         let new = catalog.find("claude-new-1");
         assert_eq!(new.source, Source::Api);
         assert!(new.compaction && !new.fallbacks && !new.system_messages);
+        assert_eq!(new.max_input, Some(1_000_000));
         assert_eq!(new.effort_for("max"), Some("xhigh"));
 
         // Only models the API lists are offered; unserved ones never are.
         assert_eq!(catalog.offered(), ["claude-opus-5-5", "claude-new-1"]);
         assert!(catalog.from_api() && !Catalog::builtin().from_api());
         assert!(!Catalog::builtin().offered().iter().any(|id| id.contains("mythos")));
+    }
+
+    #[test]
+    fn every_row_knows_its_context_window_and_the_api_can_correct_it() {
+        let catalog = Catalog::builtin();
+        for id in catalog.offered() {
+            assert_eq!(catalog.find(&id).max_input, Some(1_000_000), "{id}");
+        }
+        assert_eq!(catalog.find("claude-haiku-4-5").max_input, Some(200_000));
+        assert_eq!(catalog.find("claude-future-9").max_input, None, "nobody described it");
+        let api =
+            [ApiModel::from_json(&json!({"id": "claude-small-1", "max_input_tokens": 100_000}))
+                .expect("model")];
+        assert_eq!(catalog.with_api(&api).find("claude-small-1").max_input, Some(100_000));
     }
 
     fn client(server: &crate::testing::MockServer) -> Client {
