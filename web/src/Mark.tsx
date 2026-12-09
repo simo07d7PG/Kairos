@@ -1,5 +1,5 @@
-// Kairos's mark: the day as a ring, and the moment as a point on it, on a 쪽빛 tile. Also the
-// seal that marks an answered request, so a resolved card reads at a glance.
+// Kairos's mark: the day as a ring, and the moment as a point on it, on a tile; the window's
+// title bar wears it. Also the word that heads an answered request's one-line result.
 
 export function Mark({ size = 32, className = "" }: { size?: number; className?: string }) {
   return (
@@ -21,7 +21,8 @@ export function Mark({ size = 32, className = "" }: { size?: number; className?:
   );
 }
 
-/** A stamp for an answered request: 허용, 결정, 확인; `muted` for a refusal or a skip. */
+/** The word for an answered request (허용, 결정, 확인) in plain text; `muted` for a refusal or
+ *  a skip. The sentence after it says the same, so screen readers skip it. */
 export function Seal({ label, muted = false }: { label: string; muted?: boolean }) {
   return (
     <span className={`k-seal ${muted ? "is-muted" : ""}`} aria-hidden="true">

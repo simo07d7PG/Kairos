@@ -7,7 +7,6 @@ import { useEffect, useState } from "react";
 import { useAddress } from "./address";
 import { pictureUrl, screenPath } from "./api";
 import { Icon } from "./icons";
-import { Mark } from "./Mark";
 import { Delayed, Sk } from "./Skeleton";
 import { won } from "./Spend";
 import { JobControls, StopButton } from "./Thread";
@@ -59,7 +58,6 @@ export function presenceOf(input: {
 export function Presence({ presence, compact = false }: { presence: PresenceState; compact?: boolean }) {
   return (
     <div className={`k-who ${compact ? "is-compact" : ""}`}>
-      <Mark size={compact ? 30 : 36} className={presence.mood === "working" ? "is-live" : ""} />
       <p className="k-who-name">Kairos</p>
       <p className="k-state" aria-live="polite">
         <i className={`k-dot is-${presence.mood}`} aria-hidden="true" />
@@ -186,7 +184,6 @@ export function DayTimeline({
           ) : (
             <li key={item.entry.key} className="k-ev is-done">
               <span className="k-ev-time num">{clock(item.at)}</span>
-              <i className="k-ev-dot" aria-hidden="true" />
               <div className="k-ev-body">
                 <p className="k-ev-title">{headline(item.entry.what, 60)}</p>
                 <small>{item.entry.line}</small>
@@ -200,7 +197,6 @@ export function DayTimeline({
             <b>지금</b>
             <small className="num">{clock(now)}</small>
           </span>
-          <i className="k-ev-dot" aria-hidden="true" />
           <div className="k-ev-body">
             {working ? (
               <NowCard line={working} handlers={job} />
@@ -212,8 +208,6 @@ export function DayTimeline({
 
         {needs.length > 0 && (
           <li className="k-ev is-turn">
-            <span className="k-ev-time" />
-            <i className="k-ev-dot" aria-hidden="true" />
             <div className="k-ev-body">
               <p className="k-turnpill">
                 {address} 차례 <b className="num">{needs.length}</b>
@@ -244,6 +238,7 @@ export function DayTimeline({
           <OtherJob key={line.view.id} line={line} handlers={job} />
         ))}
 
+        {groups.today.length > 0 && <li className="k-tl-split">약속</li>}
         {groups.today.map((item) => (
           <PromiseItem key={item.id} item={item} time={item.held ? "대기" : item.at !== null ? clock(item.at) : ""} actions={promise} now={now} />
         ))}
@@ -295,8 +290,7 @@ function RailSkeletonRow() {
   return (
     <Delayed>
       <span className="k-sk-row">
-        <Sk w={34} h={10} style={{ justifySelf: "end" }} />
-        <Sk w={10} h={10} r="50%" style={{ marginLeft: 4 }} />
+        <Sk w={34} h={10} />
         <Sk w="60%" h={12} />
       </span>
     </Delayed>
@@ -316,7 +310,6 @@ function DoneItem({ entry, onOpen }: { entry: DoneEntry; onOpen: () => void }) {
   return (
     <li className={`k-ev is-done is-${outcome}`}>
       <span className="k-ev-time num">{clock(entry.at)}</span>
-      <i className="k-ev-dot" aria-hidden="true" />
       <div className="k-ev-body">
         <button type="button" className="k-ev-open" onClick={onOpen} title="어떻게 했는지 보기">
           <span className="k-ev-title">{entry.title}</span>
@@ -347,10 +340,7 @@ function LiveView({ taskId, file }: { taskId: string; file: string }) {
   return (
     <div className="k-live-view">
       <img src={url} alt="Kairos가 마지막으로 본 화면" />
-      <span className="k-live-tag">
-        <i className="k-dot is-working" aria-hidden="true" />
-        화면 보는 중
-      </span>
+      <span className="k-live-tag">화면 보는 중</span>
     </div>
   );
 }
@@ -416,7 +406,6 @@ function OtherJob({ line, handlers }: { line: JobLine; handlers: JobHandlers }) 
   return (
     <li className={`k-ev is-job ${line.waiting ? "is-waiting" : ""}`}>
       <span className="k-ev-time">{queued ? "대기" : line.paused ? "쉼" : ""}</span>
-      <i className="k-ev-dot" aria-hidden="true" />
       <div className="k-ev-body">
         <button type="button" className="k-ev-open" onClick={() => handlers.onOpen(id)} title="하는 일 보기">
           <span className="k-ev-title">{headline(line.view.title, 40)}</span>
@@ -470,7 +459,6 @@ function PromiseItem({ item, time, actions, now }: { item: Appointment; time: st
   return (
     <li className={`k-ev is-later ${open ? "is-open" : ""}`}>
       <span className="k-ev-time num">{time}</span>
-      <i className="k-ev-dot" aria-hidden="true" />
       <div className="k-ev-body">
         <button
           type="button"

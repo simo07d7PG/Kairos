@@ -30,13 +30,12 @@ export function grantSentence(rule: RuleSpec): string {
   }
 }
 
-const SECTIONS: { place: Place; title: string; icon: IconName; lead: string }[] = [
-  { place: "allow", title: "묻지 않기", icon: "check", lead: "카드 없이 바로 해요." },
-  { place: "ask", title: "묻기", icon: "ask", lead: "할 때마다 카드로 먼저 여쭤봐요." },
+const SECTIONS: { place: Place; title: string; lead: string }[] = [
+  { place: "allow", title: "묻지 않기", lead: "카드 없이 바로 해요." },
+  { place: "ask", title: "묻기", lead: "할 때마다 카드로 먼저 여쭤봐요." },
   {
     place: "granted",
     title: "허락한 것",
-    icon: "stamp",
     lead: "카드에서 ‘이런 건 앞으로 묻지 말고’를 고르셨거나 여기서 허락하신 일이에요. 기한이 있고, 웹 페이지나 문서를 읽은 뒤에는 허락이 있어도 다시 여쭤봐요.",
   },
 ];
@@ -623,9 +622,6 @@ export function Permissions({ onAuthError }: { onAuthError: () => void }) {
             return (
               <section key={section.place} className={`k-perm-sec is-${section.place}`} aria-labelledby={headId}>
                 <header className="k-perm-head">
-                  <span className="k-perm-badge" aria-hidden="true">
-                    <Icon name={section.icon} size={16} />
-                  </span>
                   <div>
                     <h3 id={headId}>
                       {section.title} <span className="k-perm-count num">{rows.length}</span>

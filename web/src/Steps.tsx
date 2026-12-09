@@ -18,7 +18,7 @@ const CATEGORY_ICON: Record<string, IconName> = {
 };
 
 function stepIcon(step: Step): IconName {
-  if (step.kind === "thinking") return "spark";
+  if (step.kind === "thinking") return "talk";
   return CATEGORY_ICON[stepCategory(step) ?? ""] ?? "sliders";
 }
 
@@ -117,7 +117,7 @@ function StepRow({
       <details className="step">
         <summary>
           <span className="step-icon">
-            <Icon name="spark" size={14} />
+            <Icon name="talk" size={14} />
           </span>
           <span className="step-name">생각 요약</span>
         </summary>

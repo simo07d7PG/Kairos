@@ -249,7 +249,7 @@ export function DecisionCard({
   if (checkpoint) {
     return (
       <div id={anchor} className="k-card k-ask is-turn" role="group" aria-label="계속할지 확인">
-        <CardHead chip="확인 필요" tone="turn" icon="clock" title="계속할까요?" sub={jobTitle} at={message.at} />
+        <CardHead chip="확인 필요" tone="turn" title="계속할까요?" sub={jobTitle} at={message.at} />
         <p className="k-ask-text">{message.action}</p>
         <div className="k-acts">
           <button type="button" className="k-btn is-primary" onClick={() => onAnswer(true)}>
@@ -275,7 +275,6 @@ export function DecisionCard({
       <CardHead
         chip="확인 필요"
         tone="turn"
-        icon="stamp"
         title={approvalNoun(message)}
         sub={[label, jobTitle].filter(Boolean).join(" · ")}
         at={message.at}

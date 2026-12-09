@@ -12,7 +12,6 @@ import { Composer } from "./Composer";
 import { DayHead, DayTimeline, Presence, SpendMeter, Tray, presenceOf, type JobHandlers, type PromiseActions } from "./Day";
 import { FirstRun, Hello } from "./Hello";
 import { Icon } from "./icons";
-import { Mark } from "./Mark";
 import { Memory } from "./Memory";
 import type { LimitField } from "./ModelBudget";
 import { PreviewPanel } from "./Preview";
@@ -75,7 +74,6 @@ export function App() {
     return (
       <Frame>
         <main className="k-gate">
-          <Mark size={56} />
           <h1>Kairos</h1>
           <p>이 화면을 열려면 접근 토큰이 필요해요. PC에서 Kairos를 열거나, `kairos serve`가 알려 준 링크로 다시 열어 주세요.</p>
         </main>

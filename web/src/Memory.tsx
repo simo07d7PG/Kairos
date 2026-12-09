@@ -222,7 +222,7 @@ function Proposals({ proposals, onChanged, onAuthError }: { proposals: ProposalV
       <ul className="k-proposals">
         {proposals.map((proposal) => (
           <li key={proposal.id} className="k-card k-ask">
-            <CardHead chip="제안" icon="bookmark" title={SECTION_LABEL[proposal.section] ?? proposal.section} />
+            <CardHead chip="제안" title={SECTION_LABEL[proposal.section] ?? proposal.section} />
             <p className="k-ask-text">{proposal.text}</p>
             {proposal.why && <p className="k-line-meta">{proposal.why}</p>}
             <div className="k-acts">

@@ -5,20 +5,22 @@
    elevation and motion from here. The old variable names are kept as aliases at the end of the
    sheet, so one palette and one theme switch cover both.
 
-   Colour: each hue means one thing. 쪽빛 (brand) is Kairos itself, "now", the owner's own words,
-   links and focus. 치자 (turn) is only for "your turn": a yes or an answer waits for him. Red
-   (bad) is only failure and deletion. Primary buttons are ink, so they never read as danger.
+   Tone: calm and plain. Neutral greys carry almost everything; the one accent (a dark,
+   desaturated slate blue) is only for focus rings, links and what is selected, never a large
+   fill. Primary buttons are ink. "Your turn" is ordinary ink text with at most one small muted
+   amber dot (turn). Red (bad) is only failure and deletion. Motion is functional: one spinner,
+   short opacity fades on what floats, quick colour changes on hover.
 
    Type: Pretendard only (SIL OFL 1.1), bundled as a woff2 file next to its licence in ./fonts.
-   Scale 13 / 15 / 16 / 18 / 22 / 28. Body UI 15, Kairos's words 16 / 1.7.
+   Scale 13 / 15 / 16 / 20, weights 400 / 500 / 600. Body UI 15, Kairos's words 16 / 1.65.
 
-   Text contrast, measured (WCAG 2.x) on the sheet / the ground:
-     light  ink 16.4 / 14.5   ink-2 7.5 / 6.6   ink-3 5.2 / 4.6   brand 8.2 / 7.2
-            on-primary 16.4   on-me 8.2   turn-ink on turn-soft 7.3   on-turn 6.9
-            ok 5.3 (4.6 on ok-soft)   bad 5.5 (4.6 on bad-soft)   brand on brand-soft 6.9
-     dark   ink 14.4 / 15.7   ink-2 8.0 / 8.7   ink-3 5.3 / 5.8   brand 7.4 / 8.1
-            on-primary 14.4   on-me 8.0   turn-ink on turn-soft 9.7   on-turn 10.0
-            ok 9.0 (7.5 on ok-soft)   bad 7.0 (6.0 on bad-soft)   brand on brand-soft 6.0 */
+   Text contrast, measured (WCAG 2.x) on the sheet / the ground / the soft fill:
+     light  ink 17.2 / 15.9 / 15.2   ink-2 6.9 / 6.4 / 6.1   ink-3 5.3 / 4.9 / 4.7
+            brand 7.5 / 6.9 / 6.6   on-primary 17.2   ok 6.3   bad 6.5 (5.7 on bad-soft)
+            turn dot 3.2 (non-text)
+     dark   ink 13.3 / 14.6 / 11.8   ink-2 7.2 / 7.9 / 6.4   ink-3 5.3 / 5.8 / 4.7
+            brand 7.2 / 7.9 / 6.4   on-primary 13.3   ok 7.7   bad 6.4 (5.8 on bad-soft)
+            turn dot 6.5 (non-text) */
 
 @font-face {
   font-family: "Pretendard Variable";
@@ -30,65 +32,78 @@
 
 :root {
   /* Colour roles (light) */
-  --ground: #eef1f5;
+  --ground: #f6f6f5;
   --sheet: #ffffff;
   --raised: #ffffff;
-  --soft: #f3f5f8;
-  --soft-hover: #e9edf2;
+  --soft: #f1f1f0;
+  --soft-hover: #ebebea;
   --chosen: #ffffff;
-  --ink: #18202c;
-  --ink-2: #4a5568;
-  --ink-3: #636e7e;
-  --line: #e1e5ec;
-  --line-strong: #c8cfda;
-  --brand: #2d4a9a;
-  --brand-soft: #e7ecf8;
-  --brand-line: #b4c2e6;
+  --ink: #1b1b1b;
+  --ink-2: #5a5a58;
+  --ink-3: #6b6b68;
+  --line: #e6e6e4;
+  --line-strong: #d4d4d2;
+  --brand: #3e5679;
+  --brand-soft: #eef1f6;
+  --brand-line: #b9c3d3;
   --on-brand: #ffffff;
-  --turn: #e09b1a;
-  --turn-soft: #fcf1da;
-  --turn-ink: #6e4700;
-  --on-turn: #18202c;
-  --primary: #18202c;
-  --primary-hover: #2e3949;
+  --turn: #b8862f;
+  --turn-soft: var(--soft);
+  --turn-ink: var(--ink);
+  --on-turn: #1b1b1b;
+  --primary: #1b1b1b;
+  --primary-hover: #383837;
   --on-primary: #ffffff;
-  --me: #2d4a9a;
-  --on-me: #ffffff;
-  --ok: #1f7a55;
-  --ok-soft: #e3f2ea;
-  --bad: #c2352b;
-  --bad-soft: #fbe6e3;
-  --mark: #2d4a9a;
+  --me: #f1f1f0;
+  --on-me: #1b1b1b;
+  --ok: #2f6b4f;
+  --ok-soft: var(--soft);
+  --bad: #b3261e;
+  --bad-soft: #fbeceb;
+  --mark: #3e5679;
   --on-mark: #ffffff;
-  --spark: #e09b1a;
-  --scrim: rgb(16 22 32 / 36%);
-  --sk: rgb(24 32 44 / 9%);
-  --sk-shine: rgb(255 255 255 / 60%);
-  --toast-act: #f0b44a;
-  --code-bg: #f3f5f8;
+  --spark: #b8862f;
+  --scrim: rgb(0 0 0 / 32%);
+  --sk: rgb(0 0 0 / 6%);
+  --code-bg: #f4f4f3;
   --hl-keyword: #8a3ab9;
   --hl-string: #2f7a2a;
   --hl-number: #a15200;
-  --hl-comment: #636e7e;
+  --hl-comment: #6b6b68;
   --hl-title: #1f5fbf;
   --hl-built: #0b7285;
   --hl-attr: #8a6100;
-  --hl-add: #1f7a55;
-  --hl-del: #c2352b;
+  --hl-add: #2f6b4f;
+  --hl-del: #b3261e;
+  /* 쓴 돈's kinds of cost, in the order they stack; checked with the data-viz palette validator
+     (adjacent pairs under protan/deutan simulation, lightness band, 3:1 against the sheet) in
+     both themes. Text never wears these: a swatch or key beside the words carries them.
+     구분 없음 is a neutral grey on purpose. */
+  --spend-input: #2f6fd6;
+  --spend-cache: #0e9c86;
+  --spend-output: #8a5ce0;
+  --spend-search: #d4578f;
+  --spend-unsplit: #7d8796;
+  --spend-fill: 0.2;
+  /* The window's close button wears the system's close red, in both themes */
+  --close: #c42b1c;
+  --close-press: #a8261a;
+  --on-close: #ffffff;
   /* Pictures and pages shown as they are: always on white, the viewer always dark */
   --paper: #ffffff;
-  --viewer-bg: rgb(10 13 18 / 88%);
-  --viewer-ink: #e8ecf2;
+  --viewer-bg: rgb(10 10 10 / 88%);
+  --viewer-ink: #ececec;
   --viewer-button: rgb(255 255 255 / 14%);
   --viewer-button-hover: rgb(255 255 255 / 26%);
   --viewer-button-off: rgb(255 255 255 / 6%);
-  --viewer-ink-off: rgb(232 236 242 / 40%);
+  --viewer-ink-off: rgb(236 236 236 / 40%);
 
-  /* Elevation: cards on the sheet are flat with a hairline; only what floats over casts a shadow */
+  /* Elevation: cards on the sheet are flat with a hairline; only what floats over casts one
+     soft shadow */
   --elev-1: 0 0 0 1px var(--line);
   --elev-2: 0 0 0 1px var(--line);
-  --elev-3: 0 2px 6px rgb(16 22 32 / 8%), 0 24px 56px -16px rgb(16 22 32 / 28%);
-  --elev-knob: 0 1px 2px rgb(16 22 32 / 24%);
+  --elev-3: 0 8px 28px rgb(0 0 0 / 12%);
+  --elev-knob: 0 1px 2px rgb(0 0 0 / 22%);
 
   color-scheme: light;
 
@@ -99,12 +114,11 @@
   --fs-2: 13px;
   --fs-3: 15px;
   --fs-4: 16px;
-  --fs-5: 18px;
-  --fs-6: 22px;
-  --fs-7: 28px;
+  --fs-5: 16px;
+  --fs-6: 20px;
   --lh-tight: 1.3;
   --lh-ui: 1.55;
-  --lh-read: 1.7;
+  --lh-read: 1.65;
 
   /* Space (4px steps), radii, motion */
   --sp-1: 4px;
@@ -116,14 +130,12 @@
   --sp-8: 32px;
   --sp-10: 40px;
   --r-s: 8px;
-  --r-m: 12px;
-  --r-l: 16px;
+  --r-m: 10px;
+  --r-l: 12px;
   --r-full: 999px;
   --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
   --t-fast: 120ms;
-  --t: 200ms;
-  --t-slow: 320ms;
-  --gutter: 28px;
+  --t: 150ms;
 
   /* Aliases for parts.css: the old names, one meaning each */
   --bg: var(--ground);
@@ -138,7 +150,7 @@
   --bubble: var(--soft);
   --attention: var(--turn-ink);
   --attention-soft: var(--turn-soft);
-  --attention-line: var(--turn);
+  --attention-line: var(--line-strong);
   --good: var(--ok);
   --good-soft: var(--ok-soft);
   --shadow: var(--elev-1);
@@ -151,104 +163,106 @@
 
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
-    --ground: #101318;
-    --sheet: #181c24;
-    --raised: #1d222b;
-    --soft: #20252f;
-    --soft-hover: #2a303c;
-    --chosen: #3a4250;
-    --ink: #e8ecf2;
-    --ink-2: #a9b2c0;
-    --ink-3: #8590a1;
-    --line: #2a303c;
-    --line-strong: #3a4250;
-    --brand: #93a9ee;
-    --brand-soft: #222c47;
-    --brand-line: #3d4f84;
-    --on-brand: #0f1830;
-    --turn: #f0b44a;
-    --turn-soft: #33290f;
-    --turn-ink: #f6cf86;
-    --on-turn: #101318;
-    --primary: #e8ecf2;
+    --ground: #1b1b1b;
+    --sheet: #232323;
+    --raised: #282828;
+    --soft: #2c2c2c;
+    --soft-hover: #343434;
+    --chosen: #3a3a3a;
+    --ink: #ececec;
+    --ink-2: #b0b0ad;
+    --ink-3: #969693;
+    --line: #363636;
+    --line-strong: #474745;
+    --brand: #9fb1d1;
+    --brand-soft: #2a303a;
+    --brand-line: #4f5d75;
+    --on-brand: #1b1b1b;
+    --turn: #c9a05a;
+    --on-turn: #1b1b1b;
+    --primary: #ececec;
     --primary-hover: #ffffff;
-    --on-primary: #181c24;
-    --me: #2f4687;
-    --on-me: #eef2ff;
-    --ok: #6fcf9f;
-    --ok-soft: #17301f;
-    --bad: #f08a80;
-    --bad-soft: #3b2220;
-    --mark: #3a56a8;
+    --on-primary: #232323;
+    --me: #2f2f2f;
+    --on-me: #ececec;
+    --ok: #7cc4a0;
+    --bad: #f0897e;
+    --bad-soft: #3a2523;
+    --mark: #4f6a93;
     --on-mark: #ffffff;
-    --spark: #f0b44a;
-    --scrim: rgb(4 6 10 / 64%);
-    --sk: rgb(232 236 242 / 7%);
-    --sk-shine: rgb(255 255 255 / 6%);
-    --toast-act: #7a4f00;
-    --code-bg: #20252f;
+    --spark: #c9a05a;
+    --scrim: rgb(0 0 0 / 60%);
+    --sk: rgb(255 255 255 / 6%);
+    --code-bg: #2a2a2a;
     --hl-keyword: #d19af0;
     --hl-string: #9bd47f;
     --hl-number: #f0b27a;
-    --hl-comment: #8590a1;
+    --hl-comment: #969693;
     --hl-title: #93b8f5;
     --hl-built: #62cddd;
     --hl-attr: #e6c07b;
-    --hl-add: #6fcf9f;
-    --hl-del: #f08a80;
-    --elev-3: 0 2px 6px rgb(0 0 0 / 40%), 0 28px 60px -18px rgb(0 0 0 / 80%);
+    --hl-add: #7cc4a0;
+    --hl-del: #f0897e;
+    --spend-input: #5b8ef0;
+    --spend-cache: #1fae95;
+    --spend-output: #9a80ee;
+    --spend-search: #e2649b;
+    --spend-unsplit: #6b7584;
+    --spend-fill: 0.28;
+    --elev-3: 0 8px 28px rgb(0 0 0 / 50%);
     --elev-knob: 0 1px 2px rgb(0 0 0 / 40%);
     color-scheme: dark;
   }
 }
 
 :root[data-theme="dark"] {
-  --ground: #101318;
-  --sheet: #181c24;
-  --raised: #1d222b;
-  --soft: #20252f;
-  --soft-hover: #2a303c;
-  --chosen: #3a4250;
-  --ink: #e8ecf2;
-  --ink-2: #a9b2c0;
-  --ink-3: #8590a1;
-  --line: #2a303c;
-  --line-strong: #3a4250;
-  --brand: #93a9ee;
-  --brand-soft: #222c47;
-  --brand-line: #3d4f84;
-  --on-brand: #0f1830;
-  --turn: #f0b44a;
-  --turn-soft: #33290f;
-  --turn-ink: #f6cf86;
-  --on-turn: #101318;
-  --primary: #e8ecf2;
+  --ground: #1b1b1b;
+  --sheet: #232323;
+  --raised: #282828;
+  --soft: #2c2c2c;
+  --soft-hover: #343434;
+  --chosen: #3a3a3a;
+  --ink: #ececec;
+  --ink-2: #b0b0ad;
+  --ink-3: #969693;
+  --line: #363636;
+  --line-strong: #474745;
+  --brand: #9fb1d1;
+  --brand-soft: #2a303a;
+  --brand-line: #4f5d75;
+  --on-brand: #1b1b1b;
+  --turn: #c9a05a;
+  --on-turn: #1b1b1b;
+  --primary: #ececec;
   --primary-hover: #ffffff;
-  --on-primary: #181c24;
-  --me: #2f4687;
-  --on-me: #eef2ff;
-  --ok: #6fcf9f;
-  --ok-soft: #17301f;
-  --bad: #f08a80;
-  --bad-soft: #3b2220;
-  --mark: #3a56a8;
+  --on-primary: #232323;
+  --me: #2f2f2f;
+  --on-me: #ececec;
+  --ok: #7cc4a0;
+  --bad: #f0897e;
+  --bad-soft: #3a2523;
+  --mark: #4f6a93;
   --on-mark: #ffffff;
-  --spark: #f0b44a;
-  --scrim: rgb(4 6 10 / 64%);
-  --sk: rgb(232 236 242 / 7%);
-  --sk-shine: rgb(255 255 255 / 6%);
-  --toast-act: #7a4f00;
-  --code-bg: #20252f;
+  --spark: #c9a05a;
+  --scrim: rgb(0 0 0 / 60%);
+  --sk: rgb(255 255 255 / 6%);
+  --code-bg: #2a2a2a;
   --hl-keyword: #d19af0;
   --hl-string: #9bd47f;
   --hl-number: #f0b27a;
-  --hl-comment: #8590a1;
+  --hl-comment: #969693;
   --hl-title: #93b8f5;
   --hl-built: #62cddd;
   --hl-attr: #e6c07b;
-  --hl-add: #6fcf9f;
-  --hl-del: #f08a80;
-  --elev-3: 0 2px 6px rgb(0 0 0 / 40%), 0 28px 60px -18px rgb(0 0 0 / 80%);
+  --hl-add: #7cc4a0;
+  --hl-del: #f0897e;
+  --spend-input: #5b8ef0;
+  --spend-cache: #1fae95;
+  --spend-output: #9a80ee;
+  --spend-search: #e2649b;
+  --spend-unsplit: #6b7584;
+  --spend-fill: 0.28;
+  --elev-3: 0 8px 28px rgb(0 0 0 / 50%);
   --elev-knob: 0 1px 2px rgb(0 0 0 / 40%);
   color-scheme: dark;
 }
@@ -317,6 +331,12 @@ kbd {
   font-size: 0.88em;
 }
 
+/* Bold inside sentences stays a step, not a shout */
+b,
+strong {
+  font-weight: 600;
+}
+
 kbd {
   padding: 0 5px;
   border: 1px solid var(--line);
@@ -344,17 +364,12 @@ table {
   border-radius: 28%;
 }
 
-/* At work only the spark breathes; the tile itself stays one clean square. */
-.k-mark.is-live circle:last-child {
-  animation: k-spark 1.8s ease-in-out infinite;
-}
-
 .k-label {
   display: flex;
   align-items: center;
   gap: 6px;
   margin: 0;
-  font: 700 var(--fs-4) / var(--lh-tight) var(--font-ui);
+  font: 600 var(--fs-4) / var(--lh-tight) var(--font-ui);
   color: var(--ink);
 }
 
@@ -391,12 +406,11 @@ table {
   border-radius: var(--r-s);
   background: var(--soft);
   color: var(--ink);
-  font: 600 var(--fs-3) / 1 var(--font-ui);
+  font: 500 var(--fs-3) / 1 var(--font-ui);
   white-space: nowrap;
   transition:
     background var(--t-fast),
-    border-color var(--t-fast),
-    transform var(--t-fast);
+    border-color var(--t-fast);
 }
 
 @media (hover: hover) {
@@ -406,7 +420,7 @@ table {
 }
 
 .k-btn:active {
-  transform: scale(0.97);
+  background: var(--line);
 }
 
 .k-btn.is-primary {
@@ -421,6 +435,11 @@ table {
     border-color: var(--primary-hover);
     background: var(--primary-hover);
   }
+}
+
+.k-btn.is-primary:active {
+  border-color: var(--primary-hover);
+  background: var(--primary-hover);
 }
 
 .k-btn.is-small {
@@ -477,12 +496,12 @@ table {
   height: 40px;
   padding: 0;
   border: 0;
-  border-radius: 50%;
+  border-radius: var(--r-s);
   background: none;
   color: var(--ink-2);
   transition:
     background var(--t-fast),
-    transform var(--t-fast) var(--ease);
+    color var(--t-fast);
 }
 
 @media (hover: hover) {
@@ -493,66 +512,56 @@ table {
 }
 
 .k-icon-btn:active {
-  transform: scale(0.97);
+  background: var(--soft-hover);
+  color: var(--ink);
 }
 
+/* A state dot shows only when it means something: his turn (muted amber) or a fault (red) */
 .k-dot {
   flex: none;
-  width: 8px;
-  height: 8px;
+  display: none;
+  width: 7px;
+  height: 7px;
   border-radius: 50%;
-  background: var(--ok);
-}
-
-.k-dot.is-working {
-  background: var(--brand);
 }
 
 .k-dot.is-approval,
 .k-dot.is-question {
+  display: block;
   background: var(--turn);
 }
 
 .k-dot.is-offline,
 .k-dot.is-nokey {
+  display: block;
   background: var(--bad);
 }
 
-.k-dot.is-loading {
+/* At work: one still dot beside the words */
+.k-pulse {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
   background: var(--ink-3);
 }
 
-.k-pulse {
-  flex: none;
-  width: 9px;
-  height: 9px;
-  border-radius: 50%;
-  background: var(--brand);
-  animation: k-pulse 1.6s ease-out infinite;
-}
-
+/* An answered request: its word in plain text at the head of the result line */
 .k-seal {
   flex: none;
-  display: grid;
-  place-items: center;
-  width: 34px;
-  height: 34px;
-  margin: 3px;
-  border: 1.5px solid var(--brand);
-  border-radius: 50%;
-  outline: 1px solid var(--brand);
-  outline-offset: 2px;
-  color: var(--brand);
-  font: 700 11px / 1 var(--font-ui);
-  letter-spacing: -0.02em;
-  transform: rotate(-9deg);
-  animation: k-stamp 0.46s cubic-bezier(0.2, 1.5, 0.4, 1) both;
+  font-weight: 500;
+  color: var(--ink-2);
 }
 
 .k-seal.is-muted {
-  border-color: var(--ink-3);
-  outline-color: var(--ink-3);
-  color: var(--ink-2);
+  color: var(--ink-3);
+}
+
+.k-seal::after {
+  content: "·";
+  margin-left: 6px;
+  font-weight: 400;
+  color: var(--ink-3);
 }
 
 /* ---------------------------------------------------------------------------------------
@@ -570,63 +579,56 @@ table {
   grid-template-columns: 280px minmax(0, 1fr);
 }
 
-/* The rail: Kairos, the date, the day's time line, and what was spent today */
+/* The rail: Kairos, the date, the day as short grouped lists, and what was spent today */
 .k-rail {
   min-width: 0;
   min-height: 0;
   display: flex;
   flex-direction: column;
-  gap: 18px;
-  padding: 22px 16px 16px max(20px, env(safe-area-inset-left, 0px));
+  gap: 16px;
+  padding: 18px 16px 14px max(20px, env(safe-area-inset-left, 0px));
   border-right: 1px solid var(--line);
 }
 
 .is-medium .k-rail {
   gap: 14px;
-  padding: 18px 12px 14px max(16px, env(safe-area-inset-left, 0px));
+  padding: 16px 12px 12px max(16px, env(safe-area-inset-left, 0px));
 }
 
-/* Scrolls on its own; the margin leaves room for focus rings, and the end fades out */
+/* Scrolls on its own; the margin leaves room for focus rings */
 .k-rail-day {
   flex: 1;
   min-height: 0;
-  margin: -4px -8px -18px -6px;
-  padding: 4px 8px 24px 6px;
+  margin: -4px -8px 0 -6px;
+  padding: 4px 8px 16px 6px;
   scroll-padding-block: 8px 32px;
-  -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 24px), transparent);
-  mask-image: linear-gradient(to bottom, #000 calc(100% - 24px), transparent);
   overflow-y: auto;
   scrollbar-width: thin;
   scrollbar-color: var(--line-strong) transparent;
 }
 
+/* Kairos's name in plain text; the state is spoken to screen readers in the rail and shown
+   beside the name on a phone */
 .k-who {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr);
+  min-width: 0;
+  display: flex;
   align-items: center;
-  column-gap: 12px;
-}
-
-.k-who .k-mark {
-  grid-row: 1 / 3;
+  gap: 8px;
 }
 
 .k-who-name {
-  align-self: end;
   margin: 0;
-  font: 700 var(--fs-5) / 1.2 var(--font-ui);
-  letter-spacing: -0.01em;
+  font: 600 var(--fs-3) / 1.3 var(--font-ui);
 }
 
 .k-state {
-  align-self: start;
   min-width: 0;
   display: flex;
   align-items: center;
   gap: 6px;
-  margin: 2px 0 0;
+  margin: 0 0 0 auto;
   font-size: var(--fs-1);
-  color: var(--ink-2);
+  color: var(--ink-3);
 }
 
 .k-state span {
@@ -635,21 +637,17 @@ table {
   white-space: nowrap;
 }
 
+.k-who:not(.is-compact) .k-state {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
 .k-who.is-compact {
   flex: 1;
-  min-width: 0;
-  display: flex;
-  gap: 10px;
-}
-
-.k-who.is-compact .k-who-name {
-  align-self: auto;
-  font-size: var(--fs-4);
-}
-
-.k-who.is-compact .k-state {
-  align-self: auto;
-  margin: 0 0 0 auto;
 }
 
 .k-day-head {
@@ -661,8 +659,7 @@ table {
 
 .k-day-head h2 {
   margin: 0;
-  font: 800 var(--fs-6) / 1.2 var(--font-ui);
-  letter-spacing: -0.02em;
+  font: 600 var(--fs-4) / 1.3 var(--font-ui);
 }
 
 .k-day-head p {
@@ -671,10 +668,9 @@ table {
   color: var(--ink-3);
 }
 
-/* The time line: a time, a dot on one vertical line, then what happened or will */
+/* The day: rows with a time on the left, and small headed groups (지금, his turn, 내일, 다음) */
 .k-tl {
-  --tl-time: 38px;
-  position: relative;
+  --tl-time: 40px;
   display: grid;
   gap: 2px;
   margin: 0;
@@ -682,26 +678,9 @@ table {
   list-style: none;
 }
 
-/* One point needs no line */
-.k-tl:has(> li:only-child)::before {
-  display: none;
-}
-
-.k-tl::before {
-  content: "";
-  position: absolute;
-  top: 12px;
-  bottom: 12px;
-  left: calc(var(--tl-time) + 16px);
-  width: 2px;
-  border-radius: 2px;
-  background: var(--line);
-}
-
 .k-ev {
-  position: relative;
   display: grid;
-  grid-template-columns: var(--tl-time) 14px minmax(0, 1fr);
+  grid-template-columns: var(--tl-time) minmax(0, 1fr);
   align-items: start;
   column-gap: 10px;
   padding: 6px 0;
@@ -712,19 +691,8 @@ table {
   font-size: var(--fs-1);
   line-height: 1.4;
   color: var(--ink-3);
-  text-align: right;
+  font-variant-numeric: tabular-nums;
   white-space: nowrap;
-}
-
-.k-ev-dot {
-  position: relative;
-  z-index: 1;
-  width: 10px;
-  height: 10px;
-  margin: 6px 0 0 2px;
-  border: 2px solid var(--line-strong);
-  border-radius: 50%;
-  background: var(--ground);
 }
 
 .k-ev-body {
@@ -734,7 +702,7 @@ table {
 .k-ev-title {
   display: block;
   margin: 0;
-  font: 500 var(--fs-3) / 1.45 var(--font-ui);
+  font: 400 var(--fs-3) / 1.45 var(--font-ui);
   color: var(--ink);
 }
 
@@ -748,7 +716,7 @@ table {
 
 .k-ev-body em {
   font-style: normal;
-  font-weight: 600;
+  font-weight: 500;
   color: var(--ink-2);
 }
 
@@ -760,11 +728,6 @@ table {
   border-radius: 6px;
   background: none;
   text-align: left;
-  transition: transform var(--t-fast) var(--ease);
-}
-
-.k-ev-open:active {
-  transform: scale(0.97);
 }
 
 @media (hover: hover) {
@@ -778,7 +741,6 @@ table {
 .k-ev-open small .icon {
   margin-left: 2px;
   vertical-align: -1px;
-  transition: transform var(--t-fast);
 }
 
 .k-ev.is-open .k-ev-open small .icon {
@@ -795,14 +757,8 @@ table {
   color: var(--bad);
 }
 
-/* Done: muted, above the line of now */
-.k-ev.is-done .k-ev-dot {
-  border-color: var(--ink-3);
-  background: var(--ink-3);
-}
-
+/* Done: quieter, above 지금 */
 .k-ev.is-done .k-ev-title {
-  font-weight: 400;
   color: var(--ink-2);
 }
 
@@ -812,79 +768,54 @@ table {
   white-space: nowrap;
 }
 
-.k-ev.is-done.is-failed .k-ev-dot,
-.k-ev.is-done.is-blocked .k-ev-dot {
-  border-color: var(--bad);
-  background: var(--bad);
-}
-
 .k-ev.is-done.is-failed em,
 .k-ev.is-done.is-blocked em {
   color: var(--bad);
 }
 
-/* Now: a 쪽빛 point, with the job at work or a word that nothing is */
-.k-ev.is-now {
-  margin: 6px 0;
+/* 지금 and his turn are groups: a small heading over the whole width */
+.k-ev.is-now,
+.k-ev.is-turn {
+  grid-template-columns: minmax(0, 1fr);
+  row-gap: 6px;
+  padding-top: 12px;
 }
 
 .k-ev.is-now .k-ev-time {
-  padding-top: 0;
-  color: var(--ink-3);
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  padding: 0;
 }
 
 .k-ev.is-now .k-ev-time b {
-  display: block;
-  font: 700 var(--fs-3) / 1.35 var(--font-ui);
-  color: var(--brand);
+  font: 500 var(--fs-1) / 1.4 var(--font-ui);
+  color: var(--ink-2);
 }
 
 .k-ev.is-now .k-ev-time small {
-  display: block;
   font-size: var(--fs-1);
-}
-
-.k-ev.is-now .k-ev-dot {
-  width: 14px;
-  height: 14px;
-  margin: 3px 0 0;
-  border-color: var(--brand);
-  background: var(--brand);
-  box-shadow: 0 0 0 4px var(--brand-soft);
-  animation: k-now 2.4s ease-in-out infinite;
 }
 
 .k-ev-idle {
   margin: 0;
-  padding-top: 1px;
   font-size: var(--fs-3);
   color: var(--ink-2);
 }
 
+/* The job at work: a plain block, its name, one thin bar, the step and the controls */
 .k-nowcard {
   display: grid;
-  gap: 8px;
-  padding: 12px 12px 8px;
-  border-radius: var(--r-m);
-  background: var(--sheet);
-  box-shadow: var(--elev-1);
-}
-
-.is-medium .k-nowcard {
-  padding-inline: 10px;
-}
-
-.k-nowcard.is-waiting {
-  box-shadow: inset 0 0 0 1px var(--turn), inset 3px 0 0 var(--turn);
+  gap: 6px;
 }
 
 .k-nowcard-title {
   margin: 0;
-  font: 700 var(--fs-3) / 1.4 var(--font-ui);
+  font: 500 var(--fs-3) / 1.4 var(--font-ui);
 }
 
 .k-nowcard .k-bar {
-  height: 4px;
+  height: 3px;
 }
 
 .k-nowcard-step {
@@ -898,13 +829,13 @@ table {
 }
 
 .k-nowcard-step b {
-  font-weight: 600;
-  color: var(--ink);
+  font-weight: 500;
+  color: var(--ink-3);
 }
 
+/* Waiting on him: the step reads in full ink */
 .k-nowcard.is-waiting .k-nowcard-step span {
-  font-weight: 600;
-  color: var(--turn-ink);
+  color: var(--ink);
 }
 
 .k-nowcard .k-live-view {
@@ -925,16 +856,18 @@ table {
 
 .k-nowcard-ctl .k-btn.is-small,
 .k-ev-ctl .k-btn.is-small {
-  min-height: 32px;
+  min-height: 30px;
   padding: 0 10px;
 }
 
+.k-nowcard-ctl .k-btn.is-small:not(.is-armed),
 .k-ev-ctl .k-btn.is-small:not(.is-armed) {
   background: none;
   color: var(--ink-2);
 }
 
 @media (hover: hover) {
+  .k-nowcard-ctl .k-btn.is-small:not(.is-armed):hover,
   .k-ev-ctl .k-btn.is-small:not(.is-armed):hover {
     background: var(--soft-hover);
     color: var(--ink);
@@ -971,31 +904,34 @@ table {
   font-size: var(--fs-1);
 }
 
-/* His turn: 치자, each need a way to its card */
-.k-ev.is-turn .k-ev-dot {
-  margin: 7px 0 0 2px;
-  border-color: var(--turn);
-  border-radius: 2px;
-  background: var(--turn);
-  transform: rotate(45deg);
-}
-
+/* His turn: a small heading with one muted amber dot, then a way to each card */
 .k-turnpill {
-  display: inline-flex;
+  display: flex;
   align-items: center;
   gap: 6px;
   margin: 0;
-  padding: 2px 8px;
-  border-radius: 6px;
-  background: var(--turn-soft);
-  color: var(--turn-ink);
-  font: 700 var(--fs-1) / 1.5 var(--font-ui);
+  font: 500 var(--fs-1) / 1.4 var(--font-ui);
+  color: var(--ink);
+}
+
+.k-turnpill::before {
+  content: "";
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--turn);
+}
+
+.k-turnpill b {
+  font-weight: 500;
+  color: var(--ink-3);
 }
 
 .k-turn-list {
   display: grid;
-  gap: 4px;
-  margin: 6px 0 2px;
+  gap: 0;
+  margin: 0 -8px;
   padding: 0;
   list-style: none;
 }
@@ -1004,33 +940,30 @@ table {
   width: 100%;
   display: grid;
   gap: 1px;
-  padding: 7px 10px;
+  padding: 6px 8px;
   border: 0;
   border-radius: var(--r-s);
-  background: var(--sheet);
-  box-shadow: inset 0 0 0 1px var(--line);
+  background: none;
   text-align: left;
-  transition:
-    box-shadow var(--t-fast),
-    transform var(--t-fast) var(--ease);
+  transition: background var(--t-fast);
 }
 
 @media (hover: hover) {
   .k-turn-need:hover {
-    box-shadow: inset 0 0 0 1px var(--turn);
+    background: var(--soft-hover);
   }
 }
 
 .k-turn-need:active {
-  transform: scale(0.97);
+  background: var(--soft-hover);
 }
 
 .k-turn-kind {
   min-width: 0;
   display: flex;
   gap: 4px;
-  font: 700 var(--fs-1) / 1.4 var(--font-ui);
-  color: var(--turn-ink);
+  font: 500 var(--fs-1) / 1.4 var(--font-ui);
+  color: var(--ink-3);
   white-space: nowrap;
 }
 
@@ -1038,8 +971,7 @@ table {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
-  font-weight: 500;
-  color: var(--ink-2);
+  font-weight: 400;
 }
 
 .k-turn-title {
@@ -1048,25 +980,21 @@ table {
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
   line-clamp: 2;
-  font: 500 var(--fs-3) / 1.45 var(--font-ui);
+  font: 400 var(--fs-3) / 1.45 var(--font-ui);
   color: var(--ink);
 }
 
 /* Jobs not at work, and promises still to come */
-.k-ev.is-job.is-waiting .k-ev-dot {
-  border-color: var(--turn);
-}
-
 .k-ev.is-later .k-ev-time {
-  color: var(--ink-2);
+  color: var(--ink-3);
 }
 
 .k-tl-split,
 .k-tl-more,
 .k-tl-note {
-  padding: 8px 0 2px calc(var(--tl-time) + 34px);
-  font: 600 var(--fs-1) / 1.4 var(--font-ui);
-  color: var(--ink-3);
+  padding: 12px 0 2px;
+  font: 500 var(--fs-1) / 1.4 var(--font-ui);
+  color: var(--ink-2);
 }
 
 .k-tl-more {
@@ -1081,6 +1009,7 @@ table {
 
 .k-tl-note {
   font-weight: 400;
+  color: var(--ink-3);
 }
 
 .k-tl-note.is-bad {
@@ -1095,28 +1024,25 @@ table {
 /* What will come here, and a sentence to try: the empty day and the empty 기억 */
 .k-empty-note {
   display: grid;
-  gap: 8px;
+  gap: 6px;
   margin-top: 12px;
-  padding: 14px 16px;
-  border: 1px dashed var(--line-strong);
-  border-radius: var(--r-m);
   font: 400 var(--fs-2) / 1.55 var(--font-ui);
   color: var(--ink-2);
 }
 
 .k-empty-note b {
-  font: 700 var(--fs-3) / 1.4 var(--font-ui);
+  font: 500 var(--fs-3) / 1.4 var(--font-ui);
   color: var(--ink);
 }
 
 .k-empty-note small {
-  font: 600 var(--fs-1) / 1.5 var(--font-ui);
-  color: var(--brand);
+  font-size: var(--fs-1);
+  line-height: 1.5;
+  color: var(--ink-3);
 }
 
 .k-empty-note.is-memory {
   margin: 20px auto 8px;
-  border-style: solid;
   font-size: var(--fs-3);
 }
 
@@ -1133,8 +1059,8 @@ table {
 /* What was spent today, and the settings and theme buttons */
 .k-rail-foot {
   display: grid;
-  gap: 10px;
-  padding-top: 14px;
+  gap: 8px;
+  padding-top: 12px;
   border-top: 1px solid var(--line);
 }
 
@@ -1148,7 +1074,7 @@ table {
   border-radius: var(--r-s);
   background: none;
   font-size: var(--fs-1);
-  color: var(--ink-2);
+  color: var(--ink-3);
   text-align: left;
   transition: background var(--t-fast);
 }
@@ -1160,13 +1086,17 @@ table {
 }
 
 .k-spend-meter b {
-  font-weight: 700;
-  color: var(--ink);
+  font-weight: 500;
+  color: var(--ink-2);
 }
 
 .k-spend-meter .k-bar {
   display: block;
-  height: 4px;
+  height: 3px;
+}
+
+.k-spend-meter .k-bar i {
+  background: var(--ink-3);
 }
 
 .k-spend-meter.is-reached .k-bar i {
@@ -1178,55 +1108,59 @@ table {
   align-items: center;
   justify-content: space-between;
   gap: 6px;
+  margin: 0 -6px;
 }
 
 .k-rail-btn {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
   min-height: 36px;
-  padding: 0 12px;
-  border: 1px solid var(--line);
+  padding: 0 10px 0 8px;
+  border: 0;
   border-radius: var(--r-s);
-  background: var(--sheet);
+  background: none;
   font: 500 var(--fs-2) / 1 var(--font-ui);
-  color: var(--ink);
-  transition: border-color var(--t-fast);
+  color: var(--ink-2);
+  transition:
+    background var(--t-fast),
+    color var(--t-fast);
 }
 
 @media (hover: hover) {
   .k-rail-btn:hover {
-    border-color: var(--line-strong);
+    background: var(--soft-hover);
+    color: var(--ink);
   }
 }
 
-.k-rail-btn .icon {
-  color: var(--ink-2);
+.k-rail-btn:active {
+  background: var(--soft-hover);
 }
 
+/* A thin neutral bar; the fill is full width and slides in from the left (set inline) */
 .k-bar {
-  height: 6px;
+  height: 4px;
   overflow: hidden;
-  border-radius: 3px;
+  border-radius: 2px;
   background: var(--line);
 }
 
-/* The fill is full width and slides in from the left (set inline); the track clips it */
 .k-bar i {
   display: block;
   width: 100%;
   height: 100%;
-  border-radius: 3px;
-  background: var(--brand);
+  border-radius: 2px;
+  background: var(--ink-2);
   transform: translateX(-100%);
-  transition: transform 0.4s var(--ease);
+  transition: transform var(--t) var(--ease);
 }
 
 .k-live-view {
   position: relative;
   aspect-ratio: 16 / 10;
   overflow: hidden;
-  border-radius: 12px;
+  border-radius: var(--r-m);
   background: var(--soft);
 }
 
@@ -1242,11 +1176,8 @@ table {
   position: absolute;
   right: 8px;
   bottom: 8px;
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  padding: 6px 10px 6px 9px;
-  border-radius: var(--r-full);
+  padding: 4px 8px;
+  border-radius: var(--r-s);
   background: var(--sheet);
   box-shadow: var(--elev-1);
   font: 500 var(--fs-1) / 1 var(--font-ui);
@@ -1273,30 +1204,29 @@ table {
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  min-height: 60px;
-  padding: 0 14px 0 24px;
+  min-height: 52px;
+  padding: 0 12px 0 22px;
   border-bottom: 1px solid var(--line);
 }
 
+/* 대화 and 기억: quiet text tabs, the chosen one underlined on the header's own line */
 .k-seg {
-  display: inline-flex;
-  gap: 2px;
-  padding: 3px;
-  border-radius: 10px;
-  background: var(--soft);
+  align-self: stretch;
+  display: flex;
+  gap: 4px;
 }
 
 .k-seg button {
-  min-height: 34px;
-  padding: 0 18px;
+  min-height: 100%;
+  padding: 0 10px;
   border: 0;
-  border-radius: 8px;
   background: none;
+  box-shadow: inset 0 -2px 0 transparent;
   font: 500 var(--fs-3) / 1 var(--font-ui);
-  color: var(--ink-2);
+  color: var(--ink-3);
   transition:
-    background var(--t-fast),
-    color var(--t-fast);
+    color var(--t-fast),
+    box-shadow var(--t-fast);
 }
 
 @media (hover: hover) {
@@ -1306,10 +1236,12 @@ table {
 }
 
 .k-seg button[aria-selected="true"] {
-  background: var(--chosen);
-  box-shadow: var(--elev-knob);
-  font-weight: 700;
+  box-shadow: inset 0 -2px 0 var(--ink);
   color: var(--ink);
+}
+
+.k-seg button:focus-visible {
+  outline-offset: -4px;
 }
 
 .k-view {
@@ -1318,28 +1250,37 @@ table {
   min-height: 0;
   display: flex;
   flex-direction: column;
-  animation: k-rise 0.26s var(--ease) both;
 }
 
-/* What waits on him, in one line above the composer */
+/* What waits on him, in one quiet line above the composer */
 .k-tray {
   flex: none;
   width: min(720px, calc(100% - 2 * var(--edge)));
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   margin: 0 auto 8px;
-  padding: 5px 5px 5px 14px;
-  border-radius: 10px;
-  background: var(--turn-soft);
-  color: var(--turn-ink);
+  padding: 4px 4px 4px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-m);
+  background: var(--sheet);
+  color: var(--ink-2);
   font-size: var(--fs-2);
-  animation: k-rise var(--t) var(--ease) both;
+}
+
+.k-tray::before {
+  content: "";
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--turn);
 }
 
 .k-tray b {
   flex: none;
-  font-weight: 700;
+  font-weight: 500;
+  color: var(--ink);
 }
 
 .k-tray-title {
@@ -1351,13 +1292,15 @@ table {
 }
 
 .k-tray .k-btn.is-small {
-  min-height: 32px;
-  background: var(--sheet);
+  min-height: 30px;
+  background: none;
+  color: var(--ink-2);
 }
 
 @media (hover: hover) {
   .k-tray .k-btn.is-small:hover {
     background: var(--soft);
+    color: var(--ink);
   }
 }
 
@@ -1418,20 +1361,14 @@ table {
   gap: 6px;
   margin: 6px 0 -6px;
   font-size: var(--fs-1);
-  font-weight: 600;
+  font-weight: 500;
   color: var(--ink-3);
 }
 
-/* Kairos: a small square mark, "Kairos · 14:20", then plain words */
+/* Kairos: "Kairos · 14:20", then plain words; the cards it parks share the column */
 .k-turn {
   display: grid;
-  grid-template-columns: var(--gutter) minmax(0, 1fr);
-  gap: 0 12px;
-  animation: k-rise var(--t-slow) var(--ease) both;
-}
-
-.k-turn-mark {
-  margin-top: 1px;
+  grid-template-columns: minmax(0, 1fr);
 }
 
 .k-turn-body {
@@ -1446,7 +1383,7 @@ table {
   align-items: baseline;
   gap: 6px;
   margin: 4px 0 -6px;
-  font: 600 var(--fs-1) / 1.4 var(--font-ui);
+  font: 500 var(--fs-1) / 1.4 var(--font-ui);
   color: var(--ink-2);
 }
 
@@ -1469,8 +1406,8 @@ table {
 }
 
 .k-say :is(h1, h2, h3, h4) {
-  font-size: var(--fs-5);
-  font-weight: 700;
+  font-size: var(--fs-4);
+  font-weight: 600;
 }
 
 .k-say .markdown p:last-child,
@@ -1500,13 +1437,12 @@ table {
   }
 }
 
-/* The owner's own words: a 쪽빛 bubble on the right, the time under it */
+/* The owner's own words: a soft grey bubble on the right, the time under it */
 .k-owner {
   display: flex;
   flex-direction: column;
   align-items: flex-end;
   gap: 4px;
-  animation: k-rise var(--t-slow) var(--ease) both;
 }
 
 .k-owner-body {
@@ -1520,8 +1456,8 @@ table {
 
 .k-owner-text {
   margin: 0;
-  padding: 10px 16px;
-  border-radius: 16px 16px 4px 16px;
+  padding: 9px 14px;
+  border-radius: var(--r-l);
   background: var(--me);
   color: var(--on-me);
   font: 400 var(--fs-3) / 1.6 var(--font-ui);
@@ -1575,11 +1511,11 @@ table {
 }
 
 .k-dots i {
-  width: 6px;
-  height: 6px;
+  width: 5px;
+  height: 5px;
   border-radius: 50%;
-  background: var(--brand);
-  opacity: 0.35;
+  background: var(--ink-3);
+  opacity: 0.4;
 }
 
 @media (prefers-reduced-motion: no-preference) {
@@ -1603,42 +1539,33 @@ table {
 }
 
 .k-live.is-waiting {
-  color: var(--turn-ink);
+  color: var(--ink);
 }
 
 .k-live.is-waiting .k-pulse {
   background: var(--turn);
-  animation: none;
 }
 
-/* Cards: one frame for every card in the thread. A role chip, a title and the time head it;
-   the body and the actions follow. Only a card that waits for him (a yes or an answer) wears
-   치자: its border and a stripe on the left. */
+/* Cards: one frame for every card in the thread, a hairline on the sheet. A small role word,
+   a title and the time head it; the body and the actions follow. A card that waits for him
+   says so in its role word, with one muted amber dot. */
 .k-card {
   scroll-margin: 96px;
   min-width: 0;
-  padding: 12px 16px 14px;
+  padding: 14px 16px;
   border: 1px solid var(--line);
   border-radius: var(--r-m);
   background: var(--sheet);
 }
 
 .k-card.is-turn {
-  padding-left: 20px;
-  border-color: var(--turn);
-  box-shadow: inset 4px 0 0 var(--turn);
-}
-
-.k-card.is-turn.is-replying {
-  box-shadow:
-    inset 4px 0 0 var(--turn),
-    0 0 0 3px var(--turn-soft);
+  border-color: var(--line-strong);
 }
 
 .k-card-head {
   display: flex;
   flex-wrap: wrap;
-  align-items: center;
+  align-items: baseline;
   gap: 4px 8px;
   margin: 0 0 8px;
   font: 600 var(--fs-3) / 1.4 var(--font-ui);
@@ -1664,42 +1591,32 @@ table {
   color: var(--ink-3);
 }
 
+/* A card's role in plain small words; his turn adds one muted amber dot */
 .k-chip {
   flex: none;
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  padding: 2px 8px;
-  border-radius: 6px;
-  background: var(--soft);
-  color: var(--ink-2);
-  font: 700 var(--fs-1) / 1.45 var(--font-ui);
+  gap: 6px;
+  font: 500 var(--fs-1) / 1.45 var(--font-ui);
+  color: var(--ink-3);
   white-space: nowrap;
 }
 
-.k-chip.is-ok {
-  background: var(--ok-soft);
-  color: var(--ok);
+.k-chip.is-turn {
+  color: var(--ink);
 }
 
-.k-chip.is-turn {
-  background: var(--turn-soft);
-  color: var(--turn-ink);
+.k-chip.is-turn::before {
+  content: "";
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--turn);
 }
 
 .k-chip.is-bad {
-  background: var(--bad-soft);
   color: var(--bad);
-}
-
-.k-chip.is-brand {
-  background: var(--brand-soft);
-  color: var(--brand);
-}
-
-.k-chip .k-pulse {
-  width: 7px;
-  height: 7px;
 }
 
 .k-card-body {
@@ -1781,8 +1698,8 @@ table {
   align-items: center;
   gap: 6px;
   min-height: 40px;
-  font: 600 var(--fs-2) / 1 var(--font-ui);
-  color: var(--turn-ink);
+  font: 400 var(--fs-2) / 1 var(--font-ui);
+  color: var(--ink-2);
 }
 
 .k-more {
@@ -1801,17 +1718,17 @@ table {
   color: var(--ink-2);
 }
 
-/* An answered card folds to one line with its seal */
+/* An answered card folds to one plain line: its word, then what came of it */
 .k-verdict {
   display: flex;
-  align-items: center;
-  gap: 12px;
+  align-items: baseline;
+  gap: 6px;
   font-size: var(--fs-2);
   line-height: 1.5;
-  color: var(--ink-2);
+  color: var(--ink-3);
 }
 
-.k-verdict > span {
+.k-verdict > span:not(.k-seal) {
   min-width: 0;
   text-wrap: pretty;
 }
@@ -1829,11 +1746,7 @@ table {
   margin-top: 12px;
 }
 
-.is-flash {
-  animation: k-flash 1.8s var(--ease);
-}
-
-/* Reports: what was done, checked and not, in plain sentences; the outcome is the chip */
+/* Reports: what was done, checked and not, in plain sentences; the outcome is the role word */
 .k-report {
   scroll-margin: 96px;
 }
@@ -1843,28 +1756,13 @@ table {
   align-items: center;
   gap: 4px;
   margin: 0 0 8px;
-  padding: 2px 8px;
-  border-radius: 6px;
-  background: var(--ok-soft);
-  font: 700 var(--fs-1) / 1.45 var(--font-ui);
-  color: var(--ok);
-}
-
-.is-partial > .k-outcome,
-.is-check > .k-outcome {
-  background: var(--turn-soft);
-  color: var(--turn-ink);
+  font: 500 var(--fs-1) / 1.45 var(--font-ui);
+  color: var(--ink-3);
 }
 
 .is-blocked > .k-outcome,
 .is-failed > .k-outcome {
-  background: var(--bad-soft);
   color: var(--bad);
-}
-
-.is-stopped > .k-outcome {
-  background: var(--soft);
-  color: var(--ink-2);
 }
 
 .k-report-did {
@@ -1886,8 +1784,8 @@ table {
 }
 
 .k-fact dt {
-  font: 600 var(--fs-2) / 1.7 var(--font-ui);
-  color: var(--ink-2);
+  font: 500 var(--fs-2) / 1.7 var(--font-ui);
+  color: var(--ink-3);
 }
 
 .k-fact dd {
@@ -1988,10 +1886,6 @@ table {
   }
 }
 
-.k-how-toggle .icon {
-  transition: transform var(--t);
-}
-
 .k-how.is-open .k-how-toggle .icon {
   transform: rotate(90deg);
 }
@@ -2019,12 +1913,12 @@ table {
   bottom: 12px;
   display: grid;
   place-items: center;
-  width: 40px;
-  height: 40px;
-  border: 1px solid var(--line-strong);
+  width: 36px;
+  height: 36px;
+  border: 1px solid var(--line);
   border-radius: 50%;
   background: var(--sheet);
-  box-shadow: var(--elev-1);
+  box-shadow: var(--elev-3);
   color: var(--ink-2);
 }
 
@@ -2050,8 +1944,8 @@ table {
 
 .k-record-bar .k-label {
   font-size: var(--fs-2);
-  font-weight: 600;
-  color: var(--ink-2);
+  font-weight: 500;
+  color: var(--ink-3);
 }
 
 /* The composer: present on every view, never disabled */
@@ -2065,18 +1959,14 @@ table {
 .k-composer {
   position: relative;
   padding: 6px;
-  border-radius: 14px;
+  border-radius: var(--r-l);
   background: var(--sheet);
   box-shadow: inset 0 0 0 1px var(--line-strong);
   transition: box-shadow var(--t-fast);
 }
 
 .k-composer:focus-within {
-  box-shadow: inset 0 0 0 1.5px var(--brand);
-}
-
-.k-composer.is-answering {
-  box-shadow: inset 0 0 0 1.5px var(--turn);
+  box-shadow: inset 0 0 0 1px var(--brand);
 }
 
 .k-composer.is-dragging {
@@ -2094,7 +1984,7 @@ table {
   border-radius: inherit;
   background: color-mix(in srgb, var(--brand-soft) 92%, transparent);
   color: var(--brand);
-  font-weight: 600;
+  font-weight: 500;
 }
 
 .k-composer-row {
@@ -2131,21 +2021,26 @@ table {
   flex: none;
   display: grid;
   place-items: center;
-  width: 40px;
-  height: 40px;
-  margin-left: 2px;
+  width: 36px;
+  height: 36px;
+  margin: 2px 2px 2px 4px;
   border: 0;
-  border-radius: 10px;
-  background: var(--brand);
-  color: var(--on-brand);
+  border-radius: 50%;
+  background: var(--primary);
+  color: var(--on-primary);
   transition:
     background var(--t-fast),
-    color var(--t-fast),
-    transform var(--t-fast) var(--ease);
+    color var(--t-fast);
+}
+
+@media (hover: hover) {
+  .k-send:hover:not(:disabled) {
+    background: var(--primary-hover);
+  }
 }
 
 .k-send:active:not(:disabled) {
-  transform: scale(0.97);
+  background: var(--primary-hover);
 }
 
 /* Nothing to send yet: a quiet grey key, not a faded blue one */
@@ -2169,7 +2064,7 @@ table {
   display: grid;
   grid-template-columns: 16px minmax(0, 1fr) auto;
   align-items: center;
-  color: var(--turn-ink);
+  color: var(--ink-2);
 }
 
 .is-phone .k-composer-note.is-reply {
@@ -2190,7 +2085,7 @@ table {
 
 .k-composer-note.is-reply b {
   color: var(--ink);
-  font-weight: 600;
+  font-weight: 500;
 }
 
 .k-composer-note.is-reply .k-link {
@@ -2243,26 +2138,21 @@ table {
   color: var(--ink-2);
   transition:
     background var(--t-fast),
-    color var(--t-fast),
-    transform var(--t-fast) var(--ease);
+    color var(--t-fast);
 }
 
 .k-model-btn {
-  margin-left: -2px;
+  margin-left: -6px;
   color: var(--ink-2);
 }
 
-.k-model-btn .icon {
-  color: var(--ink-3);
-}
-
-.k-model-btn.is-chosen .icon {
-  color: var(--brand);
+/* A model chosen for this conversation reads in full ink */
+.k-model-btn.is-chosen {
+  color: var(--ink);
 }
 
 .k-model-caret {
   color: var(--ink-3);
-  transition: transform var(--t-fast) var(--ease);
 }
 
 .k-model-btn.is-open .k-model-caret {
@@ -2279,7 +2169,7 @@ table {
 
 .k-model-btn:active,
 .k-ctx-btn:active {
-  transform: scale(0.97);
+  background: var(--soft-hover);
 }
 
 .k-model-btn.is-open {
@@ -2316,11 +2206,7 @@ table {
 }
 
 .k-ctx.is-warn .k-ctx-btn {
-  color: var(--turn-ink);
-}
-
-.k-ctx.is-warn .k-ctx-bar {
-  background: var(--turn-soft);
+  color: var(--ink);
 }
 
 .k-ctx.is-warn .k-ctx-bar i {
@@ -2328,7 +2214,7 @@ table {
 }
 
 .k-ctx-warn {
-  font-weight: 600;
+  font-weight: 500;
 }
 
 .k-foot-note {
@@ -2340,7 +2226,7 @@ table {
   animation: k-fade var(--t) ease both;
 }
 
-/* The two popovers open upward from their button */
+/* The two popovers open upward from their button, with one soft shadow; they fade in */
 .k-model-menu,
 .k-ctx-about {
   position: absolute;
@@ -2351,34 +2237,35 @@ table {
   box-shadow:
     0 0 0 1px var(--line),
     var(--elev-3);
-  animation: k-popup 160ms var(--ease) both;
+  animation: k-fade var(--t) ease both;
 }
 
 .k-model-menu {
   left: -2px;
-  width: min(360px, calc(100vw - 32px));
+  width: 360px;
+  max-width: calc(100vw - 32px);
   max-height: min(520px, calc(100dvh - 160px));
   display: flex;
   flex-direction: column;
   overflow: hidden;
   outline: none;
-  transform-origin: 16px 100%;
 }
 
 .k-ctx-about {
   right: -2px;
-  width: min(340px, calc(100vw - 32px));
+  width: 340px;
+  max-width: calc(100vw - 32px);
   padding: 14px 16px 6px;
   font-size: var(--fs-2);
   line-height: var(--lh-ui);
   color: var(--ink-2);
-  transform-origin: calc(100% - 24px) 100%;
 }
 
 .k-ctx-about > b {
   display: block;
   margin-bottom: 4px;
   font-size: var(--fs-3);
+  font-weight: 600;
   color: var(--ink);
 }
 
@@ -2388,14 +2275,7 @@ table {
 
 .k-ctx-about p b {
   color: var(--ink);
-  font-weight: 600;
-}
-
-@keyframes k-popup {
-  from {
-    opacity: 0;
-    transform: translateY(4px) scale(0.97);
-  }
+  font-weight: 500;
 }
 
 .k-mm-head {
@@ -2464,10 +2344,6 @@ table {
   background: var(--brand-soft);
 }
 
-.k-mm-row.is-on .k-model-tag {
-  background: var(--sheet);
-}
-
 .k-mm-row[aria-busy="true"] {
   opacity: 0.7;
 }
@@ -2520,7 +2396,6 @@ table {
 
 .k-mm-more .icon {
   transform: rotate(90deg);
-  transition: transform var(--t-fast) var(--ease);
 }
 
 .k-mm-more[aria-expanded="true"] .icon {
@@ -2607,7 +2482,6 @@ table {
   max-height: min(78dvh, 640px);
   padding-bottom: env(safe-area-inset-bottom, 0px);
   border-radius: var(--r-l) var(--r-l) 0 0;
-  animation: k-sheet 260ms var(--ease) both;
 }
 
 .is-phone .k-model-menu::before {
@@ -2645,12 +2519,6 @@ table {
   width: auto;
 }
 
-@keyframes k-sheet {
-  from {
-    transform: translateY(100%);
-  }
-}
-
 /* 오늘 and 기억 */
 .k-page {
   flex: 1;
@@ -2668,8 +2536,7 @@ table {
 
 .k-page-head h1 {
   margin: 0;
-  font: 700 var(--fs-7) / 1.25 var(--font-ui);
-  letter-spacing: -0.015em;
+  font: 600 var(--fs-6) / 1.3 var(--font-ui);
 }
 
 .k-page-head p {
@@ -2680,10 +2547,10 @@ table {
 .k-brief {
   margin-top: 16px;
   margin-bottom: 24px;
-  padding: 14px 20px;
-  border-radius: 6px var(--r-m) var(--r-m) var(--r-m);
+  padding: 14px 16px;
+  border-radius: var(--r-m);
   background: var(--soft);
-  font: 400 var(--fs-5) / 1.65 var(--font-ui);
+  font: 400 var(--fs-4) / var(--lh-read) var(--font-ui);
 }
 
 .k-section-head {
@@ -2706,8 +2573,9 @@ table {
 
 .k-mem {
   padding: 12px 16px 10px;
-  border-radius: 6px var(--r-m) var(--r-m) var(--r-m);
-  background: var(--soft);
+  border: 1px solid var(--line);
+  border-radius: var(--r-m);
+  background: var(--sheet);
 }
 
 .k-mem-head {
@@ -2719,8 +2587,8 @@ table {
 
 .k-mem-head h3 {
   margin: 0;
-  font: 600 var(--fs-3) / 1.4 var(--font-ui);
-  color: var(--ink-2);
+  font: 500 var(--fs-2) / 1.4 var(--font-ui);
+  color: var(--ink-3);
 }
 
 .k-mem ul {
@@ -2738,7 +2606,7 @@ table {
 .k-mem li.is-heading {
   margin-top: 4px;
   font-size: var(--fs-2);
-  font-weight: 600;
+  font-weight: 500;
   color: var(--ink-2);
 }
 
@@ -2855,7 +2723,7 @@ table {
   margin-top: 6px;
   padding: 8px 12px;
   border-radius: var(--r-s);
-  background: var(--raised);
+  background: var(--soft);
   font-size: var(--fs-2);
 }
 
@@ -2956,11 +2824,8 @@ table {
 
 .k-journal-kind {
   display: inline-block;
-  padding: 1px 8px;
-  border-radius: var(--r-full);
-  background: var(--soft);
-  font-size: var(--fs-1);
-  color: var(--ink-2);
+  font: 500 var(--fs-1) / 1.45 var(--font-ui);
+  color: var(--ink-3);
 }
 
 .k-journal-files {
@@ -3030,7 +2895,7 @@ table {
   width: min(720px, 100%);
   background: var(--sheet);
   box-shadow: var(--elev-3);
-  animation: k-slide var(--t-slow) var(--ease) both;
+  animation: k-fade var(--t) ease both;
 }
 
 .k-preview .preview-panel {
@@ -3051,7 +2916,7 @@ table {
 
 .k-gate h1 {
   margin: 0;
-  font: 700 var(--fs-7) / 1.2 var(--font-ui);
+  font: 600 var(--fs-6) / 1.3 var(--font-ui);
 }
 
 .k-gate p {
@@ -3105,15 +2970,6 @@ table {
   gap: 22px;
 }
 
-.is-phone .k-turn {
-  grid-template-columns: minmax(0, 1fr);
-}
-
-.is-phone .k-turn-mark,
-.is-phone .k-turn.is-card > span {
-  display: none;
-}
-
 .is-phone .k-owner-body {
   max-width: 85%;
 }
@@ -3136,10 +2992,6 @@ table {
 
 .is-phone .k-page {
   padding: 20px max(16px, env(safe-area-inset-right, 0px)) 28px max(16px, env(safe-area-inset-left, 0px));
-}
-
-.is-phone .k-page-head h1 {
-  font-size: var(--fs-6);
 }
 
 .is-phone .k-brief {
@@ -3194,24 +3046,24 @@ table {
   align-items: center;
   justify-content: center;
   gap: 4px;
-  min-height: 58px;
+  min-height: 56px;
   padding: 6px 0 4px;
   border: 0;
   background: none;
-  font: 600 var(--fs-1) / 1 var(--font-ui);
-  color: var(--ink-2);
+  font: 500 var(--fs-1) / 1 var(--font-ui);
+  color: var(--ink-3);
 }
 
 .k-tabbar button[aria-current="page"] {
-  color: var(--brand);
+  color: var(--ink);
 }
 
 .k-tab-dot {
   position: absolute;
-  top: 8px;
-  left: calc(50% + 7px);
-  width: 9px;
-  height: 9px;
+  top: 9px;
+  left: calc(50% + 8px);
+  width: 7px;
+  height: 7px;
   border-radius: 50%;
   background: var(--turn);
   box-shadow: 0 0 0 2px var(--sheet);
@@ -3243,69 +3095,10 @@ table {
   }
 }
 
-/* Motion */
-@keyframes k-rise {
-  from {
-    opacity: 0;
-    transform: translateY(6px);
-  }
-}
-
-@keyframes k-spark {
-  50% {
-    opacity: 0.35;
-  }
-}
-
-@keyframes k-now {
-  50% {
-    box-shadow: 0 0 0 7px var(--brand-soft);
-  }
-}
-
-@keyframes k-pulse {
-  0% {
-    box-shadow: 0 0 0 0 color-mix(in srgb, var(--brand) 55%, transparent);
-  }
-
-  100% {
-    box-shadow: 0 0 0 9px transparent;
-  }
-}
-
-@keyframes k-stamp {
-  from {
-    opacity: 0;
-    transform: rotate(-9deg) scale(1.8);
-  }
-}
-
-@keyframes k-flash {
-  0%,
-  45% {
-    box-shadow:
-      0 0 0 4px color-mix(in srgb, var(--brand) 35%, transparent),
-      inset 0 0 0 1px var(--brand-line);
-  }
-}
-
+/* Motion: what floats fades in, nothing else moves on its own */
 @keyframes k-fade {
   from {
     opacity: 0;
-  }
-}
-
-@keyframes k-slide {
-  from {
-    opacity: 0;
-    transform: translateX(32px);
-  }
-}
-
-@keyframes k-up {
-  from {
-    opacity: 0;
-    transform: translateY(40px);
   }
 }
 
@@ -3329,10 +3122,6 @@ table {
   margin: 0 0 4px;
 }
 
-.k-turn.is-card {
-  animation: k-rise var(--t-slow) var(--ease) both;
-}
-
 .k-jobcard-state {
   display: flex;
   align-items: center;
@@ -3342,17 +3131,13 @@ table {
   color: var(--ink-2);
 }
 
-.k-jobcard.is-active .k-jobcard-state {
-  color: var(--brand);
-}
-
 .k-jobcard.is-waiting .k-jobcard-state {
-  color: var(--turn-ink);
+  color: var(--ink);
 }
 
 .k-jobcard-state b {
   margin-left: auto;
-  font-weight: 600;
+  font-weight: 500;
 }
 
 .k-jobcard .k-acts {
@@ -3400,7 +3185,8 @@ table {
 
 .k-goal b {
   margin-right: 6px;
-  color: var(--ink-2);
+  font-weight: 500;
+  color: var(--ink-3);
 }
 
 .k-record-end {
@@ -3423,8 +3209,8 @@ table {
 
 .k-spend-top div {
   padding: 14px 16px;
+  border: 1px solid var(--line);
   border-radius: var(--r-m);
-  background: var(--soft);
 }
 
 .k-spend-top dt {
@@ -3437,7 +3223,7 @@ table {
 }
 
 .k-spend-top .k-spend-figure {
-  font: 700 var(--fs-6) / 1.3 var(--font-ui);
+  font: 600 var(--fs-6) / 1.3 var(--font-ui);
 }
 
 .k-spend-days {
@@ -3457,9 +3243,9 @@ table {
 }
 
 .k-spend-days i {
-  height: 8px;
-  border-radius: var(--r-full);
-  background: var(--brand-line);
+  height: 6px;
+  border-radius: 3px;
+  background: var(--line-strong);
 }
 
 .k-spend-days.is-tasks li {
@@ -3477,39 +3263,7 @@ table {
   color: var(--ink-3);
 }
 
-/* 쓴 돈's kinds of cost. One colour each, in the order they stack; checked with the data-viz
-   palette validator (adjacent pairs under protan/deutan simulation, lightness band, 3:1 against
-   the sheet) in both themes. Text never wears these colours: a swatch or key beside the words
-   carries them. 구분 없음 is a neutral grey on purpose. */
-.k-spend {
-  --spend-input: #2f6fd6;
-  --spend-cache: #0e9c86;
-  --spend-output: #8a5ce0;
-  --spend-search: #d4578f;
-  --spend-unsplit: #7d8796;
-  --spend-fill: 0.2;
-}
-
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]) .k-spend {
-    --spend-input: #5b8ef0;
-    --spend-cache: #1fae95;
-    --spend-output: #9a80ee;
-    --spend-search: #e2649b;
-    --spend-unsplit: #6b7584;
-    --spend-fill: 0.28;
-  }
-}
-
-:root[data-theme="dark"] .k-spend {
-  --spend-input: #5b8ef0;
-  --spend-cache: #1fae95;
-  --spend-output: #9a80ee;
-  --spend-search: #e2649b;
-  --spend-unsplit: #6b7584;
-  --spend-fill: 0.28;
-}
-
+/* 쓴 돈's kinds of cost: one token colour each (see the token block) */
 .k-spend .is-input {
   --c: var(--spend-input);
 }
@@ -3546,9 +3300,9 @@ table {
 .k-split-bar {
   display: flex;
   gap: 2px;
-  height: 8px;
+  height: 6px;
   overflow: hidden;
-  border-radius: var(--r-full);
+  border-radius: 3px;
 }
 
 .k-split-bar i {
@@ -3575,7 +3329,7 @@ table {
 }
 
 .k-split li b {
-  font-weight: 600;
+  font-weight: 500;
   color: var(--ink);
 }
 
@@ -3587,7 +3341,7 @@ table {
 }
 
 .k-spend-estimate b {
-  font-weight: 600;
+  font-weight: 500;
   color: var(--ink);
 }
 
@@ -3639,7 +3393,7 @@ table {
 }
 
 .k-legend b {
-  font-weight: 600;
+  font-weight: 500;
   color: var(--ink);
 }
 
@@ -3673,7 +3427,7 @@ table {
 }
 
 .k-chart-svg .k-chart-unit {
-  font-weight: 600;
+  font-weight: 500;
 }
 
 .k-chart-grid line {
@@ -3744,7 +3498,7 @@ table {
 }
 
 .k-chart-tip-day b {
-  font-weight: 700;
+  font-weight: 600;
   color: var(--ink);
 }
 
@@ -3771,7 +3525,7 @@ table {
 
 .k-chart-tip li b,
 .k-chart-tip-total b {
-  font-weight: 700;
+  font-weight: 600;
   color: var(--ink);
 }
 
@@ -3799,7 +3553,7 @@ table {
   display: inline-flex;
   align-items: center;
   min-height: 32px;
-  font: 600 var(--fs-2) / 1 var(--font-ui);
+  font: 500 var(--fs-2) / 1 var(--font-ui);
   color: var(--brand);
   cursor: pointer;
 }
@@ -3828,12 +3582,12 @@ table {
 }
 
 .k-spend-table thead th {
-  font-weight: 600;
-  color: var(--ink-2);
+  font-weight: 500;
+  color: var(--ink-3);
 }
 
 .k-spend-table tbody th {
-  font-weight: 500;
+  font-weight: 400;
 }
 
 .k-spend-limits {
@@ -3881,7 +3635,6 @@ table {
 .k-models .k-model.is-on {
   border-color: var(--brand);
   background: var(--brand-soft);
-  box-shadow: inset 0 0 0 1px var(--brand);
 }
 
 .k-models .k-model:has(input:focus-visible),
@@ -3923,17 +3676,8 @@ table {
 }
 
 .k-model-tag {
-  padding: 1px 8px;
-  border-radius: 6px;
-  background: var(--brand-soft);
-  color: var(--brand);
-  font: 700 var(--fs-1) / 1.45 var(--font-ui);
-}
-
-.k-model-tag.is-quiet {
-  background: var(--soft);
-  color: var(--ink-2);
-  box-shadow: inset 0 0 0 1px var(--line);
+  font: 500 var(--fs-1) / 1.45 var(--font-ui);
+  color: var(--ink-3);
 }
 
 .k-model-budget .k-link {
@@ -3947,7 +3691,7 @@ table {
   width: 100%;
   max-width: 460px;
   padding: 3px;
-  border-radius: 10px;
+  border-radius: var(--r-m);
   background: var(--soft);
 }
 
@@ -3977,7 +3721,6 @@ table {
   border-color: var(--line);
   background: var(--chosen);
   color: var(--ink);
-  font-weight: 700;
 }
 
 .k-more-settings {
@@ -3989,7 +3732,7 @@ table {
   align-items: center;
   gap: 6px;
   min-height: 44px;
-  font: 600 var(--fs-3) / 1 var(--font-ui);
+  font: 500 var(--fs-3) / 1 var(--font-ui);
   color: var(--ink-2);
   cursor: pointer;
   list-style: none;
@@ -4007,7 +3750,6 @@ table {
   border-right: 1.5px solid currentColor;
   border-bottom: 1.5px solid currentColor;
   transform: rotate(-45deg);
-  transition: transform var(--t-fast);
 }
 
 .k-more-settings[open] > summary::before {
@@ -4030,8 +3772,8 @@ table {
   gap: 8px;
   margin: 6px 0 4px;
   padding: 14px 16px;
+  border: 1px solid var(--line);
   border-radius: var(--r-m);
-  background: var(--soft);
 }
 
 .k-budget-figures {
@@ -4046,14 +3788,14 @@ table {
 
 .k-budget-figures b {
   margin-left: 4px;
-  font: 700 var(--fs-5) / 1.2 var(--font-ui);
+  font: 600 var(--fs-5) / 1.2 var(--font-ui);
   color: var(--ink);
 }
 
 .k-budget-bar {
-  height: 10px;
+  height: 4px;
   overflow: hidden;
-  border-radius: var(--r-full);
+  border-radius: 2px;
   background: var(--line);
 }
 
@@ -4061,7 +3803,7 @@ table {
   display: block;
   height: 100%;
   border-radius: inherit;
-  background: var(--brand);
+  background: var(--ink-2);
 }
 
 .k-budget-today.is-reached .k-budget-bar i {
@@ -4110,14 +3852,18 @@ table {
   align-items: center;
   gap: 6px;
   margin: 6px 0 0;
-  font: 600 var(--fs-2) / 1.4 var(--font-ui);
+  font: 400 var(--fs-2) / 1.4 var(--font-ui);
   color: var(--ink-2);
+}
+
+.k-effect .icon {
+  color: var(--ink-3);
 }
 
 .is-outward > .k-effect,
 .is-irreversible > .k-effect,
 .is-unchecked > .k-effect {
-  color: var(--turn-ink);
+  color: var(--ink);
 }
 
 .k-call {
@@ -4126,12 +3872,13 @@ table {
 
 .k-call-head {
   margin: 8px 0 0;
-  font: 600 var(--fs-2) / 1.3 var(--font-ui);
-  color: var(--ink-2);
+  font: 400 var(--fs-2) / 1.3 var(--font-ui);
+  color: var(--ink-3);
 }
 
 .k-call-head b {
-  color: var(--ink);
+  font-weight: 500;
+  color: var(--ink-2);
 }
 
 .k-call-fields {
@@ -4158,7 +3905,7 @@ table {
 }
 
 .k-call-field dt {
-  font: 500 var(--fs-2) / 1.5 var(--font-ui);
+  font: 400 var(--fs-2) / 1.5 var(--font-ui);
   color: var(--ink-3);
 }
 
@@ -4184,12 +3931,12 @@ table {
 .k-decision-note {
   margin: 10px 0 0;
   font-size: var(--fs-2);
-  color: var(--ink-2);
+  color: var(--ink-3);
 }
 
 .k-decision-note b {
-  color: var(--turn-ink);
-  font-weight: 600;
+  color: var(--ink-2);
+  font-weight: 400;
 }
 
 /* 되돌리기 on a report or a desk turn */
@@ -4210,7 +3957,7 @@ table {
   display: block;
   padding: 8px 12px;
   border-radius: var(--r-s);
-  background: var(--ok-soft);
+  background: var(--soft);
   color: var(--ink);
 }
 
@@ -4267,14 +4014,14 @@ table {
 
 .k-perm-sec {
   padding: 14px 16px 4px;
+  border: 1px solid var(--line);
   border-radius: var(--r-m);
-  background: var(--raised);
-  box-shadow: inset 0 0 0 1px var(--line);
+  background: var(--sheet);
 }
 
 .k-perm-head {
   display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto;
+  grid-template-columns: minmax(0, 1fr) auto;
   align-items: start;
   gap: 12px;
   padding-bottom: 12px;
@@ -4282,10 +4029,10 @@ table {
 
 .k-perm-head h3 {
   display: flex;
-  align-items: center;
+  align-items: baseline;
   gap: 8px;
   margin: 0;
-  font: 700 var(--fs-4) / 1.35 var(--font-ui);
+  font: 600 var(--fs-4) / 1.35 var(--font-ui);
 }
 
 .k-perm-head p {
@@ -4295,32 +4042,9 @@ table {
   color: var(--ink-2);
 }
 
-.k-perm-badge {
-  display: grid;
-  place-items: center;
-  width: 30px;
-  height: 30px;
-  border-radius: 9px;
-  background: var(--soft);
-  color: var(--ink-2);
-}
-
-.k-perm-sec.is-allow .k-perm-badge {
-  background: var(--ok-soft);
-  color: var(--ok);
-}
-
-.k-perm-sec.is-granted .k-perm-badge {
-  background: var(--brand-soft);
-  color: var(--brand);
-}
-
 .k-perm-count {
-  padding: 0 8px;
-  border-radius: var(--r-full);
-  background: var(--soft);
-  font: 600 var(--fs-1) / 1.6 var(--font-ui);
-  color: var(--ink-2);
+  font: 400 var(--fs-2) / 1.6 var(--font-ui);
+  color: var(--ink-3);
 }
 
 .k-perm-sec > .k-empty {
@@ -4353,11 +4077,8 @@ table {
   display: grid;
   place-items: center;
   width: 28px;
-  height: 28px;
-  margin-top: 1px;
-  border-radius: 8px;
-  background: var(--soft);
-  color: var(--ink-2);
+  height: 24px;
+  color: var(--ink-3);
 }
 
 .k-perm-main {
@@ -4367,20 +4088,16 @@ table {
 .k-perm-name {
   display: flex;
   flex-wrap: wrap;
-  align-items: center;
+  align-items: baseline;
   gap: 2px 8px;
   margin: 0;
-  font: 600 var(--fs-3) / 1.45 var(--font-ui);
+  font: 500 var(--fs-3) / 1.45 var(--font-ui);
   overflow-wrap: anywhere;
 }
 
 .k-perm-tag {
-  padding: 0 7px;
-  border-radius: 6px;
-  background: var(--soft);
-  box-shadow: inset 0 0 0 1px var(--line);
-  font: 600 var(--fs-1) / 1.5 var(--font-ui);
-  color: var(--ink-2);
+  font: 400 var(--fs-1) / 1.5 var(--font-ui);
+  color: var(--ink-3);
 }
 
 .k-perm-what {
@@ -4415,9 +4132,9 @@ table {
 .k-perm-confirm {
   margin-top: 10px;
   padding: 10px 12px;
+  border: 1px solid var(--line-strong);
   border-radius: var(--r-s);
-  background: var(--turn-soft);
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--turn) 45%, transparent);
+  background: var(--soft);
 }
 
 .k-perm-row-confirm {
@@ -4468,7 +4185,8 @@ table {
   top: calc(100% + 6px);
   right: 0;
   z-index: 30;
-  width: min(320px, calc(100vw - 40px));
+  width: 320px;
+  max-width: calc(100vw - 40px);
   max-height: min(440px, 60vh);
   overflow: auto;
   padding: 6px;
@@ -4478,14 +4196,12 @@ table {
     0 0 0 1px var(--line),
     var(--elev-3);
   outline: none;
-  transform-origin: calc(100% - 24px) 0;
-  animation: k-popup 160ms var(--ease) both;
+  animation: k-fade var(--t) ease both;
 }
 
 .k-fly-panel.is-up {
   top: auto;
   bottom: calc(100% + 6px);
-  transform-origin: calc(100% - 24px) 100%;
 }
 
 .k-fly-head {
@@ -4587,13 +4303,13 @@ table {
 
 .k-hold {
   padding: 12px 14px;
-  border-radius: var(--r-s);
-  background: var(--raised);
-  box-shadow: inset 0 0 0 1px var(--line);
+  border: 1px solid var(--line);
+  border-radius: var(--r-m);
+  background: var(--sheet);
 }
 
 .k-hold.is-due {
-  box-shadow: inset 0 0 0 1px var(--turn), inset 4px 0 0 var(--turn);
+  border-color: var(--line-strong);
 }
 
 .k-grant-meta {
@@ -4625,7 +4341,7 @@ table {
   align-items: center;
   gap: 6px;
   margin: 0;
-  font: 600 var(--fs-2) / 1.4 var(--font-ui);
+  font: 500 var(--fs-2) / 1.4 var(--font-ui);
 }
 
 .k-hold-head time {
@@ -4874,7 +4590,7 @@ table {
   background: var(--sheet);
   box-shadow: var(--elev-3);
   outline: none;
-  animation: k-pop var(--t-slow) var(--ease) both;
+  animation: k-fade var(--t) ease both;
 }
 
 .is-medium .k-settings {
@@ -4894,8 +4610,7 @@ table {
 
 .k-snav-title {
   margin: 0 0 2px 10px;
-  font: 800 var(--fs-6) / 1.2 var(--font-ui);
-  letter-spacing: -0.01em;
+  font: 600 var(--fs-4) / 1.3 var(--font-ui);
 }
 
 .k-snav-group {
@@ -4905,7 +4620,7 @@ table {
 
 .k-snav-label {
   padding: 0 10px 4px;
-  font: 600 var(--fs-1) / 1.4 var(--font-ui);
+  font: 500 var(--fs-1) / 1.4 var(--font-ui);
   color: var(--ink-3);
 }
 
@@ -4918,27 +4633,36 @@ table {
   border: 0;
   border-radius: var(--r-s);
   background: none;
-  font: 500 var(--fs-3) / 1.2 var(--font-ui);
+  font: 400 var(--fs-3) / 1.2 var(--font-ui);
   color: var(--ink-2);
   text-align: left;
-  transition: transform var(--t-fast) var(--ease);
+  transition:
+    background var(--t-fast),
+    color var(--t-fast);
+}
+
+.k-snav-item .icon {
+  color: var(--ink-3);
 }
 
 @media (hover: hover) {
   .k-snav-item:hover {
-    background: color-mix(in srgb, var(--ink) 5%, transparent);
+    background: var(--soft-hover);
     color: var(--ink);
   }
 }
 
 .k-snav-item:active {
-  transform: scale(0.97);
+  background: var(--soft-hover);
 }
 
 .k-snav-item[aria-current="page"] {
-  background: var(--sheet);
-  box-shadow: var(--elev-knob);
-  font-weight: 700;
+  background: var(--soft-hover);
+  font-weight: 500;
+  color: var(--ink);
+}
+
+.k-snav-item[aria-current="page"] .icon {
   color: var(--ink);
 }
 
@@ -4953,11 +4677,18 @@ table {
 }
 
 .k-snav-item small.is-turn {
-  padding: 1px 6px;
-  border-radius: 6px;
-  background: var(--turn-soft);
-  color: var(--turn-ink);
-  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--ink);
+}
+
+.k-snav-item small.is-turn::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--turn);
 }
 
 .k-spage {
@@ -4987,8 +4718,7 @@ table {
 
 .k-spage-titles h2 {
   margin: 0;
-  font: 800 var(--fs-6) / 1.3 var(--font-ui);
-  letter-spacing: -0.01em;
+  font: 600 var(--fs-6) / 1.3 var(--font-ui);
   outline: none;
 }
 
@@ -5063,7 +4793,6 @@ table {
 .k-settings.is-pushed .k-spage {
   --spage-x: 16px;
   height: 100%;
-  animation: k-slide var(--t) var(--ease) both;
 }
 
 .k-settings.is-phone .k-spage-body.panel-body {
@@ -5074,13 +4803,6 @@ table {
   padding-right: 0;
 }
 
-@keyframes k-pop {
-  from {
-    opacity: 0;
-    transform: translateY(8px) scale(0.99);
-  }
-}
-
 /* 모델과 예산: a compact list of models, the effort as segments, the budget in three boxes */
 .k-sgrp {
   display: grid;
@@ -5089,7 +4811,7 @@ table {
 
 .k-sgrp > h3 {
   margin: 0;
-  font: 700 var(--fs-4) / 1.3 var(--font-ui);
+  font: 600 var(--fs-4) / 1.3 var(--font-ui);
 }
 
 .k-sgrp > .hint,
@@ -5176,7 +4898,7 @@ table {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  font: 700 var(--fs-3) / 1.4 var(--font-ui);
+  font: 500 var(--fs-3) / 1.4 var(--font-ui);
   color: var(--ink);
 }
 
@@ -5216,8 +4938,7 @@ table {
 }
 
 .k-bx > b {
-  font: 800 var(--fs-6) / 1.3 var(--font-ui);
-  letter-spacing: -0.01em;
+  font: 600 var(--fs-6) / 1.3 var(--font-ui);
 }
 
 .k-bx .k-bar {
@@ -5252,9 +4973,8 @@ table {
   border-radius: 0;
   background: none;
   box-shadow: none;
-  font: 800 var(--fs-6) / 1.3 var(--font-ui);
+  font: 600 var(--fs-6) / 1.3 var(--font-ui);
   font-variant-numeric: tabular-nums;
-  letter-spacing: -0.01em;
   color: var(--ink);
 }
 
@@ -5314,40 +5034,19 @@ button.is-saved .icon {
 }
 
 .k-key-note {
-  color: var(--turn-ink);
+  color: var(--ink-2);
 }
 
 /* ------------------------------------------------------------------------------------------
    States: grey shapes while loading, the connection strip, the job's checklist, the first run,
    the empty conversation, the day's limit, the undo toast.
    ------------------------------------------------------------------------------------------ */
+/* Still grey blocks while loading */
 .k-sk {
-  position: relative;
   flex: none;
   display: block;
-  overflow: hidden;
   border-radius: 6px;
   background: var(--sk);
-}
-
-.k-sk::after {
-  content: "";
-  position: absolute;
-  inset: 0;
-  background: linear-gradient(90deg, transparent, var(--sk-shine), transparent);
-  transform: translateX(-100%);
-}
-
-@media (prefers-reduced-motion: no-preference) {
-  .k-sk::after {
-    animation: k-shimmer 1.6s ease-in-out infinite;
-  }
-}
-
-@keyframes k-shimmer {
-  to {
-    transform: translateX(100%);
-  }
 }
 
 .k-sk-thread {
@@ -5363,16 +5062,7 @@ button.is-saved .icon {
 
 .k-sk-msg {
   display: grid;
-  grid-template-columns: 28px minmax(0, 1fr);
-  gap: 12px;
-}
-
-.is-phone .k-sk-msg {
   grid-template-columns: minmax(0, 1fr);
-}
-
-.is-phone .k-sk-msg > .k-sk:first-child {
-  display: none;
 }
 
 .k-sk-lines {
@@ -5391,14 +5081,10 @@ button.is-saved .icon {
 
 .k-sk-row {
   display: grid;
-  grid-template-columns: 38px 14px minmax(0, 1fr);
+  grid-template-columns: 40px minmax(0, 1fr);
   align-items: center;
   column-gap: 10px;
   padding: 8px 0;
-}
-
-.k-tl-note .k-sk-row {
-  margin-left: calc(-1 * (38px + 14px + 20px));
 }
 
 .k-sk-page {
@@ -5406,14 +5092,14 @@ button.is-saved .icon {
   gap: 12px;
 }
 
-/* A spinner for "at work", still when motion is reduced */
+/* The one spinner, for real loading and work under way; still when motion is reduced */
 .k-spin {
   flex: none;
   display: inline-block;
   width: 14px;
   height: 14px;
   border: 2px solid var(--line-strong);
-  border-top-color: var(--brand);
+  border-top-color: var(--ink-2);
   border-radius: 50%;
 }
 
@@ -5446,11 +5132,10 @@ button.is-saved .icon {
   font-size: var(--fs-3);
   line-height: 1.45;
   color: var(--ink-2);
-  animation: k-fade var(--t) ease both;
 }
 
 .k-banner b {
-  font-weight: 700;
+  font-weight: 500;
   color: var(--ink);
 }
 
@@ -5468,9 +5153,8 @@ button.is-saved .icon {
 }
 
 .k-banner.is-turn {
-  border-color: color-mix(in srgb, var(--turn) 45%, transparent);
-  background: var(--turn-soft);
-  color: var(--turn-ink);
+  background: var(--soft);
+  color: var(--ink-2);
 }
 
 .is-phone .k-banner {
@@ -5526,7 +5210,7 @@ button.is-saved .icon {
 }
 
 .k-stepsl li.is-now {
-  font-weight: 600;
+  font-weight: 500;
   color: var(--ink);
 }
 
@@ -5540,16 +5224,14 @@ button.is-saved .icon {
   place-items: center;
   width: 16px;
   height: 16px;
-  border-radius: 50%;
-  background: var(--ok-soft);
-  color: var(--ok);
+  color: var(--ink-3);
 }
 
 .k-stepsl-todo {
-  width: 14px;
-  height: 14px;
-  margin-left: 1px;
-  border: 2px solid var(--line-strong);
+  width: 12px;
+  height: 12px;
+  margin-left: 2px;
+  border: 1.5px solid var(--line-strong);
   border-radius: 50%;
 }
 
@@ -5572,7 +5254,7 @@ button.is-saved .icon {
 
 .k-report-far {
   margin: 0 0 6px;
-  font: 600 var(--fs-3) / 1.5 var(--font-ui);
+  font: 500 var(--fs-3) / 1.5 var(--font-ui);
   color: var(--ink);
 }
 
@@ -5610,14 +5292,9 @@ button.is-saved .icon {
   gap: 14px;
 }
 
-.k-hero-in > .k-mark {
-  margin-bottom: 2px;
-}
-
 .k-hero-in h1 {
   margin: 0;
-  font: 800 24px / 1.4 var(--font-ui);
-  letter-spacing: -0.02em;
+  font: 600 var(--fs-6) / 1.45 var(--font-ui);
 }
 
 .k-hero-in > p {
@@ -5645,10 +5322,10 @@ button.is-saved .icon {
 .k-hero-field input {
   flex: 1;
   min-width: 0;
-  height: 46px;
-  padding: 0 14px;
+  height: 44px;
+  padding: 0 12px;
   border: 1px solid var(--line-strong);
-  border-radius: 10px;
+  border-radius: var(--r-s);
   background: var(--sheet);
   font: 400 var(--fs-3) / 1 var(--font-ui);
   color: var(--ink);
@@ -5665,8 +5342,8 @@ button.is-saved .icon {
 }
 
 .k-hero-field .k-btn {
-  min-height: 46px;
-  padding: 0 20px;
+  min-height: 44px;
+  padding: 0 18px;
 }
 
 .k-hero-key .field-error,
@@ -5681,7 +5358,7 @@ button.is-saved .icon {
 }
 
 .k-hero-fine a {
-  font-weight: 600;
+  font-weight: 500;
   color: var(--brand);
   text-decoration: none;
 }
@@ -5701,8 +5378,7 @@ button.is-saved .icon {
 
 .k-sugs h2 {
   margin: 0 0 10px;
-  font: 800 var(--fs-5) / 1.3 var(--font-ui);
-  letter-spacing: -0.01em;
+  font: 600 var(--fs-4) / 1.3 var(--font-ui);
 }
 
 .k-sugs ul {
@@ -5727,23 +5403,21 @@ button.is-saved .icon {
   text-align: left;
   transition:
     border-color var(--t-fast),
-    background var(--t-fast),
-    transform var(--t-fast) var(--ease);
+    background var(--t-fast);
 }
 
 @media (hover: hover) {
   .k-sug:hover {
-    border-color: var(--line-strong);
     background: var(--soft);
   }
 }
 
 .k-sug:active {
-  transform: scale(0.97);
+  background: var(--soft-hover);
 }
 
 .k-sug .icon {
-  color: var(--brand);
+  color: var(--ink-3);
 }
 
 .k-sug > span {
@@ -5767,12 +5441,12 @@ button.is-saved .icon {
   gap: 10px 14px;
   margin: 0 auto 20px;
   padding: 14px 16px;
-  border: 1px solid var(--turn);
-  border-radius: 14px;
-  background: var(--turn-soft);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-l);
+  background: var(--sheet);
   font-size: var(--fs-3);
   line-height: 1.5;
-  color: var(--turn-ink);
+  color: var(--ink-2);
 }
 
 .k-limitbar > div {
@@ -5783,7 +5457,7 @@ button.is-saved .icon {
 }
 
 .k-limitbar b {
-  font: 700 var(--fs-4) / 1.4 var(--font-ui);
+  font: 600 var(--fs-4) / 1.4 var(--font-ui);
   color: var(--ink);
 }
 
@@ -5814,14 +5488,14 @@ button.is-saved .icon {
   width: max-content;
   max-width: calc(100vw - 32px);
   padding: 6px 6px 6px 16px;
-  border-radius: 10px;
+  border-radius: var(--r-m);
   background: var(--ink);
   box-shadow: var(--elev-3);
   font-size: var(--fs-3);
   color: var(--sheet);
   white-space: nowrap;
   transform: translateX(-50%);
-  animation: k-toast-in var(--t) var(--ease) both;
+  animation: k-fade var(--t) ease both;
 }
 
 .k-toast > span {
@@ -5836,10 +5510,13 @@ button.is-saved .icon {
   min-height: 32px;
   padding: 0 10px;
   border: 0;
-  border-radius: 7px;
+  border-radius: var(--r-s);
   background: none;
-  font: 700 var(--fs-3) / 1 var(--font-ui);
-  color: var(--toast-act);
+  font: 500 var(--fs-3) / 1 var(--font-ui);
+  color: var(--sheet);
+  text-decoration: underline;
+  text-decoration-color: color-mix(in srgb, var(--sheet) 50%, transparent);
+  text-underline-offset: 4px;
 }
 
 @media (hover: hover) {
@@ -5849,7 +5526,7 @@ button.is-saved .icon {
 }
 
 .k-toast button:focus-visible {
-  outline-color: var(--toast-act);
+  outline-color: var(--sheet);
 }
 
 .k-toast .k-toast-x {
@@ -5858,13 +5535,7 @@ button.is-saved .icon {
   width: 32px;
   padding: 0;
   color: color-mix(in srgb, var(--sheet) 72%, transparent);
-}
-
-@keyframes k-toast-in {
-  from {
-    opacity: 0;
-    transform: translate(-50%, 8px);
-  }
+  text-decoration: none;
 }
 
 /* Attachments: a spinner while a file goes up, the reason on the chip when it failed */
@@ -5884,7 +5555,7 @@ button.is-saved .icon {
 }
 
 .voice-status.is-listening b {
-  font-weight: 700;
+  font-weight: 500;
   color: var(--bad);
 }
 
@@ -5902,9 +5573,8 @@ button.is-saved .icon {
 }
 
 .voice-status.is-listening .voice-dot.on {
-  width: 10px;
-  height: 10px;
-  box-shadow: 0 0 0 3px var(--bad-soft);
+  width: 8px;
+  height: 8px;
 }
 
 /* The first line of a settings page sits right under the page head */
@@ -5993,13 +5663,13 @@ button.is-saved .icon {
 
 /* The system's close red, in both themes */
 .k-titlebar-btns button.is-close:hover {
-  background: #c42b1c;
-  color: #ffffff;
+  background: var(--close);
+  color: var(--on-close);
 }
 
 .k-titlebar-btns button.is-close:active {
-  background: #a8261a;
-  color: #ffffff;
+  background: var(--close-press);
+  color: var(--on-close);
 }
 
 /* Erase: a quiet trash icon by a message that shows on hover; the second press is spelt out */
@@ -6022,7 +5692,7 @@ button.is-saved .icon {
   border-radius: var(--r-s);
   background: transparent;
   color: var(--ink-3);
-  font: 600 var(--fs-1) / 1 var(--font-ui);
+  font: 500 var(--fs-1) / 1 var(--font-ui);
   white-space: nowrap;
   transition:
     opacity var(--t-fast) ease,

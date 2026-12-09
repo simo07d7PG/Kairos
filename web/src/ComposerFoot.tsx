@@ -310,7 +310,6 @@ function ModelPicker({ model, busy, onOpenSettings, onAuthError, onChanged }: Pi
         onClick={() => (open ? close() : show("checked"))}
         onKeyDown={onTriggerKey}
       >
-        <Icon name="spark" size={14} />
         <span>{shortModelName(model.name)}</span>
         <svg className="k-model-caret" width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">
           <path d="M2 3.5 5 6.5 8 3.5" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />

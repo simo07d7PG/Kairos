@@ -158,7 +158,6 @@ export function Connections({ onChanged, onAuthError }: Props) {
 
       {own.length === 0 ? (
         <div className="conn-empty">
-          <Icon name="plug" size={28} />
           <p>
             <strong>연결된 서비스가 없어요.</strong>
           </p>

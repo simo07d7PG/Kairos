@@ -7,7 +7,7 @@ import { AuthError, followTask } from "./api";
 import { EraseButton } from "./Erase";
 import { formatDateTime } from "./format";
 import { Icon } from "./icons";
-import { Mark, Seal } from "./Mark";
+import { Seal } from "./Mark";
 import { PlanPinned } from "./PlanView";
 import { attachmentTarget, type PreviewTarget } from "./previewKind";
 import { clock, outcomeLabel, outcomeOf } from "./threadView";
@@ -141,7 +141,6 @@ export function Record({
     if (steps.length === 0 && cards.length === 0 && results.length === 0 && !live) return;
     nodes.push(
       <article key={`k-${index}`} className="k-turn">
-        <Mark size={28} className={`k-turn-mark ${live ? "is-live" : ""}`} />
         <div className="k-turn-body">
           <p className="k-by">Kairos</p>
           <RunBody taskId={id} items={steps} live={live} onPreview={preview} onOpenScreen={screen} />

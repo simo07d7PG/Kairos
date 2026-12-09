@@ -3,7 +3,6 @@
 
 import { CONSOLE_URL, KeyForm } from "./KeyForm";
 import { Icon, type IconName } from "./icons";
-import { Mark } from "./Mark";
 import type { Info } from "./types";
 
 /** The first run: no key yet. The rail and the tabs are hidden; this is the only thing to do. */
@@ -11,7 +10,6 @@ export function FirstRun({ info, onChanged }: { info: Info; onChanged: () => voi
   return (
     <div className="k-hero">
       <div className="k-hero-in">
-        <Mark size={44} />
         <h1>
           안녕하세요, Kairos예요.
           <br />
@@ -59,7 +57,6 @@ export function Hello({
   return (
     <div className="k-hello">
       <article className="k-turn">
-        <Mark size={28} className={`k-turn-mark ${starting === "busy" ? "is-live" : ""}`} />
         <div className="k-turn-body">
           <p className="k-by">Kairos</p>
           <div className="k-say">

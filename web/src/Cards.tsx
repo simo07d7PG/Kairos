@@ -4,39 +4,31 @@
 
 import type { ReactNode } from "react";
 import { actionLabel, describeRule } from "./format";
-import { Icon, type IconName } from "./icons";
+import { Icon } from "./icons";
 import { clock } from "./threadView";
 import type { Item } from "./timeline";
 
-/** What a card's chip says about it: done, his turn, failed, Kairos at work, or plain. */
+/** What a card's role word says about it: done, his turn, failed, Kairos at work, or plain.
+ *  Only his turn (a small dot) and failure (red) show; the rest read as plain words. */
 export type Tone = "ok" | "turn" | "bad" | "brand" | "neutral";
 
-/** A card's head: a small role chip, a title, quieter words after it, and the time on the right. */
+/** A card's head: a small role word, a title, quieter words after it, and the time on the right. */
 export function CardHead({
   chip,
   tone = "neutral",
-  icon,
-  lead,
   title,
   sub,
   at,
 }: {
   chip: string;
   tone?: Tone;
-  icon?: IconName;
-  /** Inside the chip, before its words (a live pulse). */
-  lead?: ReactNode;
   title?: ReactNode;
   sub?: ReactNode;
   at?: number | null;
 }) {
   return (
     <p className="k-card-head">
-      <span className={`k-chip is-${tone}`}>
-        {lead}
-        {icon && <Icon name={icon} size={13} />}
-        {chip}
-      </span>
+      <span className={`k-chip is-${tone}`}>{chip}</span>
       {title && <span className="k-card-title">{title}</span>}
       {sub && <span className="k-card-sub">{sub}</span>}
       {at ? <time className="num">{clock(at)}</time> : null}

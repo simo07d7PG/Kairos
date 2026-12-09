@@ -101,7 +101,9 @@ html.quick-window body {
   border-radius: 8px;
   background: transparent;
   color: var(--muted);
-  transition: transform var(--t-fast) var(--ease);
+  transition:
+    background var(--t-fast),
+    color var(--t-fast);
 }
 
 .icon-button[aria-expanded="true"] {
@@ -117,40 +119,31 @@ html.quick-window body {
 }
 
 .icon-button:active {
-  transform: scale(0.97);
+  background: var(--soft-hover);
+  color: var(--fg);
 }
 
-/* Chips and buttons */
+/* Chips and buttons. A chip is a small plain word beside a name, never a filled pill. */
 .chip {
   display: inline-flex;
   align-items: center;
-  padding: 1px 8px;
-  border-radius: 999px;
   font-size: var(--fs-1);
-  font-weight: 600;
+  font-weight: 500;
   line-height: 1.6;
   white-space: nowrap;
-  background: var(--surface-2);
-  color: var(--muted);
+  color: var(--ink-3);
 }
 
-.chip.active {
-  background: var(--accent-soft);
-  color: var(--accent);
-}
-
+.chip.active,
 .chip.attention {
-  background: var(--attention-soft);
-  color: var(--attention);
+  color: var(--ink-2);
 }
 
 .chip.good {
-  background: var(--good-soft);
   color: var(--good);
 }
 
 .chip.bad {
-  background: var(--bad-soft);
   color: var(--bad);
 }
 
@@ -163,7 +156,7 @@ html.quick-window body {
   padding: 8px 16px;
   border-radius: 8px;
   border: 1px solid transparent;
-  font-weight: 600;
+  font-weight: 500;
 }
 
 .primary {
@@ -240,13 +233,13 @@ html.quick-window body {
   padding: 0;
   border: 0;
   border-radius: 50%;
-  background: var(--accent);
-  color: var(--accent-fg);
+  background: var(--primary);
+  color: var(--on-primary);
 }
 
 @media (hover: hover) {
   .send-button:hover:not(:disabled) {
-    filter: brightness(1.1);
+    background: var(--primary-hover);
   }
 }
 
@@ -269,7 +262,7 @@ html.quick-window body {
   height: 30px;
   padding: 0 11px;
   border: 1px solid var(--line);
-  border-radius: 999px;
+  border-radius: var(--r-s);
   background: transparent;
   color: var(--muted);
   font-size: var(--fs-2);
@@ -294,9 +287,9 @@ html.quick-window body {
 }
 
 .chip-button.toggle.on {
-  border-color: var(--accent);
-  background: var(--accent-soft);
-  color: var(--accent);
+  border-color: var(--line-strong);
+  background: var(--soft);
+  color: var(--fg);
 }
 
 .chip-button.toggle.on .icon {
@@ -346,7 +339,7 @@ html.quick-window body {
 
 .label {
   font-size: var(--fs-1);
-  font-weight: 600;
+  font-weight: 500;
   color: var(--muted);
 }
 
@@ -400,9 +393,9 @@ html.quick-window body {
   height: min(700px, 100%);
   overflow: hidden;
   border: 1px solid var(--line);
-  border-radius: 16px;
+  border-radius: var(--r-l);
   background: var(--surface);
-  box-shadow: var(--shadow-card);
+  box-shadow: var(--elev-3);
 }
 
 .panel:focus {
@@ -453,9 +446,9 @@ html.quick-window body {
 }
 
 .panel-nav button.current {
-  background: var(--accent-soft);
-  color: var(--accent);
-  font-weight: 600;
+  background: var(--soft-hover);
+  color: var(--fg);
+  font-weight: 500;
 }
 
 .panel-body {
@@ -482,7 +475,7 @@ html.quick-window body {
 .panel-body h3 {
   margin: 0 0 8px;
   font-size: var(--fs-4);
-  font-weight: 700;
+  font-weight: 600;
 }
 
 .panel-body section .hint {
@@ -581,9 +574,9 @@ html.quick-window body {
   width: 280px;
   padding: 6px;
   border: 1px solid var(--line);
-  border-radius: 12px;
+  border-radius: var(--r-m);
   background: var(--surface);
-  box-shadow: var(--shadow-card);
+  box-shadow: var(--elev-3);
 }
 
 .menu button {
@@ -783,7 +776,6 @@ html.quick-window body {
 
 .chev {
   display: inline-flex;
-  transition: transform 0.15s ease;
 }
 
 .step-group.open .chev {
@@ -809,9 +801,6 @@ html.quick-window body {
 
 .step-flag {
   flex: none;
-  padding: 0 7px;
-  border-radius: 999px;
-  background: var(--bad-soft);
   color: var(--bad);
   font-size: var(--fs-1);
 }
@@ -862,7 +851,7 @@ html.quick-window body {
   flex: none;
   color: var(--muted);
   font-size: var(--fs-1);
-  font-weight: 600;
+  font-weight: 500;
 }
 
 .step-summary {
@@ -912,14 +901,20 @@ html.quick-window body {
   white-space: pre-wrap;
 }
 
+/* The same one spinner as .k-spin (styles.css), for the older pieces */
 .spinner {
   flex: none;
   width: 13px;
   height: 13px;
-  border: 2px solid var(--accent-soft);
-  border-top-color: var(--accent);
+  border: 2px solid var(--line-strong);
+  border-top-color: var(--ink-2);
   border-radius: 50%;
-  animation: spin 0.8s linear infinite;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .spinner:not(.paused) {
+    animation: k-spin 0.9s linear infinite;
+  }
 }
 
 .spinner.small {
@@ -928,24 +923,13 @@ html.quick-window body {
   padding: 0; /* the global .small rule pads buttons */
 }
 
-.spinner.paused {
-  border-top-color: var(--attention-line);
-  animation-duration: 2.4s;
-}
-
-@keyframes spin {
-  to {
-    transform: rotate(360deg);
-  }
-}
-
 /* Approval and question cards */
 .card {
   display: flex;
   flex-direction: column;
   gap: 10px;
   padding: 14px 16px;
-  border-radius: 14px;
+  border-radius: var(--r-m);
   border: 1px solid var(--line);
   background: var(--surface);
 }
@@ -957,26 +941,6 @@ html.quick-window body {
 
 .card p {
   margin: 0;
-}
-
-.card.waiting {
-  border: 2px solid var(--attention-line);
-  background: var(--attention-soft);
-  animation: glow 2s ease-in-out infinite;
-}
-
-.card.waiting h2 {
-  color: var(--attention);
-}
-
-@keyframes glow {
-  0%,
-  100% {
-    box-shadow: 0 0 0 0 transparent;
-  }
-  50% {
-    box-shadow: 0 0 0 5px var(--attention-soft);
-  }
 }
 
 .question-text {
@@ -1116,25 +1080,7 @@ html.quick-window body {
 
 .working.attention {
   color: var(--attention);
-  font-weight: 600;
-}
-
-.pulse {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: var(--accent);
-  animation: pulse 1.2s ease-in-out infinite;
-}
-
-@keyframes pulse {
-  0%,
-  100% {
-    opacity: 0.3;
-  }
-  50% {
-    opacity: 1;
-  }
+  font-weight: 500;
 }
 
 /* Bottom composer */
@@ -1199,31 +1145,6 @@ html.quick-window body {
 
 .chat-composer textarea:disabled {
   cursor: not-allowed;
-}
-
-/* Token gate */
-.gate {
-  max-width: 560px;
-  margin: 15vh auto 0;
-  padding: 0 16px;
-}
-
-.gate h1 {
-  font: 600 var(--fs-7)/1.2 var(--font-display);
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .pulse,
-  .pulse-dot,
-  .spinner,
-  .card.waiting {
-    animation: none;
-  }
-
-  .app,
-  .chev {
-    transition: none;
-  }
 }
 
 /* Attachments */
@@ -1390,7 +1311,7 @@ html.quick-window body {
   display: block;
   width: 100%;
   height: 100%;
-  background: var(--accent);
+  background: var(--ink-2);
   transform: translateX(-100%);
   transition: transform 0.15s;
 }
@@ -1421,7 +1342,7 @@ html.quick-window body {
   border-radius: inherit;
   background: color-mix(in srgb, var(--accent-soft) 88%, transparent);
   color: var(--accent);
-  font-weight: 600;
+  font-weight: 500;
   pointer-events: none;
 }
 
@@ -1522,7 +1443,7 @@ html.quick-window body {
 }
 
 .hljs-strong {
-  font-weight: 700;
+  font-weight: 600;
 }
 
 /* Fenced code */
@@ -1694,9 +1615,8 @@ html.quick-window body {
 .plan-pin {
   margin-bottom: 8px;
   border: 1px solid var(--line);
-  border-radius: 12px;
+  border-radius: var(--r-m);
   background: var(--surface);
-  box-shadow: var(--shadow);
 }
 
 .plan-head {
@@ -1707,7 +1627,7 @@ html.quick-window body {
   min-width: 0;
   padding: 7px 12px 7px 8px;
   border: 0;
-  border-radius: 12px;
+  border-radius: var(--r-m);
   background: transparent;
   text-align: left;
   font-size: var(--fs-2);
@@ -1719,22 +1639,14 @@ html.quick-window body {
 
 .plan-title {
   flex: none;
-  font-weight: 600;
+  font-weight: 500;
 }
 
 .plan-count {
   flex: none;
-  padding: 0 7px;
-  border-radius: 999px;
-  background: var(--surface-2);
-  color: var(--muted);
+  color: var(--ink-3);
   font-size: var(--fs-1);
   font-variant-numeric: tabular-nums;
-}
-
-.plan-count.complete {
-  background: var(--good-soft);
-  color: var(--good);
 }
 
 .plan-now {
@@ -1759,9 +1671,9 @@ html.quick-window body {
   display: block;
   width: 100%;
   height: 100%;
-  background: var(--accent);
+  background: var(--ink-2);
   transform: translateX(-100%);
-  transition: transform 0.25s ease;
+  transition: transform 0.15s ease;
 }
 
 .plan-list {
@@ -1801,8 +1713,7 @@ html.quick-window body {
 }
 
 .plan-mark.done {
-  background: var(--accent);
-  color: var(--accent-fg);
+  color: var(--ink-3);
 }
 
 .plan-mark.skipped {
@@ -1817,7 +1728,7 @@ html.quick-window body {
 }
 
 .plan-step.in_progress .plan-text {
-  font-weight: 600;
+  font-weight: 500;
 }
 
 .plan-step.done .plan-text {
@@ -1901,7 +1812,7 @@ html.quick-window body {
 
 @media (hover: hover) {
   .screen-thumb:hover {
-    border-color: var(--accent);
+    border-color: var(--line-strong);
   }
 }
 
@@ -1917,21 +1828,11 @@ html.quick-window body {
   object-position: top left;
 }
 
+/* A picture still on its way: a still grey block */
 .screen-wait {
   width: 100%;
   height: 100%;
-  background: linear-gradient(100deg, transparent 30%, color-mix(in srgb, var(--line) 70%, transparent) 50%, transparent 70%);
-  background-size: 200% 100%;
-  animation: shimmer 1.4s linear infinite;
-}
-
-@keyframes shimmer {
-  from {
-    background-position: 200% 0;
-  }
-  to {
-    background-position: -200% 0;
-  }
+  background: var(--sk);
 }
 
 .screen-more {
@@ -1947,7 +1848,7 @@ html.quick-window body {
 @media (hover: hover) {
   .screen-more:hover {
     color: var(--fg);
-    border-color: var(--accent);
+    border-color: var(--line-strong);
   }
 }
 
@@ -2157,7 +2058,7 @@ html.quick-window body {
 
 .preview-name {
   color: var(--fg);
-  font-weight: 600;
+  font-weight: 500;
   overflow-wrap: anywhere;
 }
 
@@ -2360,7 +2261,7 @@ button.rf-name {
 
 @media (hover: hover) {
   .path-chip:hover {
-    border-color: var(--accent);
+    border-color: var(--line-strong);
     color: var(--accent);
   }
 }
@@ -2379,7 +2280,7 @@ button.sent-picture {
 @media (hover: hover) {
   button.file-chip.clickable:hover,
   button.sent-picture:hover {
-    border-color: var(--accent);
+    border-color: var(--line-strong);
   }
 }
 
@@ -2517,7 +2418,7 @@ button.sent-picture {
 }
 
 .setting-label {
-  font-weight: 600;
+  font-weight: 500;
   font-size: var(--fs-3);
 }
 
@@ -2733,7 +2634,7 @@ button.sent-picture {
   min-width: 0;
   font-family: var(--font-mono);
   font-size: var(--fs-2);
-  font-weight: 600;
+  font-weight: 500;
   overflow-wrap: anywhere;
 }
 
@@ -2834,9 +2735,9 @@ button.sent-picture {
 }
 
 .md-tabs button.current {
-  border-bottom-color: var(--accent);
+  border-bottom-color: var(--ink);
   color: var(--fg);
-  font-weight: 600;
+  font-weight: 500;
 }
 
 .md-size {
@@ -2852,7 +2753,7 @@ button.sent-picture {
 
 .md-size.over {
   color: var(--bad);
-  font-weight: 600;
+  font-weight: 500;
 }
 
 .md-text {
@@ -2910,7 +2811,7 @@ button.sent-picture {
 }
 
 .history-what {
-  font-weight: 600;
+  font-weight: 500;
   overflow-wrap: anywhere;
 }
 
@@ -2960,7 +2861,7 @@ button.sent-picture {
 
 .usage-figure strong {
   color: var(--fg);
-  font: 600 var(--fs-7)/1.1 var(--font-display);
+  font: 600 var(--fs-6)/1.1 var(--font-display);
   font-variant-numeric: tabular-nums;
 }
 
@@ -2975,7 +2876,7 @@ button.sent-picture {
   display: block;
   height: 100%;
   border-radius: 999px;
-  background: var(--accent);
+  background: var(--ink-2);
 }
 
 .meter.attention span {
@@ -3086,7 +2987,7 @@ button.sent-picture {
 
 .usage-cost {
   font-variant-numeric: tabular-nums;
-  font-weight: 600;
+  font-weight: 500;
 }
 
 .usage-task {
@@ -3154,7 +3055,7 @@ button.sent-picture {
 
 .rule-what {
   overflow-wrap: anywhere;
-  font-weight: 600;
+  font-weight: 500;
 }
 
 .rule-limits {
@@ -3246,7 +3147,7 @@ button.sent-picture {
 
 .auto-text strong {
   color: var(--fg);
-  font-weight: 600;
+  font-weight: 500;
 }
 
 .auto-action {
@@ -3290,7 +3191,6 @@ button.sent-picture {
 
 .shortcut-field.capturing {
   border-color: var(--accent);
-  box-shadow: 0 0 0 3px var(--accent-soft);
   font: 500 var(--fs-2) var(--font);
   color: var(--muted);
 }
@@ -3331,8 +3231,7 @@ button.sent-picture {
   margin: 4px 0;
   padding: 10px 14px;
   border: 1px solid var(--line);
-  border-left: 3px solid var(--accent);
-  border-radius: 10px;
+  border-radius: var(--r-m);
   background: var(--surface);
   font-size: var(--fs-3);
 }
@@ -3340,7 +3239,7 @@ button.sent-picture {
 .claude-note .icon {
   flex: none;
   margin-top: 3px;
-  color: var(--accent);
+  color: var(--ink-3);
 }
 
 .claude-note p {
@@ -3377,13 +3276,12 @@ html.quick-window body {
   min-width: 0;
   padding: 12px 12px 8px 16px;
   border: 1px solid var(--line);
-  border-radius: 18px;
+  border-radius: var(--r-l);
   background: var(--surface);
-  box-shadow: var(--shadow-card);
 }
 
 .quick-card:focus-within {
-  border-color: var(--accent);
+  border-color: var(--ink-3);
 }
 
 .quick-card textarea {
@@ -3430,7 +3328,7 @@ html.quick-window body {
   height: 30px;
   padding: 0 8px;
   border: 1px solid var(--line);
-  border-radius: 999px;
+  border-radius: var(--r-s);
   background: var(--surface);
   color: var(--fg);
   font-size: var(--fs-2);
@@ -3487,16 +3385,13 @@ html.quick-window body {
   max-width: 420px;
 }
 
+/* Nothing connected yet: two plain lines, no picture */
 .conn-empty {
   display: flex;
   flex-direction: column;
-  align-items: center;
   gap: 2px;
-  padding: 26px 16px;
-  border: 1px dashed var(--line);
-  border-radius: var(--radius);
+  padding: 4px 0;
   color: var(--muted);
-  text-align: center;
 }
 
 .conn-empty p {
@@ -3504,6 +3399,7 @@ html.quick-window body {
 }
 
 .conn-empty strong {
+  font-weight: 500;
   color: var(--fg);
 }
 
@@ -3519,29 +3415,11 @@ html.quick-window body {
   list-style: none;
 }
 
+/* One hairline frame; the state is the word beside the name */
 .conn-item {
   border: 1px solid var(--line);
-  border-left-width: 3px;
-  border-radius: var(--radius);
+  border-radius: var(--r-m);
   background: var(--surface);
-}
-
-.conn-item.state-connected {
-  border-left-color: var(--good);
-}
-
-.conn-item.state-failed {
-  border-left-color: var(--bad);
-}
-
-.conn-item.state-connecting,
-.conn-item.state-needs_login,
-.conn-item.state-logging_in {
-  border-left-color: var(--attention-line);
-}
-
-.conn-item.state-disabled {
-  border-left-color: var(--line);
 }
 
 .conn-item.state-disabled .conn-name code {
@@ -3595,7 +3473,7 @@ html.quick-window body {
 
 .conn-name code {
   font-size: var(--fs-3);
-  font-weight: 600;
+  font-weight: 500;
 }
 
 .conn-sub {
@@ -3641,7 +3519,7 @@ html.quick-window body {
 
 .conn-login a {
   color: inherit;
-  font-weight: 600;
+  font-weight: 500;
 }
 
 .conn-detail {
@@ -3914,8 +3792,7 @@ code.wrap {
 }
 
 .card.tamper.open {
-  border-width: 2px;
-  background: var(--attention-soft);
+  border-color: var(--line-strong);
 }
 
 .card.tamper h2 {
@@ -3998,7 +3875,6 @@ code.wrap {
   border-color: var(--bad);
   background: var(--bad-soft);
   color: var(--bad);
-  animation: voice-pulse 1.4s ease-in-out infinite;
 }
 
 .voice-button.failed {
@@ -4047,20 +3923,6 @@ code.wrap {
 
 .voice-dot.on {
   background: var(--bad);
-  animation: voice-pulse 1.4s ease-in-out infinite;
-}
-
-@keyframes voice-pulse {
-  50% {
-    opacity: 0.55;
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .voice-button.listening,
-  .voice-dot.on {
-    animation: none;
-  }
 }
 
 /* ------------------------------------------------------------------------------------------
@@ -4308,7 +4170,7 @@ html {
   }
 
   .menu {
-    width: min(280px, calc(100vw - 24px));
+    max-width: calc(100vw - 24px);
   }
 
   .result-files li {

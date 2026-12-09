@@ -14,7 +14,7 @@ import { EraseButton } from "./Erase";
 import { MISMATCH_LABEL } from "./format";
 import { Icon } from "./icons";
 import { Markdown } from "./Markdown";
-import { Mark, Seal } from "./Mark";
+import { Seal } from "./Mark";
 import { planProgress, type PlanStep } from "./plan";
 import { PlanSummary } from "./PlanView";
 import { attachmentTarget, workFileTarget, type PreviewTarget } from "./previewKind";
@@ -173,9 +173,6 @@ export function Thread({
       stick.current = false;
       jumping.current = Date.now() + 1200;
       target.scrollIntoView({ block: "center", behavior: "smooth" });
-      target.classList.remove("is-flash");
-      void target.offsetWidth;
-      target.classList.add("is-flash");
       target.querySelector<HTMLElement>("button:not([disabled]), summary")?.focus({ preventScroll: true });
     }, 60);
     return () => clearTimeout(timer);
@@ -314,7 +311,7 @@ export function Thread({
         nodes.push(
           <Slot key={message.key}>
             <div className="k-card k-note" role="note">
-              <CardHead chip="알림" icon="bell" title={message.title} sub={message.jobTitle} at={message.at} />
+              <CardHead chip="알림" title={message.title} sub={message.jobTitle} at={message.at} />
               {message.body && <p className="k-card-body">{message.body}</p>}
             </div>
           </Slot>,
@@ -391,7 +388,6 @@ export function Thread({
   if (deskBusy && !deskOpen) {
     nodes.push(
       <article key="k-pending" className="k-turn">
-        <Mark size={28} className="k-turn-mark is-live" />
         <div className="k-turn-body">
           <p className="k-by">
             Kairos <time>지금</time>
@@ -464,7 +460,6 @@ export function Thread({
 function Slot({ children }: { children: ReactNode }) {
   return (
     <div className="k-turn is-card">
-      <span aria-hidden="true" />
       <div className="k-turn-body">{children}</div>
     </div>
   );
@@ -520,7 +515,7 @@ function PromiseMessage({ message, kept, onCancel }: { message: PromiseItem; kep
   if (message.action === "made") {
     return (
       <div className={`k-card k-promise ${kept ? "" : "is-past"}`} aria-label="약속">
-        <CardHead chip="약속했어요" icon="clock" title={message.what} at={message.at} />
+        <CardHead chip="약속했어요" title={message.what} at={message.at} />
         {when && <p className="k-card-body num">{when}</p>}
         <div className="k-acts">
           {kept ? (
@@ -554,7 +549,7 @@ function PromiseMessage({ message, kept, onCancel }: { message: PromiseItem; kep
           : `약속한 시간이에요${message.setFor !== null ? ` · ${clock(message.setFor)}` : ""}`;
     return (
       <div className="k-card k-note is-promise" role="note">
-        <CardHead chip="약속" tone="brand" icon="bell" title={head} at={message.at} />
+        <CardHead chip="약속" tone="brand" title={head} at={message.at} />
         <p className="k-card-body">
           {message.change ? `${message.change} · ` : ""}‘{message.what}’
         </p>
@@ -632,7 +627,7 @@ function RememberedMessage({ message, onCancel }: { message: Remembered; onCance
   const replaced = message.action === "replaced";
   return (
     <div className={`k-card k-promise is-memory ${message.cancelled ? "is-past" : ""}`} aria-label="기억">
-      <CardHead chip="기억" icon="bookmark" title={replaced ? "고쳐 적어 둘게요" : "기억해 둘게요"} sub={where} at={message.at} />
+      <CardHead chip="기억" title={replaced ? "고쳐 적어 둘게요" : "기억해 둘게요"} sub={where} at={message.at} />
       <p className="k-card-body">{message.text}</p>
       {replaced && message.before && <p className="k-meta">전에는: {message.before}</p>}
       <div className="k-acts">
@@ -661,7 +656,7 @@ function RememberedMessage({ message, onCancel }: { message: Remembered; onCance
 function ModelLine({ message }: { message: Extract<Message, { kind: "model" }> }) {
   return (
     <p className="k-jobline">
-      <Icon name="spark" size={14} />
+      <Icon name="cpu" size={14} />
       <span>
         {message.chosen
           ? `이 대화의 모델을 ${message.name}${particle(message.name, "으로/로")} 바꾸셨어요`
@@ -692,7 +687,7 @@ function AddressedCard({ message, onUndo }: { message: Addressed; onUndo: () => 
   const [confirm, setConfirm] = useState(false);
   return (
     <div className={`k-card k-promise is-memory ${message.current ? "" : "is-past"}`} aria-label="부르는 말">
-      <CardHead chip="부르는 말" icon="talk" title={`앞으로 ‘${message.after}’${particle(message.after, "이라고/라고")} 부를게요`} sub="앱과 알림 › 부르는 말" at={message.at} />
+      <CardHead chip="부르는 말" title={`앞으로 ‘${message.after}’${particle(message.after, "이라고/라고")} 부를게요`} sub="앱과 알림 › 부르는 말" at={message.at} />
       <p className="k-meta">전에는 ‘{message.before}’</p>
       {message.current && (
         <div className="k-acts">
@@ -731,7 +726,7 @@ function ProposalCard({ message, onAnswer }: { message: Extract<Message, { kind:
   }
   return (
     <div id={wordAnchor("proposal", message.id)} className="k-card k-ask is-proposal" role="group" aria-label="맞는지 봐 주세요">
-      <CardHead chip="제안" icon="bookmark" title="이렇게 이해했는데 맞나요?" sub={SECTION_WORD[message.section] ?? message.section} at={message.at} />
+      <CardHead chip="제안" title="이렇게 이해했는데 맞나요?" sub={SECTION_WORD[message.section] ?? message.section} at={message.at} />
       <p className="k-ask-text">{message.text}</p>
       {message.why && <p className="k-meta">{message.why}</p>}
       <div className="k-acts">
@@ -762,7 +757,7 @@ function SkillDraftCard({ message, onAnswer }: { message: Extract<Message, { kin
   }
   return (
     <div id={wordAnchor("skill", message.id)} className="k-card k-ask is-proposal" role="group" aria-label="배운 방법 저장">
-      <CardHead chip="제안" icon="book" title="이 방법을 배워 둘까요?" sub={message.jobTitle && headline(message.jobTitle, 28)} at={message.at} />
+      <CardHead chip="제안" title="이 방법을 배워 둘까요?" sub={message.jobTitle && headline(message.jobTitle, 28)} at={message.at} />
       <p className="k-ask-text">{message.description}</p>
       <p className="k-meta">
         이 일은 {message.turns}단계가 걸렸어요. 저장하시면 다음에 비슷한 일을 할 때 이 순서대로 해요.
@@ -791,7 +786,7 @@ function ReviewCard({ message, onCorrect }: { message: Extract<Message, { kind: 
   const title = `제가 이해한 ${useAddress()}`;
   return (
     <div className="k-card k-ask is-review" role="group" aria-label={title}>
-      <CardHead chip="기억" icon="bookmark" title={title} at={message.at} />
+      <CardHead chip="기억" title={title} at={message.at} />
       {message.lines.length === 0 ? (
         <p className="k-ask-q">아직 적어 둔 게 없어요.</p>
       ) : (
@@ -847,7 +842,7 @@ function OfferCard({ message, onConnect }: { message: Extract<Message, { kind: "
   }
   return (
     <div className="k-card k-ask is-offer" role="group" aria-label={`${text.title} 연결`}>
-      <CardHead chip="제안" icon="plug" title={`${text.title} 연결`} at={message.at} />
+      <CardHead chip="제안" title={`${text.title} 연결`} at={message.at} />
       <p className="k-card-body">{text.body}</p>
       <div className="k-acts">
         <button type="button" className="k-btn is-primary" onClick={onConnect}>
@@ -999,7 +994,6 @@ function DeskMessage({
   if (!said && !live) return null;
   return (
     <article className="k-turn">
-      <Mark size={28} className={`k-turn-mark ${live ? "is-live" : ""}`} />
       <div className="k-turn-body">
         <p className="k-by">
           Kairos <time className="num">{clock(message.at)}</time>
@@ -1069,10 +1063,10 @@ function JobCard({
   const plan = line?.view.plan ?? [];
   const progress = line?.progress && line.progress.total > 0 ? line.progress : null;
   // The chip says where the job is while it lasts; once it ended the report card says the rest.
-  const chip: { label: string; tone: Tone; lead?: ReactNode } = !line
+  const chip: { label: string; tone: Tone } = !line
     ? { label: "일을 맡았어요", tone: "neutral" }
     : status === "running" && !line.view.pausing
-      ? { label: "하는 중", tone: "brand", lead: <i className="k-spin is-small" aria-hidden="true" /> }
+      ? { label: "하는 중", tone: "brand" }
       : line.waiting
         ? { label: line.waiting === "approval" ? "허락을 기다려요" : "답을 기다려요", tone: "turn" }
         : status === "queued"
@@ -1085,8 +1079,6 @@ function JobCard({
       <CardHead
         chip={chip.label}
         tone={chip.tone}
-        lead={chip.lead}
-        icon={line ? undefined : "list"}
         title={message.title}
         sub={progress ? <span className="num">{progress.finished}/{progress.total} 단계</span> : undefined}
         at={message.at}
@@ -1284,7 +1276,7 @@ function QuestionMessage({
   }
   return (
     <div id={anchor} className={`k-card k-ask is-turn ${replying ? "is-replying" : ""}`} role="group" aria-label="질문">
-      <CardHead chip="물어볼 게 있어요" tone="turn" icon="ask" title={message.jobTitle} at={message.at} />
+      <CardHead chip="물어볼 게 있어요" tone="turn" title={message.jobTitle} at={message.at} />
       <p className="k-ask-text">{message.question}</p>
       <div className="k-acts">
         {replying ? (
@@ -1320,7 +1312,7 @@ function ChangeMessage({ message }: { message: Extract<Message, { kind: "tamper"
   }
   return (
     <div className="k-card k-ask is-turn" role="group" aria-label="보호된 파일이 바뀜">
-      <CardHead chip="확인해 주세요" tone="turn" icon="shield" title="보호된 파일이 바뀌었어요" sub={message.jobTitle} at={message.at} />
+      <CardHead chip="확인해 주세요" tone="turn" title="보호된 파일이 바뀌었어요" sub={message.jobTitle} at={message.at} />
       <p className="k-ask-text">제가 실행한 명령이 보호된 파일을 직접 바꿨어요. 바뀐 내용을 보시고 정해 주세요.</p>
       {message.files.length > 0 && <p className="k-quiet">{message.files.slice(0, 6).join(", ")}</p>}
       <ChangeActions id={message.id} canRestore={message.canRestore} onResolved={setOutcome} />
@@ -1357,8 +1349,6 @@ export function FileChips({ files, extra = [], onPreview }: { files: ChangedFile
     </ul>
   );
 }
-
-const OUTCOME_ICON = { done: "check", partial: "clock", blocked: "x", check: "eye", stopped: "stop", failed: "x" } as const;
 
 /** The chip colour of an outcome: done, his turn to look, failed, or plain. */
 export const OUTCOME_TONE: Record<Outcome, Tone> = { done: "ok", partial: "turn", check: "turn", blocked: "bad", failed: "bad", stopped: "neutral" };
@@ -1418,10 +1408,7 @@ export function ReportBody({
   return (
     <>
       {chip && (
-        <p className="k-outcome">
-          <Icon name={OUTCOME_ICON[outcome]} size={13} />
-          {outcomeLabel(status)}
-        </p>
+        <p className="k-outcome">{outcomeLabel(status)}</p>
       )}
       <p className="k-report-did">{report?.did ? report.did : reportable ? message : budgetWords(status, message) ?? endWords(status)}</p>
       {facts.some(([, list]) => list.length > 0) && (
@@ -1528,7 +1515,7 @@ function ReportMessage({
   const budget = message.status === "budget_exceeded";
   return (
     <section id={reportAnchor(message.seq)} className={`k-card k-report is-${outcome}`} aria-label={`결과: ${outcomeLabel(message.status)}`}>
-      <CardHead chip={outcomeLabel(message.status)} tone={OUTCOME_TONE[outcome]} icon={OUTCOME_ICON[outcome]} title={message.title} at={message.at} />
+      <CardHead chip={outcomeLabel(message.status)} tone={OUTCOME_TONE[outcome]} title={message.title} at={message.at} />
       {far && <p className="k-report-far">{far}</p>}
       <ReportBody status={message.status} message={message.message} report={message.report} chip={false} onPreview={onPreview} />
       {message.undo?.done && <UndoBar undo={message.undo} onUndo={onUndo} />}

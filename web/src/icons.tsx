@@ -82,7 +82,6 @@ const PATHS: Record<string, ReactNode> = {
     </>
   ),
   plug: <path d="M9 3v5M15 3v5M6 8h12v3a6 6 0 0 1-12 0zM12 17v4" />,
-  spark: <path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8zM18.5 16l.7 2 2 .7-2 .7-.7 2-.7-2-2-.7 2-.7z" />,
   book: <path d="M5 4h11a3 3 0 0 1 3 3v13H8a3 3 0 0 1-3-3zM5 17a3 3 0 0 1 3-3h11" />,
   trash: <path d="M5 7h14M10 7V4h4v3M7 7l1 13h8l1-13" />,
   refresh: <path d="M20 11a8 8 0 0 0-14.500-3.500L4 9M4 4v5h5M4 13a8 8 0 0 0 14.500 3.500L20 15M20 20v-5h-5" />,
@@ -142,7 +141,6 @@ const PATHS: Record<string, ReactNode> = {
   play: <path d="M8 5.5v13l10.5-6.5z" />,
   arrowUp: <path d="M12 19V5M6 11l6-6 6 6" />,
   archive: <path d="M4 5h16v4H4zM5.5 9v10h13V9M10 13h4" />,
-  stamp: <path d="M5 20h14M6.5 16.5h11v-1.5a2.5 2.5 0 0 0-2.5-2.5h-.7l.8-4.4a3.2 3.2 0 1 0-6.3 0l.8 4.4H9a2.5 2.5 0 0 0-2.5 2.5z" />,
   ask: (
     <>
       <circle cx="12" cy="12" r="8.5" />
