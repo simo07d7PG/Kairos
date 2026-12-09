@@ -119,7 +119,10 @@ pub struct AppConfig {
     pub autostart: bool,
     /// Global shortcut that opens the quick-entry window; empty turns it off.
     pub quick_shortcut: String,
-    /// The update check of earlier versions; removed.
+    /// Look for a new version of the app by itself (a minute after starting, then once a day).
+    /// Installing always waits for the owner.
+    pub update_check: bool,
+    /// The update notice address of earlier versions; removed.
     #[serde(skip_serializing)]
     pub update_url: Retired,
 }
@@ -130,6 +133,7 @@ impl Default for AppConfig {
             close_to_tray: true,
             autostart: true,
             quick_shortcut: "Ctrl+Alt+Space".to_owned(),
+            update_check: true,
             update_url: Retired,
         }
     }
@@ -1193,6 +1197,7 @@ hosts = ["pc.tailnet.example"]
         assert!(config.app.close_to_tray);
         assert!(config.app.autostart, "on by default; the settings turn it off");
         assert_eq!(config.app.quick_shortcut, "Ctrl+Alt+Space");
+        assert!(config.app.update_check, "looks for updates unless turned off");
         let notes = &config.notifications;
         assert!(
             notes.enabled && notes.approvals && notes.finished && notes.failed && notes.notices
@@ -1217,6 +1222,10 @@ hosts = ["pc.tailnet.example"]
         .expect("valid");
         assert!(!config.app.close_to_tray && !config.app.autostart, "the off switch holds");
         assert!(!config.notifications.quiet_allow_asks);
+        let config =
+            parse("[app]\nupdate_check = false\nupdate_url = \"https://example.com/x.json\"")
+                .expect("the switch and the retired address load together");
+        assert!(!config.app.update_check);
         // An empty shortcut turns it off and is allowed.
         assert!(parse("[app]\nquick_shortcut = \"\"").is_ok());
         for bad in [

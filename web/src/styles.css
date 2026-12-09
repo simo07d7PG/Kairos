@@ -5853,3 +5853,35 @@ button.is-saved .icon {
   padding: 0;
   font-size: var(--fs-1);
 }
+
+/* 설정 › 정보 › 업데이트 */
+.k-update-line {
+  margin: 0 0 6px;
+  font-size: var(--fs-3);
+}
+
+.k-update-notes {
+  margin: 8px 0;
+  max-height: 12em;
+  overflow-y: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: var(--fs-2);
+  color: var(--ink-2);
+}
+
+.k-update-line + .hint,
+.k-update-notes + .hint {
+  margin: 0 0 10px;
+}
+
+.k-update-actions {
+  margin-bottom: 14px;
+}
+
+/* The rail's settings button, while a new version waits */
+.k-rail-note {
+  font-size: var(--fs-1);
+  font-weight: 600;
+  color: var(--turn-ink);
+}

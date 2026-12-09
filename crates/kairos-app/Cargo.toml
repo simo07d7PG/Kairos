@@ -17,6 +17,7 @@ path = "src/main.rs"
 
 [dependencies]
 anyhow.workspace = true
+chrono.workspace = true
 kairos-core.workspace = true
 kairos-desktop.workspace = true
 kairos-server.workspace = true
@@ -25,11 +26,17 @@ tauri.workspace = true
 tauri-plugin-global-shortcut.workspace = true
 tauri-plugin-notification.workspace = true
 tauri-plugin-single-instance.workspace = true
+tauri-plugin-updater.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 
+# Updates download with the operating system's TLS on Windows, as the Claude API client does.
 [target.'cfg(windows)'.dependencies]
+tauri-plugin-updater = { workspace = true, features = ["native-tls"] }
 windows-registry.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
 
 [build-dependencies]
 tauri-build.workspace = true

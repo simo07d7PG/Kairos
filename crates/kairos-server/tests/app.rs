@@ -31,7 +31,7 @@ use kairos_llm::{
 };
 use kairos_server::{
     AppBridge, AppInfo, AppState, ClientFactory, Dictation, DictationError, Notable, TaskManager,
-    WindowAction, WindowState, router,
+    UpdateRefusal, UpdateState, UpdateStatus, WindowAction, WindowState, router,
 };
 use serde_json::{Value, json};
 use tokio::sync::broadcast;
@@ -48,6 +48,20 @@ struct FakeApp {
     applied: Mutex<Vec<Config>>,
     notified: AtomicUsize,
     window: Mutex<(Vec<WindowAction>, bool)>,
+    /// What the app says about its update; unsupported unless a test says otherwise.
+    update: Mutex<UpdateStatus>,
+    checks: AtomicUsize,
+    installs: AtomicUsize,
+}
+
+impl FakeApp {
+    fn with_update(status: UpdateStatus) -> Arc<Self> {
+        Arc::new(Self { update: Mutex::new(status), ..Self::default() })
+    }
+
+    fn set_update(&self, change: impl FnOnce(&mut UpdateStatus)) {
+        change(&mut self.update.lock().unwrap_or_else(PoisonError::into_inner));
+    }
 }
 
 impl AppBridge for FakeApp {
@@ -96,6 +110,50 @@ impl AppBridge for FakeApp {
             }
         }
         Ok(WindowState { maximized: window.1 })
+    }
+
+    fn update_status(&self) -> UpdateStatus {
+        self.update.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
+    fn check_update(&self) -> Result<(), UpdateRefusal> {
+        let mut status = self.update.lock().unwrap_or_else(PoisonError::into_inner);
+        if !status.supported {
+            return Err(UpdateRefusal::Unsupported);
+        }
+        self.checks.fetch_add(1, Ordering::SeqCst);
+        status.state = UpdateState::Checking;
+        Ok(())
+    }
+
+    fn install_update(&self) -> Result<(), UpdateRefusal> {
+        let mut status = self.update.lock().unwrap_or_else(PoisonError::into_inner);
+        if !status.supported {
+            return Err(UpdateRefusal::Unsupported);
+        }
+        if status.state != UpdateState::Available {
+            return Err(UpdateRefusal::NothingToInstall);
+        }
+        self.installs.fetch_add(1, Ordering::SeqCst);
+        status.state = UpdateState::Downloading;
+        status.progress = Some(0);
+        Ok(())
+    }
+}
+
+/// A bridge that implements only what it must: the update methods keep their defaults.
+struct MinimalApp;
+
+impl AppBridge for MinimalApp {
+    fn info(&self) -> AppInfo {
+        AppInfo { host: "desktop".to_owned(), ..AppInfo::default() }
+    }
+    fn apply_config(&self, _config: &Config) {}
+    fn quit(&self) {}
+    fn quick_close(&self) {}
+    fn quick_hold(&self, _hold: bool) {}
+    fn test_notification(&self) -> Result<(), String> {
+        Ok(())
     }
 }
 
@@ -148,6 +206,10 @@ fn manager(root: &Path, factory: ClientFactory) -> TaskManager {
 }
 
 fn fixture_with(server: &MockServer, bridge: Option<Arc<FakeApp>>) -> Fixture {
+    fixture_with_bridge(server, bridge.map(|bridge| bridge as Arc<dyn AppBridge>))
+}
+
+fn fixture_with_bridge(server: &MockServer, bridge: Option<Arc<dyn AppBridge>>) -> Fixture {
     let base_url = server.base_url.clone();
     let factory: ClientFactory = Arc::new(move || {
         let options = ClientOptions {
@@ -255,6 +317,8 @@ async fn without_an_app_the_app_endpoints_say_they_are_not_supported() {
         ("POST", "/api/app/dictation", None),
         ("GET", "/api/app/window", None),
         ("POST", "/api/app/window", Some(json!({"action": "minimize"}))),
+        ("POST", "/api/app/update/check", None),
+        ("POST", "/api/app/update/install", None),
     ] {
         let (status, body) = api(&fixture.app, method, path, body).await;
         assert_eq!(status, StatusCode::NOT_IMPLEMENTED, "{path}");
@@ -349,6 +413,134 @@ async fn the_page_title_bar_moves_the_window_through_the_app() {
             WindowAction::Close
         ]
     );
+}
+
+// ---- updates of the app ----
+
+fn update_available(version: &str) -> UpdateStatus {
+    UpdateStatus {
+        supported: true,
+        state: UpdateState::Available,
+        latest: Some(version.to_owned()),
+        notes: Some("고친 점".to_owned()),
+        checked_at: Some("2026-12-09T05:00:00+00:00".to_owned()),
+        ..UpdateStatus::default()
+    }
+}
+
+#[tokio::test]
+async fn a_browser_tab_and_a_build_without_the_key_cannot_update() {
+    let server = MockServer::start(vec![]).await;
+
+    // A browser tab: the status reads as unsupported rather than failing.
+    let browser = fixture_with(&server, None);
+    let (status, update) = api(&browser.app, "GET", "/api/app/update", None).await;
+    assert_eq!(status, StatusCode::OK, "{update}");
+    assert_eq!(update["supported"], false);
+    assert_eq!(update["state"], "idle");
+    assert_eq!(update["current"], kairos_core::VERSION);
+    assert_eq!(update["auto_check"], true);
+    let (_, info) = api(&browser.app, "GET", "/api/info", None).await;
+    assert_eq!(info["update"]["supported"], false);
+
+    // The app built without the update key, through the trait's defaults.
+    let app = fixture_with_bridge(&server, Some(Arc::new(MinimalApp)));
+    let (_, update) = api(&app.app, "GET", "/api/app/update", None).await;
+    assert_eq!(update["supported"], false);
+    for path in ["/api/app/update/check", "/api/app/update/install"] {
+        let (status, body) = api(&app.app, "POST", path, None).await;
+        assert_eq!(status, StatusCode::NOT_IMPLEMENTED, "{path}");
+        assert!(body["error"].as_str().expect("message").contains("GitHub 릴리스"), "{body}");
+    }
+}
+
+#[tokio::test]
+async fn checking_and_installing_go_through_the_app() {
+    let server = MockServer::start(vec![]).await;
+    let bridge = FakeApp::with_update(UpdateStatus {
+        supported: true,
+        state: UpdateState::UpToDate,
+        ..UpdateStatus::default()
+    });
+    let fixture = fixture_with(&server, Some(bridge.clone()));
+
+    let (status, update) = api(&fixture.app, "POST", "/api/app/update/check", None).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{update}");
+    assert_eq!(update["state"], "checking");
+    assert_eq!(update["current"], kairos_core::VERSION, "the server fills in the version");
+    assert_eq!(bridge.checks.load(Ordering::SeqCst), 1);
+
+    // Nothing newer is known yet.
+    bridge.set_update(|status| status.state = UpdateState::UpToDate);
+    let (status, body) = api(&fixture.app, "POST", "/api/app/update/install", None).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert!(body["error"].as_str().expect("message").contains("먼저 업데이트를 확인"), "{body}");
+    assert_eq!(bridge.installs.load(Ordering::SeqCst), 0);
+
+    bridge.set_update(|status| *status = update_available("0.2.0"));
+    let (_, info) = api(&fixture.app, "GET", "/api/info", None).await;
+    assert_eq!(info["update"]["state"], "available");
+    assert_eq!(info["update"]["latest"], "0.2.0");
+    assert_eq!(info["update"]["notes"], "고친 점");
+    let (status, update) = api(&fixture.app, "POST", "/api/app/update/install", None).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{update}");
+    assert_eq!(update["state"], "downloading");
+    assert_eq!(update["progress"], 0);
+    assert_eq!(bridge.installs.load(Ordering::SeqCst), 1);
+    assert_eq!(bridge.quits.load(Ordering::SeqCst), 0, "quitting is the app's part");
+}
+
+#[tokio::test]
+async fn installing_waits_for_running_work_but_not_for_a_question() {
+    let server = MockServer::start(vec![
+        tool_reply("q1", "ask_user", json!({"question": "Which year?"})),
+        text_reply("Waiting."),
+        MockReply::Delayed(Duration::from_secs(30), Box::new(text_reply("Done."))),
+    ])
+    .await;
+    let bridge = FakeApp::with_update(update_available("0.2.0"));
+    let fixture = fixture_with(&server, Some(bridge.clone()));
+
+    // A job parked on a question waits just as well across the restart; it does not block.
+    let asking = start(&fixture, "Ask me").await;
+    wait_for(&fixture.app, &asking, status_is("waiting_answer")).await;
+    let (status, body) = api(&fixture.app, "POST", "/api/app/update/install", None).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    assert_eq!(bridge.installs.load(Ordering::SeqCst), 1);
+
+    // A job at work would be cut off.
+    bridge.set_update(|status| *status = update_available("0.2.0"));
+    let busy = start(&fixture, "Take your time").await;
+    wait_for(&fixture.app, &busy, status_is("running")).await;
+    let (status, body) = api(&fixture.app, "POST", "/api/app/update/install", None).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert!(body["error"].as_str().expect("message").contains("하고 있는 일"), "{body}");
+    assert_eq!(bridge.installs.load(Ordering::SeqCst), 1);
+    let (status, _) = api(&fixture.app, "POST", &format!("/api/tasks/{busy}/stop"), None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    wait_for(&fixture.app, &busy, status_is("stopped")).await;
+}
+
+#[tokio::test]
+async fn the_automatic_check_is_a_setting_that_reaches_the_app() {
+    let server = MockServer::start(vec![]).await;
+    let bridge = FakeApp::with_update(UpdateStatus { supported: true, ..UpdateStatus::default() });
+    let fixture = fixture_with(&server, Some(bridge.clone()));
+
+    let (_, view) = api(&fixture.app, "GET", "/api/config", None).await;
+    assert_eq!(field(&view, "app.update_check")["default"], true);
+    assert_eq!(field(&view, "app.update_check")["kind"], "bool");
+    assert_eq!(field(&view, "app.update_check")["group"], "app");
+    assert_eq!(field(&view, "app.update_check")["restart"], false);
+
+    let values = json!({"values": {"app.update_check": false}});
+    let (status, view) = api(&fixture.app, "PUT", "/api/config", Some(values)).await;
+    assert_eq!(status, StatusCode::OK, "{view}");
+    assert!(!bridge.applied.lock().unwrap_or_else(PoisonError::into_inner)[0].app.update_check);
+    let (_, update) = api(&fixture.app, "GET", "/api/app/update", None).await;
+    assert_eq!(update["auto_check"], false);
+    let text = fs::read_to_string(fixture.config_file()).expect("file");
+    assert!(text.contains("update_check = false"), "{text}");
 }
 
 // ---- voice input ----

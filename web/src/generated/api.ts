@@ -589,6 +589,42 @@ export type WindowState = { maximized: boolean, };
 
 export type WindowBody = { action: WindowAction, };
 
+export type UpdateState = "idle" | "checking" | "up_to_date" | "available" | "downloading" | "installing" | "error";
+
+export type UpdateStatus = { 
+/**
+ * This build can update itself: the Windows app built with the key that verifies updates.
+ */
+supported: boolean, state: UpdateState, 
+/**
+ * The running version.
+ */
+current: string, 
+/**
+ * The newer version, while one is known.
+ */
+latest: string | null, 
+/**
+ * Its release notes as plain text, shortened.
+ */
+notes: string | null, 
+/**
+ * Percent downloaded; null while the size is unknown or nothing downloads.
+ */
+progress: number | null, 
+/**
+ * When the last check ended (RFC 3339).
+ */
+checked_at: string | null, 
+/**
+ * What went wrong last (Korean). Kept beside an update that is still available.
+ */
+error: string | null, 
+/**
+ * `app.update_check`: checks by itself after starting and once a day.
+ */
+auto_check: boolean, };
+
 export type AddressView = { address: string, 
 /**
  * What it is when he never set one.
@@ -705,6 +741,10 @@ memory_max_bytes: number, skill_max_bytes: number, skill_max_description: number
  * What the desktop app around the server can do (all off in a browser).
  */
 app: AppInfo, 
+/**
+ * The app's own update (never supported in a browser).
+ */
+update: UpdateStatus, 
 /**
  * Voice input: the settings and which route this server offers.
  */

@@ -75,6 +75,65 @@ pub struct WindowState {
     pub maximized: bool,
 }
 
+/// Where an update of the app stands.
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UpdateState {
+    /// Not checked since the app started.
+    #[default]
+    Idle,
+    Checking,
+    /// The last check found nothing newer (or no release at all).
+    UpToDate,
+    /// A newer version can be installed.
+    Available,
+    Downloading,
+    /// Downloaded and verified; the app is closing to hand over to the installer.
+    Installing,
+    /// The last check failed. `error` says why; the app tries again later.
+    Error,
+}
+
+/// The app's own updates, for the settings' 정보 page.
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct UpdateStatus {
+    /// This build can update itself: the Windows app built with the key that verifies updates.
+    pub supported: bool,
+    pub state: UpdateState,
+    /// The running version.
+    pub current: String,
+    /// The newer version, while one is known.
+    pub latest: Option<String>,
+    /// Its release notes as plain text, shortened.
+    pub notes: Option<String>,
+    /// Percent downloaded; null while the size is unknown or nothing downloads.
+    pub progress: Option<u8>,
+    /// When the last check ended (RFC 3339).
+    pub checked_at: Option<String>,
+    /// What went wrong last (Korean). Kept beside an update that is still available.
+    pub error: Option<String>,
+    /// `app.update_check`: checks by itself after starting and once a day.
+    pub auto_check: bool,
+}
+
+impl UpdateStatus {
+    /// What a build that cannot update itself reports.
+    pub fn unsupported() -> Self {
+        Self { current: kairos_core::VERSION.to_owned(), ..Self::default() }
+    }
+}
+
+/// Why the app did not start a check or an install.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UpdateRefusal {
+    /// This build cannot update itself.
+    Unsupported,
+    /// No newer version is known; a check comes first.
+    NothingToInstall,
+}
+
 /// Implemented by the desktop app. Calls may block briefly; the server makes
 /// them from a thread that may block, except [`AppBridge::info`], which must
 /// be quick.
@@ -102,5 +161,24 @@ pub trait AppBridge: Send + Sync {
     /// An app that keeps the system's frame has nothing to do here.
     fn window(&self, _action: Option<WindowAction>) -> Result<WindowState, String> {
         Err("the window keeps the system's frame".to_owned())
+    }
+
+    /// Where the app's own update stands. Must be quick, like [`AppBridge::info`].
+    fn update_status(&self) -> UpdateStatus {
+        UpdateStatus::unsupported()
+    }
+
+    /// Starts looking for a newer version and returns at once. A check or a download already
+    /// under way is left to run.
+    fn check_update(&self) -> Result<(), UpdateRefusal> {
+        Err(UpdateRefusal::Unsupported)
+    }
+
+    /// Starts downloading the newer version found by the last check and returns at once. Once
+    /// the download is verified, the app quits the way [`AppBridge::quit`] does and hands over
+    /// to the installer, which starts Kairos again. The server has already made sure no task is
+    /// running.
+    fn install_update(&self) -> Result<(), UpdateRefusal> {
+        Err(UpdateRefusal::Unsupported)
     }
 }

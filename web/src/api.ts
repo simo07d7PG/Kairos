@@ -52,6 +52,7 @@ import type {
   ToolView,
   UndoEntries,
   UndoView,
+  UpdateStatus,
   Upload,
   Usage,
   VersionText,
@@ -311,6 +312,12 @@ export const api = {
   /** Minimizes, maximizes or restores, closes or starts moving the main window. */
   windowAction: (action: WindowAction) =>
     request<WindowState>("POST", "/api/app/window", { action } satisfies WindowBody),
+  /** Where the app's own update stands (a browser tab reads it as unsupported). */
+  updateStatus: () => request<UpdateStatus>("GET", "/api/app/update"),
+  /** Starts looking for a newer version; follow it with `updateStatus`. */
+  checkUpdate: () => request<UpdateStatus>("POST", "/api/app/update/check"),
+  /** Downloads the newer version, then the app closes, installs it and starts again. */
+  installUpdate: () => request<UpdateStatus>("POST", "/api/app/update/install"),
   /** What the page shows, so the server does not announce what the user is looking at. */
   presence: (body: PresenceBody) => request<void>("PUT", "/api/presence", body),
   /** 약속: the promises Kairos keeps. */

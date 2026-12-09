@@ -93,6 +93,7 @@ const FIELDS: &[Field] = &[
     field("app.close_to_tray", "app", Kind::Bool, false),
     field("app.autostart", "app", Kind::Bool, false),
     field("app.quick_shortcut", "app", Kind::Shortcut, false),
+    field("app.update_check", "app", Kind::Bool, false),
     field("voice.enabled", "voice", Kind::Bool, false),
     field("voice.language", "voice", Kind::Choice(VOICE_LANGUAGES), false),
     field("notifications.enabled", "notifications", Kind::Bool, false),

@@ -65,7 +65,9 @@ use std::{
 };
 
 pub use activity::{Activity, Counts, Notable};
-pub use app::{AppBridge, AppInfo, WindowAction, WindowState};
+pub use app::{
+    AppBridge, AppInfo, UpdateRefusal, UpdateState, UpdateStatus, WindowAction, WindowState,
+};
 pub use attachments::{AttachmentInfo, Kind as AttachmentKind, Upload};
 use axum::{
     Json, Router,
@@ -335,6 +337,9 @@ pub fn router(state: AppState) -> Router {
         .route("/app/test-notification", post(test_notification))
         .route("/app/dictation", post(dictation))
         .route("/app/window", get(window_state).post(window_action))
+        .route("/app/update", get(update_status))
+        .route("/app/update/check", post(update_check))
+        .route("/app/update/install", post(update_install))
         .route("/followups", get(followups::list))
         .route("/followups/{id}", axum::routing::patch(followups::edit))
         .route("/followups/{id}/snooze", post(followups::snooze))
@@ -574,6 +579,8 @@ struct Info {
     mcp: Vec<McpInfo>,
     /// What the desktop app around the server can do (all off in a browser).
     app: AppInfo,
+    /// The app's own update (never supported in a browser).
+    update: UpdateStatus,
     /// Voice input: the settings and which route this server offers.
     voice: VoiceInfo,
     /// What protects Kairos itself: token handling, command review, tamper checks.
@@ -670,6 +677,7 @@ fn full_info(state: &AppState) -> Info {
             })
             .unwrap_or_default(),
         app: state.app.as_ref().map_or_else(AppInfo::browser, |app| app.info()),
+        update: update_view(state),
         voice: voice_info(state),
         security: security_api::info(state),
         address: tasks.address(),
@@ -1354,6 +1362,70 @@ async fn window_call(state: &AppState, action: Option<WindowAction>) -> Response
             error(StatusCode::NOT_IMPLEMENTED, "이 창에서는 할 수 없어요.")
         }
         Err(_) => error(StatusCode::INTERNAL_SERVER_ERROR, "창을 바꾸지 못했어요."),
+    }
+}
+
+/// The app's own update with what the server knows better: the version and the setting.
+fn update_view(state: &AppState) -> UpdateStatus {
+    let mut status =
+        state.app.as_ref().map_or_else(UpdateStatus::unsupported, |app| app.update_status());
+    status.current = kairos_core::VERSION.to_owned();
+    status.auto_check =
+        state.tasks().config_state().is_none_or(|config| config.running.app.update_check);
+    status
+}
+
+/// A job at work or the desk answering: what installing an update would cut off.
+fn work_in_progress(state: &AppState) -> bool {
+    let thread = state.tasks().thread_state();
+    thread.desk.busy || thread.jobs.iter().any(|job| job.status == Status::Running)
+}
+
+fn update_refused(refusal: UpdateRefusal) -> Response {
+    match refusal {
+        UpdateRefusal::Unsupported => error(
+            StatusCode::NOT_IMPLEMENTED,
+            "이 빌드는 앱 안에서 업데이트할 수 없어요. 새 버전은 GitHub 릴리스 페이지에서 받아 주세요.",
+        ),
+        UpdateRefusal::NothingToInstall => {
+            error(StatusCode::CONFLICT, "설치할 새 버전이 없어요. 먼저 업데이트를 확인해 주세요.")
+        }
+    }
+}
+
+/// Where the app's update stands. A browser tab gets an unsupported status, not an error.
+async fn update_status(State(state): State<AppState>) -> Json<UpdateStatus> {
+    Json(update_view(&state))
+}
+
+/// Starts a check for a newer version; the page follows `GET /api/app/update`.
+async fn update_check(State(state): State<AppState>) -> Response {
+    let Some(app) = state.app.clone() else {
+        return error(StatusCode::NOT_IMPLEMENTED, NO_APP);
+    };
+    match tokio::task::spawn_blocking(move || app.check_update()).await {
+        Ok(Ok(())) => (StatusCode::ACCEPTED, Json(update_view(&state))).into_response(),
+        Ok(Err(refusal)) => update_refused(refusal),
+        Err(_) => error(StatusCode::INTERNAL_SERVER_ERROR, "업데이트를 확인하지 못했어요."),
+    }
+}
+
+/// Starts downloading the newer version; when it is verified the app closes, the installer
+/// runs and Kairos starts again. Never while work is under way, which would be cut off.
+async fn update_install(State(state): State<AppState>) -> Response {
+    let Some(app) = state.app.clone() else {
+        return error(StatusCode::NOT_IMPLEMENTED, NO_APP);
+    };
+    if work_in_progress(&state) {
+        return error(
+            StatusCode::CONFLICT,
+            "지금 하고 있는 일이 있어서 설치할 수 없어요. 일이 끝난 뒤에 다시 눌러 주세요.",
+        );
+    }
+    match tokio::task::spawn_blocking(move || app.install_update()).await {
+        Ok(Ok(())) => (StatusCode::ACCEPTED, Json(update_view(&state))).into_response(),
+        Ok(Err(refusal)) => update_refused(refusal),
+        Err(_) => error(StatusCode::INTERNAL_SERVER_ERROR, "업데이트를 시작하지 못했어요."),
     }
 }
 

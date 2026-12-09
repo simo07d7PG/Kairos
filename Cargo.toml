@@ -45,6 +45,8 @@ tauri-build = { version = "2.7", features = [] }
 tauri-plugin-global-shortcut = "2"
 tauri-plugin-notification = "2"
 tauri-plugin-single-instance = "2.5"
+# TLS is picked per target by kairos-app (the zip feature is only for updates of Tauri v1 apps).
+tauri-plugin-updater = { version = "2.14", default-features = false }
 tokio-stream = { version = "0.1", features = ["sync"] }
 tokio = { version = "1", features = ["io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
 toml = "1"

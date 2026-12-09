@@ -16,7 +16,10 @@ use std::{
 
 use anyhow::Context as _;
 use kairos_core::Config;
-use kairos_server::{Activity, AppBridge, AppInfo, AppState, Notable, WindowAction, WindowState};
+use kairos_server::{
+    Activity, AppBridge, AppInfo, AppState, Notable, UpdateRefusal, UpdateStatus, WindowAction,
+    WindowState,
+};
 use tauri::{
     AppHandle, Manager, PhysicalPosition, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
     WindowEvent,
@@ -24,7 +27,10 @@ use tauri::{
 use tauri_plugin_global_shortcut::GlobalShortcutExt as _;
 use tauri_plugin_notification::NotificationExt as _;
 
-use crate::tray::Tray;
+use crate::{
+    tray::Tray,
+    updater::{Handover, Updater},
+};
 
 pub const MAIN: &str = "main";
 pub const QUICK: &str = "quick";
@@ -73,6 +79,7 @@ pub struct Shell {
     quick: Mutex<QuickState>,
     toasts: Mutex<VecDeque<(i32, String)>>,
     next_toast: AtomicI32,
+    updates: Arc<Updater>,
 }
 
 /// Runs `work` on the thread that owns the windows and waits for its result.
@@ -89,7 +96,14 @@ fn on_main<T: Send + 'static>(
 }
 
 impl Shell {
-    pub fn new(app: AppHandle, data_dir: Option<PathBuf>) -> Self {
+    /// `updates`: the updater plugin is registered. `handover`: the last run ended in an update.
+    pub fn new(
+        app: AppHandle,
+        data_dir: Option<PathBuf>,
+        updates: bool,
+        handover: Option<Handover>,
+    ) -> Self {
+        let updates = Arc::new(Updater::new(app.clone(), updates, data_dir.as_deref(), handover));
         Self {
             app,
             url: OnceLock::new(),
@@ -104,7 +118,13 @@ impl Shell {
             quick: Mutex::new(QuickState::default()),
             toasts: Mutex::new(VecDeque::new()),
             next_toast: AtomicI32::new(1),
+            updates,
         }
+    }
+
+    /// The app's own updates.
+    pub fn updates(&self) -> &Arc<Updater> {
+        &self.updates
     }
 
     /// Creates the tray icon. Without one the window stays on screen when closed.
@@ -127,6 +147,7 @@ impl Shell {
         let _ = self.url.set(url.to_owned());
         let _ = self.state.set(state);
         self.listen(activity);
+        self.updates.start();
     }
 
     pub fn server_ready(&self) -> bool {
@@ -276,6 +297,7 @@ impl Shell {
     /// and the global shortcut. Failures are kept to show in the settings.
     pub fn apply_config(self: &Arc<Self>, config: &Config) {
         self.close_to_tray.store(config.app.close_to_tray, Ordering::Relaxed);
+        self.updates.set_auto(config.app.update_check);
         self.apply_autostart(config.app.autostart);
         self.apply_shortcut(&config.app.quick_shortcut);
     }
@@ -654,5 +676,20 @@ impl AppBridge for Bridge {
             return Err("the window keeps the system's frame".to_owned());
         }
         self.0.window_action(action)
+    }
+
+    fn update_status(&self) -> UpdateStatus {
+        self.0.updates.status()
+    }
+
+    fn check_update(&self) -> Result<(), UpdateRefusal> {
+        self.0.updates.check()
+    }
+
+    fn install_update(&self) -> Result<(), UpdateRefusal> {
+        let shell = self.0.clone();
+        // Once the download is verified the app quits as the quit endpoint would; `main` then
+        // stops the server and starts the installer.
+        self.0.updates.install(move || shell.quit_now())
     }
 }

@@ -10,6 +10,10 @@
 //!
 //! On Windows the main window has no system frame: the page draws the title bar, and an
 //! initialization script tells it to. Resizing, snapping and the shadow stay with Windows.
+//!
+//! An update the owner chose to install starts only after the clean exit below (see
+//! [`updater`]): the event loop has ended and the server has stopped, then the installer runs
+//! and this process ends so it can replace the program files.
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
@@ -20,6 +24,7 @@ mod startup_entry;
 #[cfg(windows)]
 mod toast_identity;
 mod tray;
+mod updater;
 
 use std::{
     sync::{Arc, Mutex, OnceLock},
@@ -79,7 +84,11 @@ fn boot() -> Result<Boot, String> {
     let dirs = loaded.config.data_dirs();
     dirs.ensure().map_err(|error| format!("데이터 폴더를 만들지 못했어요: {error}"))?;
     let log = logging::init(logging::LogOptions {
-        filter: std::env::var(logging::LOG_ENV).ok(),
+        // The updater plugin logs "no release yet" (a 404) as an error; the app logs what each
+        // check came to itself.
+        filter: std::env::var(logging::LOG_ENV)
+            .ok()
+            .or_else(|| Some("info,tauri_plugin_updater=off".to_owned())),
         verbose: false,
         log_dir: Some(dirs.logs),
     })
@@ -105,8 +114,20 @@ fn run_app(runtime: Option<tokio::runtime::Runtime>, boot: Result<Boot, String>)
     let setup_cell = shell_cell.clone();
     let shortcut_cell = shell_cell.clone();
     let single_cell = shell_cell.clone();
-    let hidden = hidden_requested(&std::env::args().collect::<Vec<_>>());
-    let app = tauri::Builder::default()
+    let exit_cell = shell_cell.clone();
+    // After an update the installer starts Kairos with the arguments it had, `--hidden` from the
+    // autostart entry included; the owner asked for the update from the window, so it shows.
+    let handover =
+        config.as_ref().and_then(|config| updater::take_handover(&config.data_dirs().root));
+    let hidden = hidden_requested(&std::env::args().collect::<Vec<_>>()) && handover.is_none();
+    let mut context = tauri::generate_context!();
+    let update_plugin = updater::plugin(&mut context);
+    let updates = update_plugin.is_some();
+    let mut builder = tauri::Builder::default();
+    if let Some(plugin) = update_plugin {
+        builder = builder.plugin(plugin);
+    }
+    let app = builder
         // A second instance would restart the shared data directory's tasks; it brings
         // the existing window forward instead, even when that window was hidden.
         .plugin(tauri_plugin_single_instance::init(move |app, args, _cwd| {
@@ -139,7 +160,7 @@ fn run_app(runtime: Option<tokio::runtime::Runtime>, boot: Result<Boot, String>)
         )
         .setup(move |app| {
             let data_dir = config.as_ref().map(|config| config.data_dirs().root);
-            let shell = Arc::new(Shell::new(app.handle().clone(), data_dir));
+            let shell = Arc::new(Shell::new(app.handle().clone(), data_dir, updates, handover));
             let _ = setup_cell.set(shell.clone());
 
             #[cfg(windows)]
@@ -196,7 +217,7 @@ fn run_app(runtime: Option<tokio::runtime::Runtime>, boot: Result<Boot, String>)
             }
             Ok(())
         })
-        .build(tauri::generate_context!());
+        .build(context);
     let app = match app {
         Ok(app) => app,
         Err(error) => {
@@ -237,10 +258,19 @@ fn run_app(runtime: Option<tokio::runtime::Runtime>, boot: Result<Boot, String>)
             ),
         }
     }
+    let update = exit_cell.get().and_then(|shell| shell.updates().take_ready());
     tracing::info!("kairos app stopped");
+    if let Some(update) = &update {
+        tracing::info!(version = update.version(), "starting the installer");
+    }
+    // Starting the installer ends the process without running destructors: the log is flushed
+    // and the runtime stopped first.
     drop(log);
     if let Some(runtime) = runtime {
         runtime.shutdown_timeout(Duration::from_secs(2));
+    }
+    if let Some(update) = update {
+        update.install();
     }
 }
 

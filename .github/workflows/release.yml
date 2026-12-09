@@ -1,0 +1,192 @@
+name: Release
+
+# Publishes a new version that installed Kairos apps can update to (docs/RELEASING.md): builds the
+# Windows installer exactly like the `Windows app` job of ci.yml, signs it for the updater, writes
+# latest.json and creates the GitHub release `v<version>` with the three files. The version comes
+# from the root Cargo.toml. It runs when a push to the app branch changes Cargo.toml: a version
+# with no release yet is published, anything else (same version, keys not set up) is skipped
+# quietly. A manual run (workflow_dispatch) fails loudly instead. GitHub only offers the manual
+# "Run workflow" button for workflows on the default branch, which is why the push trigger exists.
+on:
+  push:
+    branches: [claude/modest-carson-v8a470]
+    paths: [Cargo.toml]
+  workflow_dispatch:
+    inputs:
+      notes:
+        description: "Release notes, shown as plain text in Kairos (Settings › About)"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+# One release at a time; a second run waits instead of racing for the same tag.
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  plan:
+    name: Plan
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      release: ${{ steps.version.outputs.release }}
+      version: ${{ needs.plan.outputs.version }}
+      tag: ${{ needs.plan.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+      # Secrets are only tested for being set; their values never reach this script.
+      - name: Check version and keys
+        id: version
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HAS_SIGNING_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' }}
+          PUBKEY: ${{ vars.TAURI_UPDATER_PUBKEY }}
+          MANUAL: ${{ github.event_name == 'workflow_dispatch' }}
+        run: |
+          $problems = @()
+          $cargo = Get-Content Cargo.toml -Raw
+          if ($cargo -notmatch '(?m)^version = "(\d+\.\d+\.\d+)"') { throw 'cannot find an x.y.z version in Cargo.toml' }
+          $version = $Matches[1]
+          $tag = "v$version"
+          Write-Host "version $version, tag $tag, commit $env:GITHUB_SHA"
+          git ls-remote --exit-code --tags origin "refs/tags/$tag" | Out-Null
+          $exists = $LASTEXITCODE -eq 0
+          if (-not $exists) {
+              gh release view $tag --repo $env:GITHUB_REPOSITORY --json tagName 2>$null | Out-Null
+              $exists = $LASTEXITCODE -eq 0
+          }
+          if ($exists) { $problems += "The release $tag already exists. Raise the version in Cargo.toml (and Cargo.lock) first." }
+          if ($env:HAS_SIGNING_KEY -ne 'true') {
+              $problems += 'The repository secret TAURI_SIGNING_PRIVATE_KEY is not set. Add the contents of the private key file (Settings > Secrets and variables > Actions > Secrets). See docs/RELEASING.md.'
+          }
+          if ([string]::IsNullOrWhiteSpace($env:PUBKEY)) {
+              $problems += 'The repository variable TAURI_UPDATER_PUBKEY is not set. Add the contents of the .pub file (Settings > Secrets and variables > Actions > Variables). See docs/RELEASING.md.'
+          }
+          $release = $problems.Count -eq 0
+          if (-not $release) {
+              # A push that did not raise the version, or before the keys are set up, is not an error.
+              $level = if ($env:MANUAL -eq 'true') { 'error' } else { 'notice' }
+              foreach ($p in $problems) { Write-Host "::$($level)::$p" }
+          }
+          "release=$($release.ToString().ToLower())" | Out-File -Append -Encoding utf8 $env:GITHUB_OUTPUT
+          "version=$version" | Out-File -Append -Encoding utf8 $env:GITHUB_OUTPUT
+          "tag=$tag" | Out-File -Append -Encoding utf8 $env:GITHUB_OUTPUT
+          if (-not $release -and $env:MANUAL -eq 'true') { exit 1 }
+          $global:LASTEXITCODE = 0
+
+  release:
+    name: Windows release
+    needs: plan
+    if: needs.plan.outputs.release == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 60
+    permissions:
+      contents: write
+    env:
+      CARGO_INCREMENTAL: 0
+      # Built into the app (option_env!): the key it checks future updates with. Public by nature.
+      KAIROS_UPDATER_PUBKEY: ${{ vars.TAURI_UPDATER_PUBKEY }}
+    steps:
+      - uses: actions/checkout@v4
+
+      # From here on the same steps as the `Windows app` job in ci.yml.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            web/package-lock.json
+            packaging/package-lock.json
+      - name: Build web UI
+        working-directory: web
+        run: |
+          npm ci --no-audit --no-fund
+          npm run build
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build app and CLI
+        run: cargo build --release --locked -p kairos-app -p kairos-cli
+      # See ci.yml: target\release\kairos.exe (the CLI) is overwritten by `tauri build`, so the
+      # installer takes the CLI from dist\kairos-cli.exe.
+      - name: Collect files
+        shell: bash
+        run: |
+          mkdir dist
+          cp target/release/kairos-app.exe dist/Kairos.exe
+          cp target/release/kairos.exe dist/kairos-cli.exe
+      - name: Install Tauri CLI
+        working-directory: packaging
+        run: npm ci --no-audit --no-fund
+      # Like ci.yml, plus a second config that turns on the updater artifacts: the CLI signs the
+      # setup program with TAURI_SIGNING_PRIVATE_KEY and writes <setup>.exe.sig next to it. It
+      # needs the public key in plugins.updater to do so.
+      - name: Build signed installer
+        shell: pwsh
+        timeout-minutes: 20
+        working-directory: crates/kairos-app
+        env:
+          KAIROS_REQUIRE_WEB_UI: "1"
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          $updaterConfig = Join-Path $env:RUNNER_TEMP 'tauri.updater.conf.json'
+          @{ bundle = @{ createUpdaterArtifacts = $true }; plugins = @{ updater = @{ pubkey = $env:KAIROS_UPDATER_PUBKEY.Trim() } } } |
+              ConvertTo-Json -Depth 5 | Out-File -Encoding utf8NoBOM $updaterConfig
+          & ..\..\packaging\node_modules\.bin\tauri.cmd --version
+          & ..\..\packaging\node_modules\.bin\tauri.cmd build --ci --bundles nsis --config tauri.bundle.conf.json --config $updaterConfig -- --locked
+          if ($LASTEXITCODE -ne 0) { throw "tauri build failed with exit code $LASTEXITCODE" }
+          $bundle = Join-Path $env:GITHUB_WORKSPACE 'target\release\bundle'
+          Get-ChildItem $bundle -Recurse -File | Format-Table FullName, Length -AutoSize | Out-String -Width 300 | Write-Host
+          $setup = Get-ChildItem (Join-Path $bundle 'nsis') -Filter '*-setup.exe' | Select-Object -First 1
+          if (-not $setup) { throw "no *-setup.exe under $bundle\nsis" }
+          if (-not (Test-Path "$($setup.FullName).sig")) { throw "no signature next to $($setup.Name)" }
+          "KAIROS_SETUP=$($setup.FullName)" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+      - name: Check bundled CLI
+        shell: pwsh
+        timeout-minutes: 3
+        run: .github/scripts/check-bundle.ps1
+      - name: Write latest.json
+        shell: pwsh
+        env:
+          NOTES: ${{ inputs.notes }}
+          VERSION: ${{ needs.plan.outputs.version }}
+          TAG: ${{ needs.plan.outputs.tag }}
+        run: |
+          .github/scripts/release-manifest.ps1 -Setup $env:KAIROS_SETUP -Version $env:VERSION -Tag $env:TAG `
+              -Repository $env:GITHUB_REPOSITORY -PublicKey $env:KAIROS_UPDATER_PUBKEY -Notes "$env:NOTES" `
+              -Out latest.json
+          Get-Content latest.json | Write-Host
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kairos-release
+          path: |
+            target/release/bundle/nsis/*-setup.exe
+            target/release/bundle/nsis/*-setup.exe.sig
+            latest.json
+          if-no-files-found: error
+      # A normal release (not a draft or pre-release), so .../releases/latest/download/latest.json
+      # points at it. The tag is made on the commit this run built.
+      - name: Publish release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NOTES: ${{ inputs.notes }}
+          VERSION: ${{ needs.plan.outputs.version }}
+          TAG: ${{ needs.plan.outputs.tag }}
+        run: |
+          $notesFile = Join-Path $env:RUNNER_TEMP 'release-notes.md'
+          $text = if ([string]::IsNullOrWhiteSpace($env:NOTES)) { "Kairos $env:VERSION" } else { $env:NOTES }
+          [System.IO.File]::WriteAllText($notesFile, $text, (New-Object System.Text.UTF8Encoding $false))
+          gh release create $env:TAG --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA `
+              --title "Kairos $env:VERSION" --notes-file $notesFile --latest `
+              $env:KAIROS_SETUP "$env:KAIROS_SETUP.sig" latest.json
+          if ($LASTEXITCODE -ne 0) { throw "gh release create failed with exit code $LASTEXITCODE" }
+          Write-Host "published https://github.com/$env:GITHUB_REPOSITORY/releases/tag/$env:TAG"

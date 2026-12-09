@@ -306,6 +306,15 @@ $extra
     # Start with Windows is on by default (v2 WP5): a fresh start registers it without an error.
     if ($info.app.autostart_error) { Fail "a fresh start reported an autostart error: $($info.app.autostart_error)" }
     Note "quick-entry shortcut: active=$($info.app.shortcut_active) error='$($info.app.shortcut_error)'"
+    # Updates: supported only when CI built the app with the TAURI_UPDATER_PUBKEY variable. The
+    # automatic check runs a minute after the start and must never hold up a quit; nothing here
+    # depends on its outcome (no release yet, network), only on the endpoint answering.
+    $update = ApiGet '/api/app/update'
+    if ($null -eq $update.supported -or -not $update.state) { Fail "/api/app/update is incomplete: $($update | ConvertTo-Json -Compress)" }
+    if ($update.current -ne $info.version) { Fail "/api/app/update reports version '$($update.current)', expected '$($info.version)'" }
+    $keyBuilt = -not [string]::IsNullOrWhiteSpace($env:KAIROS_UPDATER_PUBKEY)
+    if ($update.supported -ne $keyBuilt) { Fail "update supported=$($update.supported), but the update key was $(if ($keyBuilt) { 'set' } else { 'not set' }) for the build" }
+    Note "update: $($update | ConvertTo-Json -Compress)"
 
     # Toasts need the AppUserModelID registered; the app does it at start.
     $aumid = 'HKCU:\Software\Classes\AppUserModelId\dev.kairos.app'

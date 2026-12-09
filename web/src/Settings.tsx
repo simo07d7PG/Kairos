@@ -85,7 +85,7 @@ function subOf(page: SettingsPage, info: Info | null): string {
     case "security":
       return "보호되는 위치, 명령 검토, 바뀐 파일 확인이에요.";
     case "about":
-      return "버전, 데이터 폴더, 단축키예요.";
+      return "버전과 업데이트, 데이터 폴더, 단축키예요.";
   }
 }
 
@@ -218,7 +218,7 @@ export function Settings({ info, records, initial, focusLimit = null, phone, onC
   } else if (info && page === "app") {
     body = <AppOptions info={info} onChanged={onChanged} onAuthError={onAuthError} />;
   } else if (info && page === "about") {
-    body = <About info={info} />;
+    body = <About info={info} onChanged={onChanged} onAuthError={onAuthError} />;
   }
 
   const pageView = page && (

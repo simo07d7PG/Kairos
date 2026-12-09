@@ -588,6 +588,8 @@ function Shell({ onAuthError }: { onAuthError: () => void }) {
 
   // The first run: no key and nothing said yet. One field in the middle, nothing else around it.
   const noKey = info !== null && !info.api_key;
+  // The one sign of a new version outside 설정 › 정보; the button then opens that page.
+  const updateReady = info?.update.state === "available";
   const address = info?.address || DEFAULT_ADDRESS;
   if (noKey && thread.loaded && messages.length === 0) {
     return (
@@ -621,9 +623,10 @@ function Shell({ onAuthError }: { onAuthError: () => void }) {
             <footer className="k-rail-foot">
               {spend}
               <div className="k-rail-btns">
-                <button type="button" className="k-rail-btn" onClick={() => openSettings(null)}>
+                <button type="button" className="k-rail-btn" onClick={() => openSettings(updateReady ? "about" : null)}>
                   <Icon name="gear" size={16} />
                   설정
+                  {updateReady && <small className="k-rail-note">새 버전</small>}
                 </button>
                 {themeButton}
               </div>

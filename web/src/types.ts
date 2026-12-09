@@ -100,6 +100,8 @@ export type {
   UndoItem,
   UndoRef,
   UndoView,
+  UpdateState,
+  UpdateStatus,
   Upload,
   PermissionsView,
   SpendParts,

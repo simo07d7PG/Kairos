@@ -10,7 +10,8 @@ use ts_rs::{Config, TS};
 use crate::{
     AnswerBody, AppInfo, ApprovalBody, FolderChoice, FolderRequest, HoldBody, Info, KeyBody,
     McpInfo, MessageBody, MoveBody, Notable, OpenRequest, Posted, PresenceBody, ReviewedBody,
-    SkillItem, ThreadSnapshot, ThreadWindow, VoiceInfo, WindowAction, WindowBody, WindowState,
+    SkillItem, ThreadSnapshot, ThreadWindow, UpdateState, UpdateStatus, VoiceInfo, WindowAction,
+    WindowBody, WindowState,
     address_api::{AddressBody, AddressChangeView, AddressView},
     attachments::{AttachmentInfo, Kind, Upload},
     changes::ChangedFile,
@@ -102,6 +103,8 @@ fn render() -> String {
         WindowAction::decl(&cfg),
         WindowState::decl(&cfg),
         WindowBody::decl(&cfg),
+        UpdateState::decl(&cfg),
+        UpdateStatus::decl(&cfg),
         AddressView::decl(&cfg),
         AddressChangeView::decl(&cfg),
         AddressBody::decl(&cfg),

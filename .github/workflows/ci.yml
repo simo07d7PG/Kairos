@@ -114,6 +114,10 @@ jobs:
     timeout-minutes: 40
     env:
       CARGO_INCREMENTAL: 0
+      # The public key the app checks updates with (docs/RELEASING.md), so these builds can update
+      # too. Unset, the app reports that it cannot update itself. The installer here is not signed
+      # for the updater: that needs the private key, which only release.yml gets.
+      KAIROS_UPDATER_PUBKEY: ${{ vars.TAURI_UPDATER_PUBKEY }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
