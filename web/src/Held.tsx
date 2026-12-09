@@ -65,7 +65,7 @@ function Hold({ hold, onRestore, onEmpty }: { hold: HeldView; onRestore: () => P
           className="k-btn is-small is-primary"
           onClick={() => void onRestore().then((items) => setLeft(items.filter((item) => item.skipped)))}
         >
-          <Icon name="undo" size={14} />
+          <Icon name="undo" size={16} />
           원래 자리로 되돌리기
         </button>
         <button
@@ -76,7 +76,7 @@ function Hold({ hold, onRestore, onEmpty }: { hold: HeldView; onRestore: () => P
             else setArmed(true);
           }}
         >
-          <Icon name="trash" size={14} />
+          <Icon name="trash" size={16} />
           {armed ? "영영 지워요. 한 번 더 누르세요" : "비우기"}
         </button>
       </div>
@@ -112,7 +112,6 @@ export function Held({ onAuthError }: { onAuthError: () => void }) {
 
   return (
     <section className="k-held">
-      <p className="hint">비우기는 영영 지우는 것이라 {address}만 할 수 있어요.</p>
       {error && (
         <p className="banner bad" role="alert">
           {error}
@@ -121,9 +120,9 @@ export function Held({ onAuthError }: { onAuthError: () => void }) {
       {holds === null ? (
         <LinesSkeleton rows={3} />
       ) : holds.length === 0 ? (
-        <p className="k-empty">보관함이 비어 있어요.</p>
+        <p className="k-group k-group-empty">보관함이 비어 있어요.</p>
       ) : (
-        <ul className="k-holds">
+        <ul className="k-holds k-group">
           {holds.map((hold) => (
             <Hold
               key={hold.id}
@@ -147,6 +146,7 @@ export function Held({ onAuthError }: { onAuthError: () => void }) {
           ))}
         </ul>
       )}
+      <p className="hint">비우기는 영영 지우는 것이라 {address}만 할 수 있어요.</p>
     </section>
   );
 }

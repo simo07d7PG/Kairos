@@ -86,52 +86,54 @@ export function HistoryControls({ onChanged, onAuthError }: { onChanged: () => v
     <div className="k-history-controls">
       <section className="setting-group" aria-labelledby="erase-all">
         <h3 id="erase-all">대화 기록 지우기</h3>
-        <p className="hint">
-          대화창의 말과 끝난 일의 기록을 모두 지워요. 하고 있는 일과 답을 기다리는 확인은 남겨요. 기억, 배운 방법, 일지, 약속, 쓴 돈 기록은 지우지 않아요.
-          하나만 지우려면 대화에서 그 메시지 옆의 휴지통을 누르세요.
-        </p>
-        {confirming ? (
-          <div className="k-erase-confirm" role="group" aria-label="모두 지우기 확인">
-            <p>
-              <b>대화 기록을 모두 지울까요?</b> 하루 동안은 아래 ‘지운 대화’에서 되살릴 수 있고, 그 뒤에는 영영 지워져요. Kairos도 지운 대화를 기억하지 못해요.
-            </p>
-            <div className="k-acts">
-              <button
-                type="button"
-                className="k-btn is-small is-armed"
-                disabled={busy}
-                onClick={() =>
-                  void act(async () => {
-                    await api.eraseHistory({ all: true });
-                    setConfirming(false);
-                  }, "대화 기록을 지웠어요.")
-                }
-              >
-                <Icon name="trash" size={14} />
-                모두 지우기
-              </button>
-              <button type="button" className="k-btn is-small is-quiet" onClick={() => setConfirming(false)}>
-                그만두기
-              </button>
+        <div className="k-group">
+          {confirming ? (
+            <div className="setting-row k-erase-confirm" role="group" aria-label="모두 지우기 확인">
+              <p>
+                <b>대화 기록을 모두 지울까요?</b> 하루 동안은 아래 ‘지운 대화’에서 되살릴 수 있고, 그 뒤에는 영영 지워져요. Kairos도 지운 대화를 기억하지 못해요.
+              </p>
+              <div className="k-acts">
+                <button
+                  type="button"
+                  className="k-btn is-small is-armed"
+                  disabled={busy}
+                  onClick={() =>
+                    void act(async () => {
+                      await api.eraseHistory({ all: true });
+                      setConfirming(false);
+                    }, "대화 기록을 지웠어요.")
+                  }
+                >
+                  <Icon name="trash" size={16} />
+                  모두 지우기
+                </button>
+                <button type="button" className="k-btn is-small is-quiet" onClick={() => setConfirming(false)}>
+                  그만두기
+                </button>
+              </div>
             </div>
-          </div>
-        ) : (
-          <button type="button" className="k-btn is-small" onClick={() => setConfirming(true)}>
-            <Icon name="trash" size={14} />
-            모두 지우기…
-          </button>
-        )}
+          ) : (
+            <button type="button" className="k-group-action is-bad" onClick={() => setConfirming(true)}>
+              <Icon name="trash" size={18} />
+              모두 지우기…
+            </button>
+          )}
+        </div>
         {note && (
           <p className={note.bad ? "field-error" : "hint good-text"} role={note.bad ? "alert" : "status"}>
             {note.text}
           </p>
         )}
+        <p className="hint">
+          대화창의 말과 끝난 일의 기록을 모두 지워요. 하고 있는 일과 답을 기다리는 확인은 남겨요. 기억, 배운 방법, 일지, 약속, 쓴 돈 기록은 지우지 않아요.
+          하나만 지우려면 대화에서 그 메시지 옆의 휴지통을 누르세요.
+        </p>
       </section>
 
       {erased && erased.length > 0 && (
         <section className="setting-group" aria-labelledby="erased-list">
           <h3 id="erased-list">지운 대화</h3>
-          <ul className="k-erased">
+          <ul className="k-erased k-group">
             {erased.map((item) => (
               <li key={item.id}>
                 <div>
@@ -142,7 +144,7 @@ export function HistoryControls({ onChanged, onAuthError }: { onChanged: () => v
                 </div>
                 <div className="k-acts">
                   <button type="button" className="k-btn is-small is-primary" disabled={busy} onClick={() => void act(() => api.restoreErased(item.id), "되살렸어요.")}>
-                    <Icon name="undo" size={14} />
+                    <Icon name="undo" size={16} />
                     되살리기
                   </button>
                   <EraseButton label="영영 지우기" onErase={() => void act(() => api.purgeErased(item.id), "영영 지웠어요.")} />

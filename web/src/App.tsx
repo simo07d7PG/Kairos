@@ -525,7 +525,7 @@ function Shell({ onAuthError }: { onAuthError: () => void }) {
   const spend = <SpendMeter usage={usage} info={info} onOpen={() => openSettings("budget")} />;
   const themeButton = (
     <button type="button" className="k-icon-btn" onClick={onTheme} aria-label={theme === "dark" ? "밝은 화면으로" : "어두운 화면으로"} title={theme === "dark" ? "밝은 화면으로" : "어두운 화면으로"}>
-      <Icon name={theme === "dark" ? "sun" : "moon"} size={19} />
+      <Icon name={theme === "dark" ? "sun" : "moon"} size={18} />
     </button>
   );
 
@@ -598,7 +598,7 @@ function Shell({ onAuthError }: { onAuthError: () => void }) {
           <div className="k-first-tools">
             {themeButton}
             <button type="button" className="k-icon-btn" onClick={() => openSettings(null)} aria-label="설정 열기" title="설정">
-              <Icon name="gear" size={19} />
+              <Icon name="gear" size={18} />
             </button>
           </div>
           <FirstRun info={info} onChanged={() => void refresh()} />
@@ -612,12 +612,15 @@ function Shell({ onAuthError }: { onAuthError: () => void }) {
     <AddressContext.Provider value={address}>
       <div className={`k-app is-${layout}`}>
         {phone ? (
-          <header className="k-phead">
+          <header className={`k-phead ${shown === "talk" ? "" : "is-quiet"}`}>
             <Presence presence={presence} compact />
           </header>
         ) : (
           <aside className="k-rail" aria-label="오늘">
-            <Presence presence={presence} />
+            {/* The rail's one header is 오늘; Kairos's state stays for screen readers */}
+            <div className="sr-only">
+              <Presence presence={presence} />
+            </div>
             <DayHead now={now} />
             <div className="k-rail-day">{timeline}</div>
             <footer className="k-rail-foot">
@@ -645,7 +648,7 @@ function Shell({ onAuthError }: { onAuthError: () => void }) {
                 ))}
               </nav>
               <button type="button" className="k-icon-btn" onClick={() => openSettings(null)} aria-label="설정 열기" title="설정">
-                <Icon name="gear" size={19} />
+                <Icon name="gear" size={18} />
               </button>
             </header>
           )}
@@ -672,13 +675,13 @@ function Shell({ onAuthError }: { onAuthError: () => void }) {
             <nav className="k-tabbar" aria-label="보기">
               {views.map(([id, label, icon]) => (
                 <button key={id} type="button" aria-current={shown === id ? "page" : undefined} onClick={() => setView(id)}>
-                  <Icon name={icon} size={22} />
+                  <Icon name={icon} size={24} />
                   <span>{label}</span>
                   {id === "today" && needs.length > 0 && <i className="k-tab-dot" aria-label={`확인 ${needs.length}개`} />}
                 </button>
               ))}
               <button type="button" onClick={() => openSettings(null)}>
-                <Icon name="gear" size={22} />
+                <Icon name="gear" size={24} />
                 <span>설정</span>
               </button>
             </nav>
@@ -737,7 +740,7 @@ function ToastView({ toast, onDone, onUndo }: { toast: Toast; onDone: () => void
           </button>
         )}
         <button type="button" className="k-toast-x" onClick={onDone} aria-label="알림 닫기">
-          <Icon name="x" size={14} />
+          <Icon name="x" size={16} />
         </button>
       </div>
     </div>

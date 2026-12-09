@@ -274,7 +274,7 @@ export function SkillsEditor({ info, onAuthError }: Props) {
       <div className="library-grid">
         <div className="library-list">
           <button type="button" className="secondary compact" onClick={startNew}>
-            <Icon name="plus" size={14} /> 새 스킬
+            <Icon name="plus" size={16} /> 새 스킬
           </button>
           {skills === null ? (
             <p className="hint">불러오는 중…</p>
@@ -387,7 +387,7 @@ export function SkillsEditor({ info, onAuthError }: Props) {
                   내용
                 </button>
                 <button type="button" role="tab" aria-selected={pane === "history"} className={pane === "history" ? "current" : ""} onClick={showHistory}>
-                  <Icon name="clock" size={14} /> 변경 기록
+                  <Icon name="clock" size={16} /> 변경 기록
                 </button>
               </div>
               {pane === "edit" ? (

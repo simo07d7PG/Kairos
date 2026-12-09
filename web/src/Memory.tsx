@@ -258,7 +258,7 @@ function JournalDayRow({ day, count, onAuthError }: { day: string; count: number
       <button type="button" className="k-journal-head" onClick={toggle} aria-expanded={open}>
         <span>{dayName(day)}</span>
         <small className="num">{count}건</small>
-        <Icon name="chevron" size={14} />
+        <Icon name="chevron" size={16} />
       </button>
       {open && (
         <ul className="k-journal">

@@ -135,13 +135,19 @@ export function KeyForm({ info, onChanged, variant = "page" }: Props) {
           환경 변수 <code>ANTHROPIC_API_KEY</code>의 키를 먼저 써요. 여기 저장한 키는 환경 변수를 지운 뒤에 쓰여요.
         </p>
       )}
-      <label className="field">
-        <span className="label">{info.api_key ? "새 API 키" : "Claude API 키"}</span>
-        {input}
-      </label>
-      {problem}
+      <section>
+        <div className="k-group">
+          <div className="setting-row">
+            <label className="setting-label" htmlFor="k-key-page">
+              {info.api_key ? "새 API 키" : "Claude API 키"}
+            </label>
+            {input}
+          </div>
+        </div>
+        {problem}
+        <p className="hint">Windows 자격 증명 관리자에만 저장하고 파일에는 쓰지 않아요.</p>
+      </section>
       <div className="actions">
-        <span className="hint">Windows 자격 증명 관리자에만 저장하고 파일에는 쓰지 않아요.</span>
         <span className="button-row">
           {stored && (
             <button type="button" className="danger" onClick={() => void remove()} disabled={busy}>
@@ -153,7 +159,7 @@ export function KeyForm({ info, onChanged, variant = "page" }: Props) {
               "저장하는 중…"
             ) : saved ? (
               <>
-                <Icon name="check" size={14} /> 저장했어요
+                <Icon name="check" size={16} /> 저장했어요
               </>
             ) : info.api_key ? (
               "키 바꾸기"

@@ -283,7 +283,7 @@ export function StagedChips({ attachments }: { attachments: Attachments }) {
                 </span>
               </span>
               <button type="button" className="file-remove" onClick={() => remove(item.key)} aria-label={`${item.name} 빼기`} title="빼기">
-                <Icon name="x" size={14} />
+                <Icon name="x" size={16} />
               </button>
               {item.status === "uploading" && (
                 <span className="file-progress" aria-hidden="true">

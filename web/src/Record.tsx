@@ -174,7 +174,7 @@ export function Record({
               {job && active && <StopButton onStop={() => onStop(id)} />}
               {!active && <EraseButton label="기록 지우기" onErase={() => onErase(id)} />}
               <button type="button" className="k-btn is-small" onClick={onClose}>
-                <Icon name="arrowLeft" size={14} />
+                <Icon name="arrowLeft" size={16} />
                 대화로 돌아가기
               </button>
             </div>

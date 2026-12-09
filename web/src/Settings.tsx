@@ -154,23 +154,26 @@ export function Settings({ info, records, initial, focusLimit = null, phone, onC
       {GROUPS.map((group) => (
         <div key={group.label} className="k-snav-group" role="group" aria-label={group.label}>
           <span className="k-snav-label">{group.label}</span>
-          {group.pages.map((entry) => {
-            const extra = note(entry.id);
-            return (
-              <button
-                key={entry.id}
-                type="button"
-                className="k-snav-item"
-                aria-current={!phone && page === entry.id ? "page" : undefined}
-                onClick={() => go(entry.id)}
-              >
-                <Icon name={entry.icon} size={18} />
-                <span>{entry.label}</span>
-                {extra && <small className={entry.id === "key" ? "is-turn" : "num"}>{extra}</small>}
-                {phone && <Icon name="chevron" size={16} />}
-              </button>
-            );
-          })}
+          {/* On a phone the pages read as an inset grouped list */}
+          <div className={phone ? "k-snav-items k-group" : "k-snav-items"}>
+            {group.pages.map((entry) => {
+              const extra = note(entry.id);
+              return (
+                <button
+                  key={entry.id}
+                  type="button"
+                  className="k-snav-item"
+                  aria-current={!phone && page === entry.id ? "page" : undefined}
+                  onClick={() => go(entry.id)}
+                >
+                  <Icon name={entry.icon} size={18} />
+                  <span>{entry.label}</span>
+                  {extra && <small className={entry.id === "key" ? "is-turn" : "num"}>{extra}</small>}
+                  {phone && <Icon name="chevron" size={16} />}
+                </button>
+              );
+            })}
+          </div>
         </div>
       ))}
     </nav>
@@ -277,7 +280,7 @@ export function Settings({ info, records, initial, focusLimit = null, phone, onC
 }
 
 function Records({ records, onOpen }: { records: TaskSummary[]; onOpen: (id: string) => void }) {
-  if (records.length === 0) return <p className="k-empty">예전 대화도, 끝난 일도 아직 없어요.</p>;
+  if (records.length === 0) return <p className="k-group k-group-empty">예전 대화도, 끝난 일도 아직 없어요.</p>;
   const now = new Date();
   return (
     <div className="k-records">
@@ -286,16 +289,19 @@ function Records({ records, onOpen }: { records: TaskSummary[]; onOpen: (id: str
         if (list.length === 0) return null;
         return (
           <section key={group}>
-            <h3 className="k-label">{group}</h3>
-            <ul>
+            <h3>{group}</h3>
+            <ul className="k-group">
               {list.map((task) => (
                 <li key={task.id}>
                   <button type="button" className="k-record" onClick={() => onOpen(task.id)}>
-                    <span className="k-record-title">{displayTitle(task)}</span>
-                    <small>
-                      <span className="num">{formatDateTime(task.created_at)}</span> · {task.kind === "job" ? "맡은 일" : "예전 대화"} ·{" "}
-                      {outcomeLabel(task.status)}
-                    </small>
+                    <span className="k-record-main">
+                      <span className="k-record-title">{displayTitle(task)}</span>
+                      <small>
+                        <span className="num">{formatDateTime(task.created_at)}</span> · {task.kind === "job" ? "맡은 일" : "예전 대화"} ·{" "}
+                        {outcomeLabel(task.status)}
+                      </small>
+                    </span>
+                    <Icon name="chevron" size={16} />
                   </button>
                 </li>
               ))}

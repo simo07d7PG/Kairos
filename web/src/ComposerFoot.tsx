@@ -289,7 +289,7 @@ function ModelPicker({ model, busy, onOpenSettings, onAuthError, onChanged }: Pi
         {rest.length > 0 && (
           <button type="button" role="menuitem" data-item="" tabIndex={-1} className="k-mm-more" aria-expanded={older} onClick={() => setOlder((value) => !value)}>
             {older ? "이전 모델 접기" : `이전 모델 ${rest.length}개 더 보기`}
-            <Icon name="chevron" size={14} />
+            <Icon name="chevron" size={16} />
           </button>
         )}
       </>
@@ -332,7 +332,7 @@ function ModelPicker({ model, busy, onOpenSettings, onAuthError, onChanged }: Pi
             <div className="k-mm-foot">
               {model.chosen && (
                 <button type="button" role="menuitem" data-item="" tabIndex={-1} className="k-mm-action" onClick={() => void pick(null)}>
-                  <Icon name="undo" size={15} />
+                  <Icon name="undo" size={16} />
                   <span>
                     설정한 모델로 되돌리기 <small>{model.default_name}</small>
                   </span>
@@ -349,7 +349,7 @@ function ModelPicker({ model, busy, onOpenSettings, onAuthError, onChanged }: Pi
                   onOpenSettings();
                 }}
               >
-                <Icon name="sliders" size={15} />
+                <Icon name="sliders" size={16} />
                 <span>모델과 예산 설정</span>
               </button>
             </div>

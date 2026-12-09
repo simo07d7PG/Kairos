@@ -70,7 +70,7 @@ export function Protection({ info, onChanged, onAuthError }: { info: Info; onCha
 
   const security = info.security;
   const toggle = (key: string, label: string, on: boolean, help: ReactNode) => (
-    <div className="setting-row" key={key}>
+    <div className="setting-row is-switch" key={key}>
       <label className="switch-row inline">
         <input type="checkbox" role="switch" checked={on} disabled={busy} onChange={(event) => void save({ [key]: event.target.checked })} />
         <span className="switch-name">{label}</span>
@@ -98,41 +98,46 @@ export function Protection({ info, onChanged, onAuthError }: { info: Info; onCha
       {open.length > 0 && (
         <section className="setting-group security-open" aria-label="확인이 필요한 변경">
           <h3>확인이 필요한 변경</h3>
+          <div className="k-group">
+            {open.map((change) => (
+              <div className="setting-row tamper open" key={change.id}>
+                <p className="setting-label">
+                  {change.kind_label}
+                  {change.files.length > 0 && <span className="hint"> · {change.files.slice(0, 4).join(", ")}</span>}
+                </p>
+                <ChangeActions id={change.id} canRestore={change.can_restore} onResolved={load} onAuthError={onAuthError} />
+              </div>
+            ))}
+          </div>
           <p className="hint">명령이 저를 거치지 않고 바꾼 파일이에요. 정해 주실 때까지 그 파일은 믿지 않아요.</p>
-          {open.map((change) => (
-            <div className="card tamper open" key={change.id}>
-              <h2>
-                {change.kind_label}
-                {change.files.length > 0 && <span className="hint"> · {change.files.slice(0, 4).join(", ")}</span>}
-              </h2>
-              <ChangeActions id={change.id} canRestore={change.can_restore} onResolved={load} onAuthError={onAuthError} />
-            </div>
-          ))}
         </section>
       )}
 
       <section className="setting-group" aria-label="접근 토큰">
         <h3>접근 토큰</h3>
-        <dl className="facts">
-          <dt>방식</dt>
-          <dd>
-            {security.token.mode === "memory"
-              ? `실행할 때마다 새로 만들어 메모리에만 둬요${security.token.env_override ? " (환경 변수로 지정됨)" : ""}`
-              : "토큰 파일을 데이터 폴더에 둬요 (kairos serve가 알려 주는 링크용)"}
-          </dd>
-          <dt>승인 보호</dt>
-          <dd>
-            {security.token.guard
-              ? "승인이나 설정 변경 같은 요청에는 디스크에 쓰지 않는 두 번째 비밀값도 필요해요. 터미널이 알려 준 링크로 연 화면에서만 보낼 수 있어요."
-              : "토큰 하나로 충분해요. 토큰이 디스크에 없어서 명령이 읽을 수 없어요."}
-          </dd>
+        <dl className="facts k-group">
+          <div className="fact-row">
+            <dt>방식</dt>
+            <dd>
+              {security.token.mode === "memory"
+                ? `실행할 때마다 새로 만들어 메모리에만 둬요${security.token.env_override ? " (환경 변수로 지정됨)" : ""}`
+                : "토큰 파일을 데이터 폴더에 둬요 (kairos serve가 알려 주는 링크용)"}
+            </dd>
+          </div>
+          <div className="fact-row">
+            <dt>승인 보호</dt>
+            <dd>
+              {security.token.guard
+                ? "승인이나 설정 변경 같은 요청에는 디스크에 쓰지 않는 두 번째 비밀값도 필요해요. 터미널이 알려 준 링크로 연 화면에서만 보낼 수 있어요."
+                : "토큰 하나로 충분해요. 토큰이 디스크에 없어서 명령이 읽을 수 없어요."}
+            </dd>
+          </div>
         </dl>
       </section>
 
       <section className="setting-group" aria-label="보호되는 위치">
         <h3>보호되는 위치</h3>
-        <p className="hint">이 위치를 건드리는 명령과 파일 편집은 늘 먼저 여쭤보고, 허락해 두신 것이 있어도 그냥 넘어가지 않아요.</p>
-        <dl className="facts">
+        <dl className="facts k-group">
           {(view?.locations ?? []).map((location) => (
             <div className="fact-row" key={location.label}>
               <dt>{location.label}</dt>
@@ -142,31 +147,35 @@ export function Protection({ info, onChanged, onAuthError }: { info: Info; onCha
             </div>
           ))}
         </dl>
-        <p className="hint">허락, 약속, 설정 파일, 스킬, 기억은 명령이 실행된 뒤 바뀌었는지 비교해요.</p>
+        <p className="hint">
+          이 위치를 건드리는 명령과 파일 편집은 늘 먼저 여쭤보고, 허락해 두신 것이 있어도 그냥 넘어가지 않아요. 허락, 약속, 설정 파일, 스킬, 기억은 명령이 실행된 뒤 바뀌었는지 비교해요.
+        </p>
       </section>
 
       <section className="setting-group" aria-label="명령 검토">
         <h3>명령 검토</h3>
-        <div className="setting-row">
-          <label className="setting-label" htmlFor="classifier-mode">
-            판별 방식
-          </label>
-          <select id="classifier-mode" className="setting-control" value={security.classifier} disabled={busy} onChange={(event) => void save({ "policy.classifier": event.target.value })}>
-            <option value="extended">확장 (인라인 코드, 인코딩, 스크립트, 난독화까지 읽음)</option>
-            <option value="basic">기본 (알려진 명령어와 문구만)</option>
-          </select>
-          <p className="hint">확장 방식도 보안 경계는 아니에요. 읽을 수 없는 코드는 안전하다고 보지 않고 여쭤봐요.</p>
+        <div className="k-group">
+          <div className="setting-row is-inline">
+            <label className="setting-label" htmlFor="classifier-mode">
+              판별 방식
+            </label>
+            <select id="classifier-mode" className="k-select" value={security.classifier} disabled={busy} onChange={(event) => void save({ "policy.classifier": event.target.value })}>
+              <option value="extended">확장 (인라인 코드, 인코딩, 스크립트, 난독화까지 읽음)</option>
+              <option value="basic">기본 (알려진 명령어와 문구만)</option>
+            </select>
+            <p className="hint">확장 방식도 보안 경계는 아니에요. 읽을 수 없는 코드는 안전하다고 보지 않고 여쭤봐요.</p>
+          </div>
+          {toggle("policy.protect_state", "Kairos 자체 상태 보호", security.protect_state, "데이터 폴더, 설정 파일, 접근 토큰, 로컬 API 주소를 건드리는 명령은 늘 여쭤봐요.")}
+          {toggle("policy.tamper_check", "변경 감지", security.tamper_check, "명령이 실행된 뒤 허락·약속·설정·스킬·기억이 몰래 바뀌었는지 비교하고, 바뀌면 알려 드려요.")}
         </div>
-        {toggle("policy.protect_state", "Kairos 자체 상태 보호", security.protect_state, "데이터 폴더, 설정 파일, 접근 토큰, 로컬 API 주소를 건드리는 명령은 늘 여쭤봐요.")}
-        {toggle("policy.tamper_check", "변경 감지", security.tamper_check, "명령이 실행된 뒤 허락·약속·설정·스킬·기억이 몰래 바뀌었는지 비교하고, 바뀌면 알려 드려요.")}
       </section>
 
       <section className="setting-group" aria-label="최근 변경 감지">
         <h3>최근 변경 감지</h3>
         {events.length === 0 ? (
-          <p className="hint">아직 찾은 변경이 없어요.</p>
+          <p className="k-group k-group-empty">아직 찾은 변경이 없어요.</p>
         ) : (
-          <ul className="security-events">
+          <ul className="security-events k-group">
             {events.map((event, index) => {
               const isOpen = event.event === "tamper" && event.id !== null && open.some((change) => change.id === event.id);
               return (

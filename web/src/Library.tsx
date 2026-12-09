@@ -174,7 +174,7 @@ export function HistoryPanel({
                   disabled={busy}
                   onClick={() => onRestore(entry.version ?? "")}
                 >
-                  <Icon name="undo" size={14} /> 이 버전으로 되돌리기
+                  <Icon name="undo" size={16} /> 이 버전으로 되돌리기
                 </button>
               </div>
             )}

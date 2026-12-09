@@ -38,7 +38,7 @@ export function CopyButton({ text, label = "복사", className = "copy-button" }
   }
   return (
     <button type="button" className={className} onClick={() => void copy()} aria-label={`${label}하기`}>
-      <Icon name={state === "done" ? "check" : "copy"} size={14} />
+      <Icon name={state === "done" ? "check" : "copy"} size={16} />
       <span>{state === "done" ? "복사됨" : state === "failed" ? "복사 실패" : label}</span>
     </button>
   );

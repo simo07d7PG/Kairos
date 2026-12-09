@@ -306,7 +306,7 @@ export function ConnectionDialog({ preset, secretsSupported, onSaved, onAuthErro
           })}
           <div className="var-actions">
             <button type="button" className="secondary compact" onClick={() => setRows([...rows, newRow()])}>
-              <Icon name="plus" size={14} /> {kind === "stdio" ? "환경 변수 추가" : "헤더 추가"}
+              <Icon name="plus" size={16} /> {kind === "stdio" ? "환경 변수 추가" : "헤더 추가"}
             </button>
           </div>
           <span className="hint">

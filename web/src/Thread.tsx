@@ -213,7 +213,7 @@ export function Thread({
       shownDay = day;
       nodes.push(
         <p key={`day-${message.key}`} className="k-day" role="separator">
-          <Icon name="today" size={15} />
+          <Icon name="today" size={16} />
           {dayLabel(message.at, now)}
         </p>,
       );
@@ -404,7 +404,7 @@ export function Thread({
           <p className="k-owner-text">{words.text}</p>
         </div>
         <p className="k-owner-note">
-          <Icon name={words.failed ? "x" : "clock"} size={13} />
+          <Icon name={words.failed ? "x" : "clock"} size={16} />
           <span>{words.failed ? `보내지 못했어요: ${words.failed}` : "연결되면 바로 보낼게요"}</span>
           {words.failed && onRetryQueued && (
             <button type="button" className="k-link" onClick={() => onRetryQueued(words.id)}>
@@ -564,7 +564,7 @@ function PromiseMessage({ message, kept, onCancel }: { message: PromiseItem; kep
   };
   return (
     <p className="k-jobline">
-      <Icon name="clock" size={14} />
+      <Icon name="clock" size={16} />
       <span>
         {line[message.action] ?? "약속이 바뀌었어요"}: ‘{message.what}’
         {message.action !== "cancelled" && message.action !== "kept" && when ? ` · ${when}` : ""}
@@ -586,7 +586,7 @@ function ReturnedLine({ message }: { message: Extract<Message, { kind: "returned
   if (message.newFiles > 0) causes.push(`새 파일 ${message.newFiles}`);
   return (
     <p className="k-returned" role="note">
-      <Icon name="today" size={14} />
+      <Icon name="today" size={16} />
       <span>
         다시 오셨어요 · <span className="num">{causes.join(" · ")}</span>
       </span>
@@ -616,7 +616,7 @@ function RememberedMessage({ message, onCancel }: { message: Remembered; onCance
     const line: Record<string, string> = { cancelled: "기억을 취소하셨어요", edited: "기억을 고치셨어요", forgotten: "기억에서 지우셨어요" };
     return (
       <p className="k-jobline">
-        <Icon name="bookmark" size={14} />
+        <Icon name="bookmark" size={16} />
         <span>
           {line[message.action] ?? "기억이 바뀌었어요"}: ‘{message.text}’
         </span>
@@ -656,7 +656,7 @@ function RememberedMessage({ message, onCancel }: { message: Remembered; onCance
 function ModelLine({ message }: { message: Extract<Message, { kind: "model" }> }) {
   return (
     <p className="k-jobline">
-      <Icon name="cpu" size={14} />
+      <Icon name="cpu" size={16} />
       <span>
         {message.chosen
           ? `이 대화의 모델을 ${message.name}${particle(message.name, "으로/로")} 바꾸셨어요`
@@ -673,7 +673,7 @@ type Addressed = Extract<Message, { kind: "addressed" }>;
 function AddressedLine({ message }: { message: Addressed }) {
   return (
     <p className="k-jobline">
-      <Icon name="talk" size={14} />
+      <Icon name="talk" size={16} />
       <span>
         부르는 말을 ‘{message.after}’{particle(message.after, "으로/로")} 바꾸셨어요
       </span>
@@ -716,7 +716,7 @@ function ProposalCard({ message, onAnswer }: { message: Extract<Message, { kind:
   if (message.answer) {
     return (
       <p className="k-jobline">
-        <Icon name="bookmark" size={14} />
+        <Icon name="bookmark" size={16} />
         <span>
           {message.answer.accepted ? "맞다고 하셔서 적어 뒀어요" : "틀렸다고 하셔서 적지 않았어요"}: ‘{message.text}’
         </span>
@@ -747,7 +747,7 @@ function SkillDraftCard({ message, onAnswer }: { message: Extract<Message, { kin
   if (message.answer !== null) {
     return (
       <p className="k-jobline">
-        <Icon name="bookmark" size={14} />
+        <Icon name="bookmark" size={16} />
         <span>
           {message.answer ? "배운 방법으로 저장했어요" : "저장하지 않았어요"}: ‘{message.description}’
         </span>
@@ -835,7 +835,7 @@ function OfferCard({ message, onConnect }: { message: Extract<Message, { kind: "
   if (later) {
     return (
       <p className="k-jobline">
-        <Icon name="plug" size={14} />
+        <Icon name="plug" size={16} />
         <span>{text.title} 연결은 나중에 설정 › 연결에서 할 수 있어요.</span>
       </p>
     );
@@ -1020,7 +1020,7 @@ export function HowItWent({ live, count, children }: { live: boolean; count: num
       <button type="button" className="k-how-toggle" aria-expanded={open} onClick={() => setOpen((value) => !value)}>
         <span>{live ? "어떻게 하고 있는지" : "어떻게 했는지"}</span>
         {count > 0 && <span className="k-how-count num">{count}단계</span>}
-        <Icon name="chevron" size={14} />
+        <Icon name="chevron" size={16} />
       </button>
       {open && <div className="k-how-body">{children}</div>}
     </div>
@@ -1058,13 +1058,15 @@ function JobCard({
   onMove: (by: number) => void;
 }) {
   const ended = !line && report;
-  const state = line ? line.doing : report ? outcomeLabel(report.status) : "끝났어요";
   const status = line?.view.status ?? null;
   const plan = line?.view.plan ?? [];
   const progress = line?.progress && line.progress.total > 0 ? line.progress : null;
-  // The chip says where the job is while it lasts; once it ended the report card says the rest.
+  // The head says where the job is while it lasts, and how it ended once it did (the report
+  // card says the rest).
   const chip: { label: string; tone: Tone } = !line
-    ? { label: "일을 맡았어요", tone: "neutral" }
+    ? report
+      ? { label: outcomeLabel(report.status), tone: OUTCOME_TONE[outcomeOf(report.status)] === "bad" ? "bad" : "neutral" }
+      : { label: "일을 맡았어요", tone: "neutral" }
     : status === "running" && !line.view.pausing
       ? { label: "하는 중", tone: "brand" }
       : line.waiting
@@ -1072,8 +1074,9 @@ function JobCard({
         : status === "queued"
           ? { label: "차례를 기다려요", tone: "neutral" }
           : { label: line.paused ? "쉬는 중" : "곧 쉬어요", tone: "neutral" };
-  // With a checklist the running step is in the list; the state line stays for anything else.
-  const showState = !line || plan.length === 0 || status !== "running" || line.view.pausing;
+  // The state line only says what the head does not: the step at work when there is no
+  // checklist, or what pausing means. Waiting, queued and ended are said once, in the head.
+  const showState = !!line && !line.waiting && status !== "queued" && (status !== "running" || plan.length === 0 || line.view.pausing);
   return (
     <section id={jobAnchor(message.job)} className={`k-card k-jobcard ${line ? (status === "queued" ? "is-queued" : line.waiting ? "is-active is-waiting" : "is-active") : ended ? `is-${outcomeOf(report.status)}` : ""}`} aria-label="맡은 일">
       <CardHead
@@ -1084,15 +1087,10 @@ function JobCard({
         at={message.at}
       />
       {line && plan.length > 0 && <StepChecklist steps={plan} live={status === "running" && !line.waiting} />}
-      {showState && (
+      {showState && line && (
         <p className="k-jobcard-state">
-          {line && status !== "queued" && !line.waiting && <span className="k-pulse" aria-hidden="true" />}
-          <span>{state}</span>
-          {progress && plan.length === 0 && (
-            <b className="num">
-              {progress.finished}/{progress.total}
-            </b>
-          )}
+          <span className="k-pulse" aria-hidden="true" />
+          <span>{line.doing}</span>
         </p>
       )}
       <div className="k-acts">
@@ -1119,7 +1117,7 @@ export function StepChecklist({ steps, live }: { steps: PlanStep[]; live: boolea
       {hidden > 0 && (
         <li className="is-done is-fold">
           <span className="k-stepsl-mark" aria-hidden="true">
-            <Icon name="check" size={11} />
+            <Icon name="check" size={16} />
           </span>
           <button type="button" className="k-link" onClick={() => setAll(true)}>
             끝난 단계 <span className="num">{hidden}</span>개
@@ -1132,7 +1130,7 @@ export function StepChecklist({ steps, live }: { steps: PlanStep[]; live: boolea
           <li key={hidden + index} className={state}>
             {step.status === "done" ? (
               <span className="k-stepsl-mark" role="img" aria-label="끝남">
-                <Icon name="check" size={11} />
+                <Icon name="check" size={16} />
               </span>
             ) : step.status === "in_progress" ? (
               <i className={`k-spin ${live ? "" : "is-still"}`} role="img" aria-label="하는 중" />
@@ -1170,11 +1168,11 @@ export function JobControls({
   const control = (icon: "play" | "pause", label: string, onClick: () => void, title?: string) =>
     compact ? (
       <button type="button" className="k-icon-btn is-small" onClick={onClick} aria-label={label} title={title ?? label}>
-        <Icon name={icon} size={15} />
+        <Icon name={icon} size={16} />
       </button>
     ) : (
       <button type="button" className="k-btn is-small" onClick={onClick} title={title}>
-        <Icon name={icon} size={14} />
+        <Icon name={icon} size={16} />
         {label}
       </button>
     );
@@ -1188,10 +1186,10 @@ export function JobControls({
     return (
       <>
         <button type="button" className="k-icon-btn is-small" onClick={() => onMove(-1)} aria-label="앞으로" title="차례를 앞으로">
-          <Icon name="arrowUp" size={15} />
+          <Icon name="arrowUp" size={16} />
         </button>
         <button type="button" className="k-icon-btn is-small" onClick={() => onMove(1)} aria-label="뒤로" title="차례를 뒤로">
-          <Icon name="arrowDown" size={15} />
+          <Icon name="arrowDown" size={16} />
         </button>
         {control("pause", "쉬기", onPause, "차례에서 잠시 빼 둬요")}
       </>
@@ -1239,7 +1237,7 @@ export function StopButton({ onStop, label = "멈추기", compact = false }: { o
         } else setArmed(true);
       }}
     >
-      <Icon name="stop" size={14} />
+      <Icon name="stop" size={16} />
       {armed ? "한 번 더 누르면 멈춰요" : compact ? null : label}
     </button>
   );
@@ -1281,7 +1279,7 @@ function QuestionMessage({
       <div className="k-acts">
         {replying ? (
           <span className="k-hint-inline">
-            <Icon name="arrowDown" size={14} />
+            <Icon name="arrowDown" size={16} />
             아래 입력창에 쓰시면 답이 돼요
           </span>
         ) : (
@@ -1528,7 +1526,7 @@ function ReportMessage({
         )}
         {canReview && (
           <button type="button" className="k-btn is-small" onClick={onReviewed}>
-            <Icon name="check" size={14} />
+            <Icon name="check" size={16} />
             확인했어요
           </button>
         )}

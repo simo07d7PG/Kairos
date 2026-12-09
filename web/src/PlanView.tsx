@@ -10,7 +10,7 @@ function StatusMark({ status }: { status: PlanStep["status"] }) {
     case "done":
       return (
         <span className="plan-mark done" role="img" aria-label="완료">
-          <Icon name="check" size={12} />
+          <Icon name="check" size={16} />
         </span>
       );
     case "in_progress":
@@ -51,7 +51,7 @@ export function PlanPinned({ steps }: { steps: PlanStep[] }) {
     <section className={`plan-pin ${open ? "open" : ""}`} aria-label="진행 계획">
       <button type="button" className="plan-head" aria-expanded={open} onClick={() => setOpen((value) => !value)}>
         <span className="chev">
-          <Icon name="chevron" size={14} />
+          <Icon name="chevron" size={16} />
         </span>
         <span className="plan-title">진행 계획</span>
         <span className="plan-count">{progressLabel(progress)}</span>
@@ -79,9 +79,9 @@ export function PlanSummary({ steps }: { steps: PlanStep[] }) {
     <details className="plan-summary">
       <summary>
         <span className="chev">
-          <Icon name="chevron" size={14} />
+          <Icon name="chevron" size={16} />
         </span>
-        <Icon name="list" size={15} />
+        <Icon name="list" size={16} />
         <span className="plan-title">진행 계획</span>
         <span className={`plan-count ${progress.complete ? "complete" : ""}`}>
           {progress.complete ? "모두 완료" : `${progressLabel(progress)} 완료`}

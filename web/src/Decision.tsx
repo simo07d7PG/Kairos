@@ -282,7 +282,7 @@ export function DecisionCard({
       <p className="k-ask-text">{approvalSentences(message).join(". ")}.</p>
       {effect && (
         <p className="k-effect">
-          <Icon name={message.effect === "reversible" || message.effect === "own" ? "check" : "shield"} size={14} />
+          <Icon name={message.effect === "reversible" || message.effect === "own" ? "check" : "shield"} size={16} />
           {effect}
         </p>
       )}

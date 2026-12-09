@@ -53,37 +53,47 @@ export function About({ info, onChanged, onAuthError }: Props) {
     <>
       <section>
         <h3>Kairos</h3>
-        <dl className="facts">
-          <dt>버전</dt>
-          <dd>{info.version}</dd>
-          <dt>빌드</dt>
-          <dd>
-            {build.commit ? <code>{build.commit}</code> : "커밋 정보 없음"} · {build.date}
-          </dd>
-          <dt>데이터 폴더</dt>
-          <dd>{info.data_dir}</dd>
+        <dl className="facts k-group">
+          <div className="fact-row">
+            <dt>버전</dt>
+            <dd className="num">{info.version}</dd>
+          </div>
+          <div className="fact-row">
+            <dt>빌드</dt>
+            <dd>
+              {build.commit ? <code>{build.commit}</code> : "커밋 정보 없음"} · {build.date}
+            </dd>
+          </div>
+          <div className="fact-row">
+            <dt>데이터 폴더</dt>
+            <dd>{info.data_dir}</dd>
+          </div>
         </dl>
         <p className="hint">대화, 기록, 기억, 배운 방법이 여기 있어요. 프로그램을 지워도 남아요.</p>
       </section>
       <Updates initial={info.update} desktop={info.app.host === "desktop"} onChanged={onChanged} onAuthError={onAuthError} />
       <section>
         <h3>단축키</h3>
-        <dl className="facts">
-          <dt>보내기</dt>
-          <dd>
-            <kbd>Enter</kbd> (줄 바꿈은 <kbd>Shift</kbd> + <kbd>Enter</kbd>)
-          </dd>
-          <dt>닫기</dt>
-          <dd>
-            <kbd>Esc</kbd>
-          </dd>
+        <dl className="facts k-group">
+          <div className="fact-row">
+            <dt>보내기</dt>
+            <dd>
+              <kbd>Enter</kbd> (줄 바꿈은 <kbd>Shift</kbd> + <kbd>Enter</kbd>)
+            </dd>
+          </div>
+          <div className="fact-row">
+            <dt>닫기</dt>
+            <dd>
+              <kbd>Esc</kbd>
+            </dd>
+          </div>
           {info.desktop && (
-            <>
+            <div className="fact-row">
               <dt>화면 조작 중단</dt>
               <dd>
                 <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>Esc</kbd>
               </dd>
-            </>
+            </div>
           )}
         </dl>
       </section>
@@ -149,7 +159,7 @@ function Updates({ initial, desktop, onChanged, onAuthError }: { initial: Update
     return (
       <section aria-labelledby="about-update">
         <h3 id="about-update">업데이트</h3>
-        <p className="hint">
+        <p className="k-group k-group-empty">
           {desktop ? "이 빌드는 앱 안에서 업데이트할 수 없어요." : "브라우저로 열었을 때는 앱 안에서 업데이트할 수 없어요."}{" "}
           <a href={RELEASES} target="_blank" rel="noreferrer">
             릴리스 페이지
@@ -166,39 +176,43 @@ function Updates({ initial, desktop, onChanged, onAuthError }: { initial: Update
   return (
     <section aria-labelledby="about-update">
       <h3 id="about-update">업데이트</h3>
-      <p className="k-update-line" role="status">
-        {updateLine(status)}
-      </p>
-      {aside && <p className="hint">{aside}</p>}
-      {available && status.notes && <p className="k-update-notes">{status.notes}</p>}
-      {available && <p className="hint">설치하는 동안 Kairos가 잠시 닫혔다가 다시 열려요. 맡기신 일은 그대로 남아요.</p>}
-      <div className="button-row k-update-actions">
-        {(available || status.state === "downloading" || status.state === "installing") && (
-          <button type="button" className="primary" disabled={!available || sending} onClick={() => void send(api.installUpdate)}>
-            설치하고 다시 시작
-          </button>
-        )}
-        <button type="button" className="secondary" disabled={moving || sending} onClick={() => void send(api.checkUpdate)}>
-          업데이트 확인
-        </button>
-      </div>
-      {refusal && (
-        <p className="field-error" role="alert">
-          {refusal}
-        </p>
-      )}
-      <div className="setting-row">
-        <label className="switch-row inline">
-          <input
-            type="checkbox"
-            role="switch"
-            checked={status.auto_check}
-            disabled={sending}
-            onChange={(event) => void setAuto(event.target.checked)}
-          />
-          <span className="switch-name">자동으로 확인</span>
-        </label>
-        <p className="hint">켜 두면 시작하고 1분 뒤, 그 뒤로 하루에 한 번 확인해요. 설치는 누르실 때만 해요.</p>
+      <div className="k-group">
+        <div className="setting-row">
+          <p className="k-update-line" role="status">
+            {updateLine(status)}
+          </p>
+          {aside && <p className="hint">{aside}</p>}
+          {available && status.notes && <p className="k-update-notes">{status.notes}</p>}
+          {available && <p className="hint">설치하는 동안 Kairos가 잠시 닫혔다가 다시 열려요. 맡기신 일은 그대로 남아요.</p>}
+          <div className="button-row k-update-actions">
+            {(available || status.state === "downloading" || status.state === "installing") && (
+              <button type="button" className="primary" disabled={!available || sending} onClick={() => void send(api.installUpdate)}>
+                설치하고 다시 시작
+              </button>
+            )}
+            <button type="button" className="secondary" disabled={moving || sending} onClick={() => void send(api.checkUpdate)}>
+              업데이트 확인
+            </button>
+          </div>
+          {refusal && (
+            <p className="field-error" role="alert">
+              {refusal}
+            </p>
+          )}
+        </div>
+        <div className="setting-row is-switch">
+          <label className="switch-row inline">
+            <input
+              type="checkbox"
+              role="switch"
+              checked={status.auto_check}
+              disabled={sending}
+              onChange={(event) => void setAuto(event.target.checked)}
+            />
+            <span className="switch-name">자동으로 확인</span>
+          </label>
+          <p className="hint">켜 두면 시작하고 1분 뒤, 그 뒤로 하루에 한 번 확인해요. 설치는 누르실 때만 해요.</p>
+        </div>
       </div>
     </section>
   );

@@ -119,63 +119,65 @@ function AddressSetting({ onChanged, onAuthError }: { onChanged: () => void; onA
   return (
     <section className="setting-group" aria-labelledby="app-address">
       <h3 id="app-address">부르는 말</h3>
-      <p className="hint">Kairos가 대화와 화면에서 부르는 말이에요. 대화에서 “앞으로 호영님이라고 불러줘”라고 하셔도 바꿔요.</p>
-      <form className="setting-row k-address-row" onSubmit={submit}>
-        <div className="setting-control k-address-control">
-          <input
-            type="text"
-            value={draft}
-            maxLength={view.max_chars}
-            aria-label="부르는 말"
-            aria-invalid={error ? true : undefined}
-            disabled={busy}
-            onChange={(event) => {
-              setDraft(event.target.value);
-              setSaved(false);
-            }}
-          />
-          <button type="submit" className="primary" disabled={busy || !changed}>
-            저장
-          </button>
-        </div>
-        {error ? (
-          <p className="field-error" role="alert">
-            {error}
-          </p>
-        ) : (
-          <p className="hint k-address-preview">
-            {saved && !changed ? <span className="good-text">저장했어요. </span> : null}
-            예: “{shown}, 맡기신 일을 마쳤어요. {josa(shown, "이/가")} 보실 차례예요.”
-          </p>
+      <div className="k-group">
+        <form className="setting-row k-address-row" onSubmit={submit}>
+          <div className="setting-control k-address-control">
+            <input
+              type="text"
+              value={draft}
+              maxLength={view.max_chars}
+              aria-label="부르는 말"
+              aria-invalid={error ? true : undefined}
+              disabled={busy}
+              onChange={(event) => {
+                setDraft(event.target.value);
+                setSaved(false);
+              }}
+            />
+            <button type="submit" className="primary" disabled={busy || !changed}>
+              저장
+            </button>
+          </div>
+          {error ? (
+            <p className="field-error" role="alert">
+              {error}
+            </p>
+          ) : (
+            <p className="hint k-address-preview">
+              {saved && !changed ? <span className="good-text">저장했어요. </span> : null}
+              예: “{shown}, 맡기신 일을 마쳤어요. {josa(shown, "이/가")} 보실 차례예요.”
+            </p>
+          )}
+          {view.address !== view.default && (
+            <button type="button" className="link" disabled={busy} onClick={() => void change(view.default)}>
+              기본값으로 ({view.default})
+            </button>
+          )}
+        </form>
+        {view.history.length > 0 && (
+          <div className="setting-row">
+            <span className="setting-label">바뀐 기록</span>
+            <ul className="k-address-history">
+              {view.history.slice(0, ADDRESS_HISTORY_SHOWN).map((item, index) => (
+                <li key={`${item.at}-${index}`}>
+                  <span>
+                    ‘{item.before}’ → ‘{item.after}’
+                  </span>
+                  <small>
+                    <span className="num">{formatDateTime(item.at)}</span> · {item.by === "kairos" ? "말씀하셔서 Kairos가 바꿈" : "직접 바꿈"}
+                  </small>
+                  {index === 0 && item.after === view.address && (
+                    <button type="button" className="link" disabled={busy} onClick={() => void change(item.before)}>
+                      되돌리기
+                    </button>
+                  )}
+                </li>
+              ))}
+            </ul>
+          </div>
         )}
-        {view.address !== view.default && (
-          <button type="button" className="link" disabled={busy} onClick={() => void change(view.default)}>
-            기본값으로 ({view.default})
-          </button>
-        )}
-      </form>
-      {view.history.length > 0 && (
-        <div className="setting-row">
-          <span className="setting-label">바뀐 기록</span>
-          <ul className="k-address-history">
-            {view.history.slice(0, ADDRESS_HISTORY_SHOWN).map((item, index) => (
-              <li key={`${item.at}-${index}`}>
-                <span>
-                  ‘{item.before}’ → ‘{item.after}’
-                </span>
-                <small>
-                  <span className="num">{formatDateTime(item.at)}</span> · {item.by === "kairos" ? "말씀하셔서 Kairos가 바꿈" : "직접 바꿈"}
-                </small>
-                {index === 0 && item.after === view.address && (
-                  <button type="button" className="link" disabled={busy} onClick={() => void change(item.before)}>
-                    되돌리기
-                  </button>
-                )}
-              </li>
-            ))}
-          </ul>
-        </div>
-      )}
+      </div>
+      <p className="hint k-group-foot">Kairos가 대화와 화면에서 부르는 말이에요. 대화에서 “앞으로 호영님이라고 불러줘”라고 하셔도 바꿔요.</p>
     </section>
   );
 }
@@ -263,7 +265,7 @@ export function AppOptions({ info, onChanged, onAuthError }: { info: Info; onCha
   const quiet = text("notifications.quiet_hours");
   const quietOn = quiet !== "";
   const toggle = (key: string, label: string, help: ReactNode, disabled = false) => (
-    <div className="setting-row" key={key}>
+    <div className="setting-row is-switch" key={key}>
       <label className="switch-row inline">
         <input
           type="checkbox"
@@ -336,129 +338,130 @@ export function AppOptions({ info, onChanged, onAuthError }: { info: Info; onCha
 
       <section className="setting-group" aria-labelledby="app-window">
         <h3 id="app-window">창과 시작</h3>
-        {toggle(
-          "app.close_to_tray",
-          "닫을 때 트레이로",
-          app.tray
-            ? "창을 닫아도 Kairos는 트레이에서 계속 실행되고 일도 이어져요. 끄면 창을 닫을 때 종료해요."
-            : desktop
-              ? "이 PC에서는 트레이 아이콘을 만들지 못해 창을 닫으면 종료해요."
-              : "앱에서만 쓸 수 있어요.",
-          !app.tray,
-        )}
-        {toggle(
-          "app.autostart",
-          "Windows를 시작할 때 자동으로 시작",
-          app.autostart
-            ? "로그인하면 창 없이 트레이에서 시작해요."
-            : desktop
-              ? "이 PC에서는 쓸 수 없어요 (Windows에서만 지원)."
-              : "앱에서만 쓸 수 있어요.",
-          !app.autostart,
-        )}
-        {app.autostart && app.autostart_error && <p className="field-error">{app.autostart_error}</p>}
-        {app.autostart && flag("app.autostart") && !app.autostart_active && !app.autostart_error && (
-          <p className="hint">저장했지만 아직 등록되지 않았어요. 앱을 다시 시작해 보세요.</p>
-        )}
-        {desktop && (
-          <div className="setting-row">
-            <div className="setting-head">
+        <div className="k-group">
+          {toggle(
+            "app.close_to_tray",
+            "닫을 때 트레이로",
+            app.tray
+              ? "창을 닫아도 Kairos는 트레이에서 계속 실행되고 일도 이어져요. 끄면 창을 닫을 때 종료해요."
+              : desktop
+                ? "이 PC에서는 트레이 아이콘을 만들지 못해 창을 닫으면 종료해요."
+                : "앱에서만 쓸 수 있어요.",
+            !app.tray,
+          )}
+          {toggle(
+            "app.autostart",
+            "Windows를 시작할 때 자동으로 시작",
+            app.autostart
+              ? "로그인하면 창 없이 트레이에서 시작해요."
+              : desktop
+                ? "이 PC에서는 쓸 수 없어요 (Windows에서만 지원)."
+                : "앱에서만 쓸 수 있어요.",
+            !app.autostart,
+          )}
+          {desktop && (
+            <div className="setting-row is-inline">
               <span className="setting-label">Kairos 종료</span>
+              <button
+                type="button"
+                className="secondary"
+                onClick={() => {
+                  if (window.confirm("Kairos를 종료할까요? 진행 중인 업무는 멈추고, 다시 시작한 뒤 이어서 진행할 수 있어요.")) {
+                    api.quitApp().catch(() => undefined);
+                  }
+                }}
+              >
+                지금 종료
+              </button>
             </div>
-            <button
-              type="button"
-              className="secondary"
-              onClick={() => {
-                if (window.confirm("Kairos를 종료할까요? 진행 중인 업무는 멈추고, 다시 시작한 뒤 이어서 진행할 수 있어요.")) {
-                  api.quitApp().catch(() => undefined);
-                }
-              }}
-            >
-              지금 종료
-            </button>
-          </div>
+          )}
+        </div>
+        {app.autostart && app.autostart_error && <p className="field-error k-group-foot">{app.autostart_error}</p>}
+        {app.autostart && flag("app.autostart") && !app.autostart_active && !app.autostart_error && (
+          <p className="hint k-group-foot">저장했지만 아직 등록되지 않았어요. 앱을 다시 시작해 보세요.</p>
         )}
       </section>
 
       <section className="setting-group" aria-labelledby="app-quick">
         <h3 id="app-quick">빠른 입력</h3>
-        <div className="setting-row">
-          <div className="setting-head">
-            <span className="setting-label" id="shortcut-label">
-              단축키
-            </span>
+        <div className="k-group">
+          <div className="setting-row">
+            <div className="setting-head">
+              <span className="setting-label" id="shortcut-label">
+                단축키
+              </span>
+            </div>
+            {app.quick_entry ? (
+              <>
+                <div className="setting-control shortcut-control">
+                  <button
+                    type="button"
+                    className={`shortcut-field ${capturing ? "capturing" : ""} ${capturing && candidate ? "has-candidate" : ""}`}
+                    aria-labelledby="shortcut-label"
+                    onClick={() => setCapturing(true)}
+                    onKeyDown={capturing ? onCaptureKey : undefined}
+                    onBlur={() => {
+                      setCapturing(false);
+                      setCandidate(null);
+                    }}
+                    disabled={busy}
+                  >
+                    {capturing ? (candidate ?? "누를 키 조합을 입력하세요 (Esc로 취소)") : shortcut || "꺼짐"}
+                  </button>
+                  {capturing && candidate && (
+                    <button type="button" className="primary" onMouseDown={(event) => event.preventDefault()} onClick={() => void confirmShortcut()}>
+                      {candidate} 사용
+                    </button>
+                  )}
+                  {!capturing && shortcut !== "" && (
+                    <button type="button" className="secondary" onClick={() => void save({ "app.quick_shortcut": "" })} disabled={busy}>
+                      끄기
+                    </button>
+                  )}
+                  {!capturing && shortcut !== "Ctrl+Alt+Space" && (
+                    <button type="button" className="link" onClick={() => void save({ "app.quick_shortcut": null })} disabled={busy}>
+                      기본값으로 (Ctrl+Alt+Space)
+                    </button>
+                  )}
+                </div>
+                {fieldErrors["app.quick_shortcut"] && <p className="field-error">{fieldErrors["app.quick_shortcut"]}</p>}
+                {shortcut === "" ? (
+                  <p className="hint">단축키가 꺼져 있어요.</p>
+                ) : app.shortcut_error ? (
+                  <p className="field-error">{app.shortcut_error}</p>
+                ) : app.shortcut_active ? (
+                  <p className="hint good-text">등록됐어요. 어디서든 누르면 작은 입력 창이 열려요.</p>
+                ) : (
+                  <p className="hint">아직 등록되지 않았어요.</p>
+                )}
+                <p className="hint">Ctrl, Alt, Shift, Win 중 하나 이상과 키 하나를 조합해요. Ctrl+Alt+Esc는 화면 조작 중단용이라 쓸 수 없어요.</p>
+              </>
+            ) : (
+              <p className="hint">빠른 입력 창은 Kairos 앱에서만 쓸 수 있어요.</p>
+            )}
           </div>
-          {app.quick_entry ? (
-            <>
-              <div className="setting-control shortcut-control">
-                <button
-                  type="button"
-                  className={`shortcut-field ${capturing ? "capturing" : ""} ${capturing && candidate ? "has-candidate" : ""}`}
-                  aria-labelledby="shortcut-label"
-                  onClick={() => setCapturing(true)}
-                  onKeyDown={capturing ? onCaptureKey : undefined}
-                  onBlur={() => {
-                    setCapturing(false);
-                    setCandidate(null);
-                  }}
-                  disabled={busy}
-                >
-                  {capturing ? (candidate ?? "누를 키 조합을 입력하세요 (Esc로 취소)") : shortcut || "꺼짐"}
-                </button>
-                {capturing && candidate && (
-                  <button type="button" className="primary" onMouseDown={(event) => event.preventDefault()} onClick={() => void confirmShortcut()}>
-                    {candidate} 사용
-                  </button>
-                )}
-                {!capturing && shortcut !== "" && (
-                  <button type="button" className="secondary" onClick={() => void save({ "app.quick_shortcut": "" })} disabled={busy}>
-                    끄기
-                  </button>
-                )}
-                {!capturing && shortcut !== "Ctrl+Alt+Space" && (
-                  <button type="button" className="link" onClick={() => void save({ "app.quick_shortcut": null })} disabled={busy}>
-                    기본값으로 (Ctrl+Alt+Space)
-                  </button>
-                )}
-              </div>
-              {fieldErrors["app.quick_shortcut"] && <p className="field-error">{fieldErrors["app.quick_shortcut"]}</p>}
-              {shortcut === "" ? (
-                <p className="hint">단축키가 꺼져 있어요.</p>
-              ) : app.shortcut_error ? (
-                <p className="field-error">{app.shortcut_error}</p>
-              ) : app.shortcut_active ? (
-                <p className="hint good-text">등록됐어요. 어디서든 누르면 작은 입력 창이 열려요.</p>
-              ) : (
-                <p className="hint">아직 등록되지 않았어요.</p>
-              )}
-              <p className="hint">Ctrl, Alt, Shift, Win 중 하나 이상과 키 하나를 조합해요. Ctrl+Alt+Esc는 화면 조작 중단용이라 쓸 수 없어요.</p>
-            </>
-          ) : (
-            <p className="hint">빠른 입력 창은 Kairos 앱에서만 쓸 수 있어요.</p>
-          )}
         </div>
       </section>
 
       <section className="setting-group" aria-labelledby="app-voice">
         <h3 id="app-voice">음성 입력</h3>
-        {toggle(
-          "voice.enabled",
-          "입력창에 마이크 버튼 표시",
-          desktop
-            ? info.voice.windows
-              ? "마이크 버튼이나 Ctrl+Shift+M을 누르면 Windows 음성 입력(Win+H)이 열려 말한 내용이 입력창에 적혀요. 보내기는 직접 Enter로 해요."
-              : "이 PC에서는 Windows 음성 입력을 열 수 없어요."
-            : "이 브라우저의 음성 인식을 써요. 지원하지 않는 브라우저에서는 버튼이 보이지 않아요.",
-        )}
-        <div className="setting-row">
-          <div className="setting-head">
+        <div className="k-group">
+          {toggle(
+            "voice.enabled",
+            "입력창에 마이크 버튼 표시",
+            desktop
+              ? info.voice.windows
+                ? "마이크 버튼이나 Ctrl+Shift+M을 누르면 Windows 음성 입력(Win+H)이 열려 말한 내용이 입력창에 적혀요. 보내기는 직접 Enter로 해요."
+                : "이 PC에서는 Windows 음성 입력을 열 수 없어요."
+              : "이 브라우저의 음성 인식을 써요. 지원하지 않는 브라우저에서는 버튼이 보이지 않아요.",
+          )}
+          <div className="setting-row is-inline">
             <label className="setting-label" htmlFor="voice-language">
               인식 언어
             </label>
-          </div>
-          <div className="setting-control">
             <select
               id="voice-language"
+              className="k-select"
               value={text("voice.language") || "auto"}
               disabled={busy || !flag("voice.enabled") || desktop}
               onChange={(event) => void save({ "voice.language": event.target.value })}
@@ -467,15 +470,15 @@ export function AppOptions({ info, onChanged, onAuthError }: { info: Info; onCha
               <option value="ko-KR">한국어</option>
               <option value="en-US">English</option>
             </select>
+            {fieldErrors["voice.language"] && <p className="field-error">{fieldErrors["voice.language"]}</p>}
+            <p className="hint">
+              {desktop
+                ? "앱에서는 Windows 음성 입력이 Windows의 입력 언어로 들어요. 언어는 음성 입력 창이나 작업 표시줄의 언어 전환으로 바꾸세요."
+                : "브라우저 음성 인식에만 적용돼요."}
+            </p>
           </div>
-          {fieldErrors["voice.language"] && <p className="field-error">{fieldErrors["voice.language"]}</p>}
-          <p className="hint">
-            {desktop
-              ? "앱에서는 Windows 음성 입력이 Windows의 입력 언어로 들어요. 언어는 음성 입력 창이나 작업 표시줄의 언어 전환으로 바꾸세요."
-              : "브라우저 음성 인식에만 적용돼요."}
-          </p>
         </div>
-        <p className="hint">
+        <p className="hint k-group-foot">
           저는 소리를 녹음하거나 저장하지 않아요. Windows 음성 입력은 Windows 설정에 따라 Microsoft의 온라인 음성 서비스를 쓸 수 있고, 브라우저 음성 인식은 보통 브라우저 제공사로 소리를
           보내요.
         </p>
@@ -483,123 +486,125 @@ export function AppOptions({ info, onChanged, onAuthError }: { info: Info; onCha
 
       <section className="setting-group" aria-labelledby="app-notify">
         <h3 id="app-notify">알림</h3>
-        {toggle(
-          "notifications.enabled",
-          "알림 사용",
-          desktop
-            ? app.native_notifications
-              ? "Windows 알림으로 알려 줘요. 지금 그 대화를 보고 있으면 알리지 않아요."
-              : "이 PC에서는 앱 알림을 쓸 수 없어요."
-            : "브라우저 알림으로 알려 줘요. 이 탭에서 그 대화를 보고 있으면 알리지 않아요.",
-          desktop && !app.native_notifications,
-        )}
-        {flag("notifications.enabled") && (
-          <>
-            <div className="setting-row">
-              <div className="setting-head">
-                <span className="setting-label">알릴 일</span>
-              </div>
-              <div className="check-list" role="group" aria-label="알릴 일">
-                {KIND_SWITCHES.map((entry) => (
-                  <label key={entry.key} className="check-row" title={entry.help || undefined}>
-                    <input
-                      type="checkbox"
-                      checked={flag(entry.key)}
-                      disabled={busy}
-                      onChange={(event) => void save({ [entry.key]: event.target.checked })}
-                    />
-                    {entry.label}
-                  </label>
-                ))}
-              </div>
-            </div>
-            <div className="setting-row">
-              <label className="switch-row inline">
-                <input
-                  type="checkbox"
-                  role="switch"
-                  checked={quietOn}
-                  disabled={busy}
-                  onChange={(event) =>
-                    void save({ "notifications.quiet_hours": event.target.checked ? `${hours.start}-${hours.end}` : null })
-                  }
-                />
-                <span className="switch-name">방해 금지 시간</span>
-              </label>
-              <p className="hint">이 시간에는 승인·질문을 뺀 알림을 보내지 않아요. 자정을 넘겨도 돼요.</p>
-              {quietOn && (
-                <div className="quiet-hours">
-                  <input
-                    type="time"
-                    aria-label="시작"
-                    value={hours.start}
-                    disabled={busy}
-                    onChange={(event) => setHours((current) => ({ ...current, start: event.target.value }))}
-                    onBlur={() => hours.start !== splitHours(quiet)?.start && void save({ "notifications.quiet_hours": `${hours.start}-${hours.end}` })}
-                  />
-                  <span>부터</span>
-                  <input
-                    type="time"
-                    aria-label="끝"
-                    value={hours.end}
-                    disabled={busy}
-                    onChange={(event) => setHours((current) => ({ ...current, end: event.target.value }))}
-                    onBlur={() => hours.end !== splitHours(quiet)?.end && void save({ "notifications.quiet_hours": `${hours.start}-${hours.end}` })}
-                  />
-                  <span>까지</span>
+        <div className="k-group">
+          {toggle(
+            "notifications.enabled",
+            "알림 사용",
+            desktop
+              ? app.native_notifications
+                ? "Windows 알림으로 알려 줘요. 지금 그 대화를 보고 있으면 알리지 않아요."
+                : "이 PC에서는 앱 알림을 쓸 수 없어요."
+              : "브라우저 알림으로 알려 줘요. 이 탭에서 그 대화를 보고 있으면 알리지 않아요.",
+            desktop && !app.native_notifications,
+          )}
+          {flag("notifications.enabled") && (
+            <>
+              <div className="setting-row">
+                <div className="setting-head">
+                  <span className="setting-label">알릴 일</span>
                 </div>
-              )}
-              {fieldErrors["notifications.quiet_hours"] && <p className="field-error">{fieldErrors["notifications.quiet_hours"]}</p>}
-              {quietOn && (
-                <label className="check-row quiet-asks">
+                <div className="check-list" role="group" aria-label="알릴 일">
+                  {KIND_SWITCHES.map((entry) => (
+                    <label key={entry.key} className="check-row" title={entry.help || undefined}>
+                      <input
+                        type="checkbox"
+                        checked={flag(entry.key)}
+                        disabled={busy}
+                        onChange={(event) => void save({ [entry.key]: event.target.checked })}
+                      />
+                      {entry.label}
+                    </label>
+                  ))}
+                </div>
+              </div>
+              <div className="setting-row is-switch">
+                <label className="switch-row inline">
                   <input
                     type="checkbox"
-                    checked={flag("notifications.quiet_allow_asks")}
+                    role="switch"
+                    checked={quietOn}
                     disabled={busy}
-                    onChange={(event) => void save({ "notifications.quiet_allow_asks": event.target.checked })}
+                    onChange={(event) =>
+                      void save({ "notifications.quiet_hours": event.target.checked ? `${hours.start}-${hours.end}` : null })
+                    }
                   />
-                  방해 금지 시간에도 승인·질문은 알리기
+                  <span className="switch-name">방해 금지 시간</span>
                 </label>
+                <p className="hint">이 시간에는 승인·질문을 뺀 알림을 보내지 않아요. 자정을 넘겨도 돼요.</p>
+                {quietOn && (
+                  <div className="quiet-hours">
+                    <input
+                      type="time"
+                      aria-label="시작"
+                      value={hours.start}
+                      disabled={busy}
+                      onChange={(event) => setHours((current) => ({ ...current, start: event.target.value }))}
+                      onBlur={() => hours.start !== splitHours(quiet)?.start && void save({ "notifications.quiet_hours": `${hours.start}-${hours.end}` })}
+                    />
+                    <span>부터</span>
+                    <input
+                      type="time"
+                      aria-label="끝"
+                      value={hours.end}
+                      disabled={busy}
+                      onChange={(event) => setHours((current) => ({ ...current, end: event.target.value }))}
+                      onBlur={() => hours.end !== splitHours(quiet)?.end && void save({ "notifications.quiet_hours": `${hours.start}-${hours.end}` })}
+                    />
+                    <span>까지</span>
+                  </div>
+                )}
+                {fieldErrors["notifications.quiet_hours"] && <p className="field-error">{fieldErrors["notifications.quiet_hours"]}</p>}
+                {quietOn && (
+                  <label className="check-row quiet-asks">
+                    <input
+                      type="checkbox"
+                      checked={flag("notifications.quiet_allow_asks")}
+                      disabled={busy}
+                      onChange={(event) => void save({ "notifications.quiet_allow_asks": event.target.checked })}
+                    />
+                    방해 금지 시간에도 승인·질문은 알리기
+                  </label>
+                )}
+              </div>
+            </>
+          )}
+          {!desktop && (
+            <div className="setting-row">
+              <div className="setting-head">
+                <span className="setting-label">브라우저 알림 권한</span>
+              </div>
+              {permission === "unsupported" ? (
+                <p className="hint">이 브라우저는 알림을 지원하지 않아요.</p>
+              ) : permission === "granted" ? (
+                <p className="hint good-text">허용됨. 이 탭이 열려 있는 동안 알려 줘요.</p>
+              ) : permission === "denied" ? (
+                <p className="field-error">브라우저에서 차단되어 있어요. 주소 표시줄의 사이트 설정에서 알림을 허용하세요.</p>
+              ) : (
+                <button
+                  type="button"
+                  className="secondary"
+                  onClick={() => void askWebPermission().then((next) => setPermission(next))}
+                >
+                  브라우저 알림 허용
+                </button>
               )}
             </div>
-          </>
-        )}
-        {!desktop && (
-          <div className="setting-row">
-            <div className="setting-head">
-              <span className="setting-label">브라우저 알림 권한</span>
-            </div>
-            {permission === "unsupported" ? (
-              <p className="hint">이 브라우저는 알림을 지원하지 않아요.</p>
-            ) : permission === "granted" ? (
-              <p className="hint good-text">허용됨. 이 탭이 열려 있는 동안 알려 줘요.</p>
-            ) : permission === "denied" ? (
-              <p className="field-error">브라우저에서 차단되어 있어요. 주소 표시줄의 사이트 설정에서 알림을 허용하세요.</p>
-            ) : (
-              <button
-                type="button"
-                className="secondary"
-                onClick={() => void askWebPermission().then((next) => setPermission(next))}
-              >
-                브라우저 알림 허용
+          )}
+          {(desktop ? app.native_notifications : permission === "granted") && (
+            <div className="setting-row">
+              <button type="button" className="secondary" onClick={() => void sendTest()}>
+                시험 알림 보내기
               </button>
-            )}
-          </div>
-        )}
-        {(desktop ? app.native_notifications : permission === "granted") && (
-          <div className="setting-row">
-            <button type="button" className="secondary" onClick={() => void sendTest()}>
-              시험 알림 보내기
-            </button>
-            {testNote && <p className="hint">{testNote}</p>}
-            {desktop && (
-              <p className="hint">
-                알림을 누르면 그 대화가 열려요. 알림이 화면에 떠 있는 동안에만 동작하고, 알림 센터로 넘어간 뒤에는 누르면 Kairos 창이 열리거나
-                아무 일도 없을 수 있어요.
-              </p>
-            )}
-          </div>
-        )}
+              {testNote && <p className="hint">{testNote}</p>}
+              {desktop && (
+                <p className="hint">
+                  알림을 누르면 그 대화가 열려요. 알림이 화면에 떠 있는 동안에만 동작하고, 알림 센터로 넘어간 뒤에는 누르면 Kairos 창이 열리거나
+                  아무 일도 없을 수 있어요.
+                </p>
+              )}
+            </div>
+          )}
+        </div>
       </section>
     </div>
   );

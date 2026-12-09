@@ -423,7 +423,7 @@ export function ModelBudget({ onChanged, onAuthError, onOpenSpend, focusLimit = 
 
       <section className="k-sgrp" aria-labelledby="mb-model">
         <h3 id="mb-model">모델</h3>
-        <div className="k-mlist" role="radiogroup" aria-labelledby="mb-model">
+        <div className="k-mlist k-group" role="radiogroup" aria-labelledby="mb-model">
           {unlisted && (
             <label className="k-mrow is-on">
               <input type="radio" name="model" checked readOnly />
@@ -493,46 +493,48 @@ export function ModelBudget({ onChanged, onAuthError, onOpenSpend, focusLimit = 
 
         <details className="k-more-settings" open={modelDetails} onToggle={(event) => setModelDetails(event.currentTarget.open)}>
           <summary>자세히</summary>
-          {amountField(
-            "llm.max_tokens",
-            "mb-max-tokens",
-            "한 번 답의 최대 길이",
-            draft.maxTokens,
-            (value) => edit({ maxTokens: value }, ["llm.max_tokens"]),
-            "토큰",
-            <>
-              생각하는 데 쓰는 양까지 포함해요. 기본은 64,000이에요.
-              {selected?.max_output ? ` 이 모델은 한 번에 ${grouped(selected.max_output)}까지 쓸 수 있어서, 더 크게 적으면 그만큼으로 줄여 보내요.` : ""}
-            </>,
-          )}
-          {amountField(
-            "llm.compact_at_tokens",
-            "mb-compact",
-            "긴 일을 요약하는 시점",
-            draft.compactAt,
-            (value) => edit({ compactAt: value }, ["llm.compact_at_tokens"]),
-            "토큰",
-            selected && !selected.compaction
-              ? "이 모델은 서버 요약을 지원하지 않아서 이 값은 쓰이지 않아요."
-              : "맡기신 일의 대화가 이만큼 길어지면 앞부분을 서버에서 요약해 이어 가요. 0이면 끄고, 켤 때는 50,000 이상이에요. 기본은 150,000이에요.",
-          )}
-          <div className="setting-row">
-            <label className="switch-row inline">
-              <input
-                type="checkbox"
-                role="switch"
-                checked={draft.fallback}
-                disabled={busy}
-                onChange={(event) => edit({ fallback: event.target.checked }, ["llm.refusal_fallback"])}
-              />
-              <span className="switch-name">거절되면 다른 모델로 다시 시도</span>
-            </label>
-            {errorOf("llm.refusal_fallback") && <p className="field-error">{errorOf("llm.refusal_fallback")}</p>}
-            <p className="hint">
-              {selected && !selected.fallbacks
-                ? "이 모델은 이 기능을 지원하지 않아서 켜 두어도 쓰이지 않아요."
-                : "Claude의 안전 검사가 요청을 거절하면 Anthropic 서버가 다른 모델로 한 번 더 시도해요."}
-            </p>
+          <div className="k-group">
+            {amountField(
+              "llm.max_tokens",
+              "mb-max-tokens",
+              "한 번 답의 최대 길이",
+              draft.maxTokens,
+              (value) => edit({ maxTokens: value }, ["llm.max_tokens"]),
+              "토큰",
+              <>
+                생각하는 데 쓰는 양까지 포함해요. 기본은 64,000이에요.
+                {selected?.max_output ? ` 이 모델은 한 번에 ${grouped(selected.max_output)}까지 쓸 수 있어서, 더 크게 적으면 그만큼으로 줄여 보내요.` : ""}
+              </>,
+            )}
+            {amountField(
+              "llm.compact_at_tokens",
+              "mb-compact",
+              "긴 일을 요약하는 시점",
+              draft.compactAt,
+              (value) => edit({ compactAt: value }, ["llm.compact_at_tokens"]),
+              "토큰",
+              selected && !selected.compaction
+                ? "이 모델은 서버 요약을 지원하지 않아서 이 값은 쓰이지 않아요."
+                : "맡기신 일의 대화가 이만큼 길어지면 앞부분을 서버에서 요약해 이어 가요. 0이면 끄고, 켤 때는 50,000 이상이에요. 기본은 150,000이에요.",
+            )}
+            <div className="setting-row is-switch">
+              <label className="switch-row inline">
+                <input
+                  type="checkbox"
+                  role="switch"
+                  checked={draft.fallback}
+                  disabled={busy}
+                  onChange={(event) => edit({ fallback: event.target.checked }, ["llm.refusal_fallback"])}
+                />
+                <span className="switch-name">거절되면 다른 모델로 다시 시도</span>
+              </label>
+              {errorOf("llm.refusal_fallback") && <p className="field-error">{errorOf("llm.refusal_fallback")}</p>}
+              <p className="hint">
+                {selected && !selected.fallbacks
+                  ? "이 모델은 이 기능을 지원하지 않아서 켜 두어도 쓰이지 않아요."
+                  : "Claude의 안전 검사가 요청을 거절하면 Anthropic 서버가 다른 모델로 한 번 더 시도해요."}
+              </p>
+            </div>
           </div>
         </details>
       </section>
@@ -569,28 +571,30 @@ export function ModelBudget({ onChanged, onAuthError, onOpenSpend, focusLimit = 
 
         <details className="k-more-settings" open={budgetDetails} onToggle={(event) => setBudgetDetails(event.currentTarget.open)}>
           <summary>자세히</summary>
-          <div className="setting-row">
-            <p className="hint">
-              <b>하루 한도</b>: 오늘 쓴 돈이 이 금액에 닿으면 하던 일을 멈추고, 한도를 올리거나 자정이 지날 때까지 답도 일도 하지 않아요. 날짜는 이 PC의 시각으로 바뀌어요.
-            </p>
-            <p className="hint">
-              <b>일 하나 한도</b>: 맡기신 일 하나가 이 금액을 쓸 때마다 멈추고 계속할지 여쭤봐요. 바로 답하는 대화는 한 번에 이 금액에서 멈춰요.
-            </p>
+          <div className="k-group">
+            <div className="setting-row">
+              <p className="hint">
+                <b>하루 한도</b>: 오늘 쓴 돈이 이 금액에 닿으면 하던 일을 멈추고, 한도를 올리거나 자정이 지날 때까지 답도 일도 하지 않아요. 날짜는 이 PC의 시각으로 바뀌어요.
+              </p>
+              <p className="hint">
+                <b>일 하나 한도</b>: 맡기신 일 하나가 이 금액을 쓸 때마다 멈추고 계속할지 여쭤봐요. 바로 답하는 대화는 한 번에 이 금액에서 멈춰요.
+              </p>
+            </div>
+            {amountField(
+              "budget.won_per_usd",
+              "mb-rate",
+              "환율 (1달러에)",
+              draft.rate,
+              (value) => edit({ rate: value }, ["budget.won_per_usd", "budget.daily_usd", "budget.per_task_usd"]),
+              "원",
+              <>
+                Anthropic은 달러로 청구해요. 쓴 돈을 원으로 보여 줄 때와 위 한도를 달러로 바꿔 저장할 때 이 값을 써요.
+                {rate > 0 && dailyWon > 0 && perTaskWon > 0
+                  ? ` 지금 값이면 하루 한도는 ${(dailyWon / rate).toFixed(2)}달러, 일 하나 한도는 ${(perTaskWon / rate).toFixed(2)}달러로 저장돼요.`
+                  : ""}
+              </>,
+            )}
           </div>
-          {amountField(
-            "budget.won_per_usd",
-            "mb-rate",
-            "환율 (1달러에)",
-            draft.rate,
-            (value) => edit({ rate: value }, ["budget.won_per_usd", "budget.daily_usd", "budget.per_task_usd"]),
-            "원",
-            <>
-              Anthropic은 달러로 청구해요. 쓴 돈을 원으로 보여 줄 때와 위 한도를 달러로 바꿔 저장할 때 이 값을 써요.
-              {rate > 0 && dailyWon > 0 && perTaskWon > 0
-                ? ` 지금 값이면 하루 한도는 ${(dailyWon / rate).toFixed(2)}달러, 일 하나 한도는 ${(perTaskWon / rate).toFixed(2)}달러로 저장돼요.`
-                : ""}
-            </>,
-          )}
         </details>
 
         <button type="button" className="k-link k-budget-spend" onClick={onOpenSpend}>
@@ -616,7 +620,7 @@ export function ModelBudget({ onChanged, onAuthError, onOpenSpend, focusLimit = 
               "저장 중…"
             ) : saved && !dirty ? (
               <>
-                <Icon name="check" size={14} />
+                <Icon name="check" size={16} />
                 저장했어요
               </>
             ) : (

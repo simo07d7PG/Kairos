@@ -12,7 +12,8 @@ import type { Item } from "./timeline";
  *  Only his turn (a small dot) and failure (red) show; the rest read as plain words. */
 export type Tone = "ok" | "turn" | "bad" | "brand" | "neutral";
 
-/** A card's head: a small role word, a title, quieter words after it, and the time on the right. */
+/** A card's head: the title on its own line, then one quiet line with the role word (his turn
+ *  adds a small dot), the words that place it, and the time. */
 export function CardHead({
   chip,
   tone = "neutral",
@@ -27,12 +28,14 @@ export function CardHead({
   at?: number | null;
 }) {
   return (
-    <p className="k-card-head">
-      <span className={`k-chip is-${tone}`}>{chip}</span>
-      {title && <span className="k-card-title">{title}</span>}
-      {sub && <span className="k-card-sub">{sub}</span>}
-      {at ? <time className="num">{clock(at)}</time> : null}
-    </p>
+    <div className="k-card-head">
+      {title && <p className="k-card-title">{title}</p>}
+      <p className="k-card-meta">
+        <span className={`k-chip is-${tone}`}>{chip}</span>
+        {sub && <span className="k-card-sub">{sub}</span>}
+        {at ? <time className="num">{clock(at)}</time> : null}
+      </p>
+    </div>
   );
 }
 
@@ -41,7 +44,7 @@ export function AutoApprovedLine({ item }: { item: Extract<Item, { kind: "auto" 
   const described = describeRule(item.rule);
   return (
     <div className="auto-line" role="note">
-      <Icon name="shield" size={14} />
+      <Icon name="shield" size={16} />
       <span className="auto-text">
         <strong>규칙으로 자동 허용</strong>
         <span className="auto-action">{actionLabel(item.action)}</span>

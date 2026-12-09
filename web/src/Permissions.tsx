@@ -377,7 +377,7 @@ function Row({
         onClose={() => onMenu(false)}
         button={
           <>
-            {locked && <Icon name="lock" size={13} />}
+            {locked && <Icon name="lock" size={16} />}
             옮기기
             <svg className="k-caret" width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">
               <path d="M2 3.5 5 6.5 8 3.5" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
@@ -621,13 +621,10 @@ export function Permissions({ onAuthError }: { onAuthError: () => void }) {
             const headId = `k-perm-${section.place}`;
             return (
               <section key={section.place} className={`k-perm-sec is-${section.place}`} aria-labelledby={headId}>
-                <header className="k-perm-head">
-                  <div>
-                    <h3 id={headId}>
-                      {section.title} <span className="k-perm-count num">{rows.length}</span>
-                    </h3>
-                    <p>{section.lead}</p>
-                  </div>
+                <header className="k-group-head">
+                  <h3 id={headId}>
+                    {section.title} <span className="num">{rows.length}</span>
+                  </h3>
                   <Popover
                     label={section.place === "granted" ? "허락할 도구 고르기" : `${section.title}에 추가`}
                     role="dialog"
@@ -643,7 +640,7 @@ export function Permissions({ onAuthError }: { onAuthError: () => void }) {
                     }}
                     button={
                       <>
-                        <Icon name="plus" size={14} />
+                        <Icon name="plus" size={16} />
                         추가
                       </>
                     }
@@ -653,11 +650,11 @@ export function Permissions({ onAuthError }: { onAuthError: () => void }) {
                 </header>
                 {pending && pending.where === section.place && <div className="k-perm-pending">{pendingConfirm(pending)}</div>}
                 {rows.length === 0 ? (
-                  <p className="k-empty">
+                  <p className="k-group k-group-empty">
                     {section.place === "granted" ? "아직 허락해 두신 게 없어요. 밖으로 나가는 일은 모두 그때그때 여쭤봐요." : "여기 있는 일이 없어요."}
                   </p>
                 ) : (
-                  <ul className="k-perm-list">
+                  <ul className="k-perm-list k-group">
                     {rows.map((flag) => (
                       <Row
                         key={flag.id}
@@ -678,6 +675,7 @@ export function Permissions({ onAuthError }: { onAuthError: () => void }) {
                     ))}
                   </ul>
                 )}
+                <p className="k-group-foot">{section.lead}</p>
               </section>
             );
           })}

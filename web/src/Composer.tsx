@@ -103,7 +103,7 @@ export function Composer({
   if (reply && answering && offline) {
     note = (
       <p className="k-composer-note is-error">
-        <Icon name="clock" size={14} />
+        <Icon name="clock" size={16} />
         <span>연결이 끊겨 있어서 답은 다시 이어진 뒤에 보낼 수 있어요.</span>
         <button type="button" className="k-link" onClick={onPlainMessage}>
           답 말고 그냥 말하기
@@ -113,7 +113,7 @@ export function Composer({
   } else if (reply && answering) {
     note = (
       <p className="k-composer-note is-reply">
-        <Icon name="ask" size={15} />
+        <Icon name="ask" size={16} />
         <span>
           질문에 답하는 중: <b>{headline(reply.question, 48)}</b>
         </span>
@@ -127,7 +127,7 @@ export function Composer({
   } else if (offline) {
     note = (
       <p className="k-composer-note is-offline">
-        <Icon name="clock" size={14} />
+        <Icon name="clock" size={16} />
         연결이 끊겨 있어요. 보내시면 다시 이어지는 대로 보낼게요.
       </p>
     );

@@ -57,7 +57,7 @@ export function StepGroup({
         onClick={() => setOpen((value) => !value)}
       >
         <span className="chev">
-          <Icon name="chevron" size={14} />
+          <Icon name="chevron" size={16} />
         </span>
         {live ? <span className={`spinner ${waiting ? "paused" : ""}`} aria-hidden="true" /> : null}
         <span className="step-label">{label}</span>
@@ -117,7 +117,7 @@ function StepRow({
       <details className="step">
         <summary>
           <span className="step-icon">
-            <Icon name="talk" size={14} />
+            <Icon name="talk" size={16} />
           </span>
           <span className="step-name">생각 요약</span>
         </summary>
@@ -130,7 +130,7 @@ function StepRow({
       <div className="step">
         <div className="step-line">
           <span className="step-icon">
-            <Icon name={stepIcon(step)} size={14} />
+            <Icon name={stepIcon(step)} size={16} />
           </span>
           <span className="step-name">{step.name}</span>
           <span className="step-summary muted">Anthropic 서버에서 실행</span>
@@ -143,7 +143,7 @@ function StepRow({
   const line = (
     <>
       <span className="step-icon">
-        <Icon name={stepIcon(step)} size={14} />
+        <Icon name={stepIcon(step)} size={16} />
       </span>
       <span className="step-name">{TOOL_LABEL[step.name] ?? step.name}</span>
       {file ? (
@@ -165,7 +165,7 @@ function StepRow({
         <code className="step-summary">{step.summary}</code>
       )}
       <span className={`step-state ${state}`} role="img" aria-label={state === "ok" ? "성공" : state === "failed" ? "실패" : "실행 중"}>
-        {state === "ok" ? <Icon name="check" size={13} /> : state === "failed" ? <Icon name="x" size={13} /> : <span className="spinner small" aria-hidden="true" />}
+        {state === "ok" ? <Icon name="check" size={16} /> : state === "failed" ? <Icon name="x" size={16} /> : <span className="spinner small" aria-hidden="true" />}
       </span>
     </>
   );

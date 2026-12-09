@@ -171,10 +171,11 @@ export function DayTimeline({
   return (
     <>
       <ol className="k-tl" aria-label="오늘 시간표">
+        {past.length > 0 && <li className="k-tl-split">앞서 한 일</li>}
         {folded && (
           <li className="k-tl-more">
             <button type="button" className="k-link" onClick={() => setAllPast(true)}>
-              앞서 한 일 <span className="num">{past.length - shownPast.length}</span>개 더 보기
+              <span className="num">{past.length - shownPast.length}</span>개 더 보기
             </button>
           </li>
         )}
@@ -216,11 +217,11 @@ export function DayTimeline({
                 {shownNeeds.map((need) => (
                   <li key={`${need.kind}-${need.id}`}>
                     <button type="button" className="k-turn-need" onClick={() => onJump(need)}>
+                      <span className="k-turn-title">{need.title}</span>
                       <span className="k-turn-kind">
                         {NEED_LABEL[need.kind]}
                         {need.jobTitle && <span>· {headline(need.jobTitle, 20)}</span>}
                       </span>
-                      <span className="k-turn-title">{need.title}</span>
                     </button>
                   </li>
                 ))}
@@ -234,6 +235,7 @@ export function DayTimeline({
           </li>
         )}
 
+        {others.length > 0 && <li className="k-tl-split">다른 일</li>}
         {others.map((line) => (
           <OtherJob key={line.view.id} line={line} handlers={job} />
         ))}
@@ -380,7 +382,7 @@ function NowCard({ line, handlers }: { line: JobLine; handlers: JobHandlers }) {
                   aria-label="이 말 전하지 않기"
                   title="아직 전해지지 않았어요. 눌러서 취소해요."
                 >
-                  <Icon name="x" size={14} />
+                  <Icon name="x" size={16} />
                 </button>
               </li>
             ))}
@@ -390,7 +392,7 @@ function NowCard({ line, handlers }: { line: JobLine; handlers: JobHandlers }) {
       <div className="k-nowcard-ctl">
         <button type="button" className="k-link" onClick={() => handlers.onOpen(id)}>
           하는 일 보기
-          <Icon name="chevron" size={14} />
+          <Icon name="chevron" size={16} />
         </button>
         <JobControls line={line} onPause={() => handlers.onPause(id)} onResume={() => handlers.onResume(id)} onMove={(by) => handlers.onMove(id, by)} compact />
         <StopButton onStop={() => handlers.onStop(id)} compact />
@@ -474,7 +476,7 @@ function PromiseItem({ item, time, actions, now }: { item: Appointment; time: st
           <span className="k-ev-title">{item.what}</span>
           <small>
             {detail.length > 0 ? detail.join(" · ") : "약속"}
-            <Icon name="chevron" size={12} />
+            <Icon name="chevron" size={16} />
           </small>
         </button>
         {item.watchError && <small className="k-ev-note is-bad">지켜보지 못하고 있어요: {item.watchError}</small>}
@@ -604,18 +606,20 @@ export function SpendMeter({ usage, info, onOpen }: { usage: Usage | null; info:
   );
 }
 
-/** A slim strip above the composer while something waits on him. */
+/** A slim strip above the composer while something waits on him; the whole row opens the
+ *  first card. */
 export function Tray({ needs, short = false, onJump }: { needs: Need[]; short?: boolean; onJump: (need: Need) => void }) {
   const first = needs[0];
   if (!first) return null;
   return (
-    <div className="k-tray" role="status">
-      <b>
-        {short ? "확인" : "확인 기다리는 일"} <span className="num">{needs.length}</span>
-      </b>
-      <span className="k-tray-title">{first.title}</span>
-      <button type="button" className="k-btn is-small" onClick={() => onJump(first)}>
-        보기
+    <div className="k-tray-wrap" role="status">
+      <button type="button" className="k-tray" onClick={() => onJump(first)}>
+        <b>
+          {short ? "확인" : "확인 기다리는 일"} <span className="num">{needs.length}</span>
+        </b>
+        <span className="k-tray-title">{first.title}</span>
+        <span className="sr-only">보기</span>
+        <Icon name="chevron" size={16} />
       </button>
     </div>
   );

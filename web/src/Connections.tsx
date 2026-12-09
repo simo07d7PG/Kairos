@@ -138,7 +138,6 @@ export function Connections({ onChanged, onAuthError }: Props) {
 
   return (
     <section className="connections">
-      <p className="hint">새 연결은 다음 일부터 써요. 토큰 같은 비밀 값은 자격 증명 관리자에 따로 저장돼요.</p>
       {error && (
         <p className="banner bad" role="alert">
           {error}
@@ -148,105 +147,116 @@ export function Connections({ onChanged, onAuthError }: Props) {
 
       <ReachSection onAuthError={onAuthError} />
 
-      <div className="conn-head">
-        <h4>내 연결</h4>
-        <span className="grow" />
-        <button type="button" className="primary compact" disabled={!view.editable} onClick={() => setDialog({ kind: "blank" })}>
-          <Icon name="plus" size={14} /> 연결 추가
-        </button>
-      </div>
-
-      {own.length === 0 ? (
-        <div className="conn-empty">
-          <p>
-            <strong>연결된 서비스가 없어요.</strong>
-          </p>
-          <p className="hint">아래 추천에서 고르거나 ‘연결 추가’로 직접 넣어 주세요.</p>
+      <div className="conn-group">
+        <div className="k-group-head">
+          <h3>내 연결</h3>
+          <button type="button" className="k-btn is-small" disabled={!view.editable} onClick={() => setDialog({ kind: "blank" })}>
+            <Icon name="plus" size={16} /> 연결 추가
+          </button>
         </div>
-      ) : (
-        <ul className="conn-list">
-          {own.map((server) => (
-            <ServerItem
-              key={server.name}
-              server={server}
-              open={open === server.name}
-              asking={asking === server.name}
-              pending={pending}
-              editable={view.editable}
-              onToggleOpen={() => setOpen(open === server.name ? null : server.name)}
-              onAsk={(value) => setAsking(value ? server.name : null)}
-              onEdit={() => setDialog({ kind: "edit", server })}
-              run={run}
-              onAuthError={onAuthError}
-              fail={fail}
-            />
-          ))}
-        </ul>
-      )}
+
+        {own.length === 0 ? (
+          <div className="k-group">
+            <div className="conn-empty">
+              <p>
+                <strong>연결된 서비스가 없어요.</strong>
+              </p>
+              <p className="hint">아래 추천에서 고르거나 ‘연결 추가’로 직접 넣어 주세요.</p>
+            </div>
+          </div>
+        ) : (
+          <ul className="conn-list k-group">
+            {own.map((server) => (
+              <ServerItem
+                key={server.name}
+                server={server}
+                open={open === server.name}
+                asking={asking === server.name}
+                pending={pending}
+                editable={view.editable}
+                onToggleOpen={() => setOpen(open === server.name ? null : server.name)}
+                onAsk={(value) => setAsking(value ? server.name : null)}
+                onEdit={() => setDialog({ kind: "edit", server })}
+                run={run}
+                onAuthError={onAuthError}
+                fail={fail}
+              />
+            ))}
+          </ul>
+        )}
+        <p className="hint k-group-foot">새 연결은 다음 일부터 써요. 토큰 같은 비밀 값은 자격 증명 관리자에 따로 저장돼요.</p>
+      </div>
 
       {view.registry.available && (
         <div className="conn-group">
-          <div className="conn-head">
-            <h4>Windows 등록 서버</h4>
-            <span className="chip">읽기 전용</span>
+          <div className="k-group-head">
+            <h3>
+              Windows 등록 서버 <span className="chip">읽기 전용</span>
+            </h3>
           </div>
-          <label className="switch-row">
-            <input
-              type="checkbox"
-              role="switch"
-              checked={view.registry.enabled}
-              onChange={(event) => void setRegistry({ "mcp.windows_registry": event.target.checked })}
-            />
-            <span className="switch-text">
-              <span className="switch-name">Windows에 등록된 도구 서버 사용</span>
-              <span className="switch-hint">파일 탐색기 도구처럼 Windows가 주는 서버예요. 여기서 고치거나 지울 수 없고, 켜고 끌 수만 있어요.</span>
-            </span>
-          </label>
-          {view.registry.enabled && (
-            <label className="field inline-field">
-              <span className="label">승인 방식</span>
-              <select value={view.registry.approval} onChange={(event) => void setRegistry({ "mcp.windows_registry_approval": event.target.value })}>
-                {Object.entries(APPROVAL_LABEL).map(([value, label]) => (
-                  <option key={value} value={value}>
-                    {label}
-                  </option>
-                ))}
-              </select>
-            </label>
-          )}
-          {view.registry.enabled && windows.length === 0 && <p className="hint">등록된 서버를 찾지 못했어요.</p>}
-          {windows.length > 0 && (
-            <ul className="conn-list">
-              {windows.map((server) => (
-                <ServerItem
-                  key={server.name}
-                  server={server}
-                  open={open === server.name}
-                  asking={false}
-                  pending={pending}
-                  editable={false}
-                  onToggleOpen={() => setOpen(open === server.name ? null : server.name)}
-                  onAsk={() => undefined}
-                  onEdit={() => undefined}
-                  run={run}
-                  onAuthError={onAuthError}
-                  fail={fail}
+          <ul className="conn-list k-group">
+            <li className="setting-row is-switch">
+              <label className="switch-row">
+                <input
+                  type="checkbox"
+                  role="switch"
+                  checked={view.registry.enabled}
+                  onChange={(event) => void setRegistry({ "mcp.windows_registry": event.target.checked })}
                 />
-              ))}
-            </ul>
-          )}
+                <span className="switch-text">
+                  <span className="switch-name">Windows에 등록된 도구 서버 사용</span>
+                  <span className="switch-hint">파일 탐색기 도구처럼 Windows가 주는 서버예요. 여기서 고치거나 지울 수 없고, 켜고 끌 수만 있어요.</span>
+                </span>
+              </label>
+            </li>
+            {view.registry.enabled && (
+              <li className="setting-row is-inline">
+                <label className="setting-label" htmlFor="conn-registry-approval">
+                  승인 방식
+                </label>
+                <select
+                  id="conn-registry-approval"
+                  className="k-select"
+                  value={view.registry.approval}
+                  onChange={(event) => void setRegistry({ "mcp.windows_registry_approval": event.target.value })}
+                >
+                  {Object.entries(APPROVAL_LABEL).map(([value, label]) => (
+                    <option key={value} value={value}>
+                      {label}
+                    </option>
+                  ))}
+                </select>
+              </li>
+            )}
+            {windows.map((server) => (
+              <ServerItem
+                key={server.name}
+                server={server}
+                open={open === server.name}
+                asking={false}
+                pending={pending}
+                editable={false}
+                onToggleOpen={() => setOpen(open === server.name ? null : server.name)}
+                onAsk={() => undefined}
+                onEdit={() => undefined}
+                run={run}
+                onAuthError={onAuthError}
+                fail={fail}
+              />
+            ))}
+          </ul>
+          {view.registry.enabled && windows.length === 0 && <p className="hint k-group-foot">등록된 서버를 찾지 못했어요.</p>}
         </div>
       )}
 
       <div className="conn-group">
-        <div className="conn-head">
-          <h4>추천 연결</h4>
+        <div className="k-group-head">
+          <h3>추천 연결</h3>
         </div>
-        <p className="hint">고르면 추가 화면이 채워져요. 내용을 확인하고 직접 ‘추가’를 누르셔야 연결되고, 아무것도 저절로 설치되지 않아요.</p>
         {recommended === null ? (
-          <p className="hint">확인하는 중…</p>
+          <p className="k-group k-group-empty">확인하는 중…</p>
         ) : (
-          <ul className="rec-list">
+          <ul className="rec-list k-group">
             {recommended.map((entry) => {
               const added = known.has(entry.id);
               return (
@@ -274,6 +284,7 @@ export function Connections({ onChanged, onAuthError }: Props) {
             })}
           </ul>
         )}
+        <p className="hint k-group-foot">고르면 추가 화면이 채워져요. 내용을 확인하고 직접 ‘추가’를 누르셔야 연결되고, 아무것도 저절로 설치되지 않아요.</p>
       </div>
 
       {dialog && (
@@ -426,11 +437,11 @@ function ServerItem({ server, open, asking, pending, editable, onToggleOpen, onA
 
           <div className="conn-buttons">
             <button type="button" className="secondary compact" disabled={working} onClick={() => void run("reconnect", () => api.reconnect(server.name))}>
-              <Icon name="refresh" size={14} /> 다시 연결
+              <Icon name="refresh" size={16} /> 다시 연결
             </button>
             {editable && (
               <button type="button" className="secondary compact" onClick={onEdit}>
-                <Icon name="pencil" size={14} /> 편집
+                <Icon name="pencil" size={16} /> 편집
               </button>
             )}
             <span className="grow" />
@@ -447,7 +458,7 @@ function ServerItem({ server, open, asking, pending, editable, onToggleOpen, onA
                 </>
               ) : (
                 <button type="button" className="secondary compact" onClick={() => onAsk(true)}>
-                  <Icon name="trash" size={14} /> 삭제
+                  <Icon name="trash" size={16} /> 삭제
                 </button>
               ))}
           </div>

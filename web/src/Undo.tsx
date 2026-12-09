@@ -50,7 +50,7 @@ export function UndoBar({ undo, onUndo }: { undo: UndoInfo; onUndo: (key: string
     return (
       <div className="k-undo is-done" role="status">
         <p>
-          <Icon name="check" size={14} />
+          <Icon name="check" size={16} />
           되돌렸어요 · 제자리로 {undone.length}개
           {skipped.length > 0 && <> · 그대로 둔 것 {skipped.length}개</>}
           {never.length > 0 && <> · 되돌릴 수 없는 것 {never.length}개</>}
@@ -90,7 +90,7 @@ export function UndoBar({ undo, onUndo }: { undo: UndoInfo; onUndo: (key: string
           onUndo(ref.key).finally(() => setBusy(false));
         }}
       >
-        <Icon name="undo" size={14} />
+        <Icon name="undo" size={16} />
         {busy ? "되돌리는 중…" : armed ? "한 번 더 누르면 되돌려요" : `되돌리기 (${ref.reversible})`}
       </button>
       {ref.unrecorded > 0 && <span className="k-quiet">명령이나 보낸 것 {ref.unrecorded}개는 되돌릴 수 없어요</span>}
