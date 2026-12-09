@@ -415,7 +415,7 @@ function ContextLine({ context, model }: { context: ContextView; model: DeskMode
           </p>
           <p>
             <b className="num">{grouped(limit)}</b> 토큰에 이르면 그 답을 마친 뒤 지금까지의 대화를 인계 메모로 정리하고 새 세션 시작. 새 세션은 그 메모와 최근 대화 몇 마디로 시작하므로 오래된 세부 내용은 흐려질 수 있음.
-            {most !== null && most > limit && ` 모델은 ${grouped(most)} 토큰까지 읽을 수 있지만 속도와 비용을 위해 그보다 먼저 정리.`}
+            {most !== null && most > limit && ` 모델은 ${grouped(most)} 토큰까지 읽을 수 있지만 답할 때마다 대화 전체를 다시 읽어 길수록 느리고 비싸지므로 그보다 먼저 정리.`} 이 기준은 설정 › 모델과 예산에서 변경 가능.
           </p>
           <p>
             {grouped(context.cold_limit)} 토큰을 넘긴 채 {idleWords(context.idle_minutes)} 넘게 쉬었다가 말을 걸면 답하기 전에 먼저 정리. 대화 기록을 지우면 새 세션으로 처음부터 시작.

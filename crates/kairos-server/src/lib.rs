@@ -83,7 +83,7 @@ use axum::{
 };
 pub use changes::ChangedFile;
 pub use decisions::call_sha256;
-pub use desk::{COLD_ROLL_AT, ROLL_AT};
+pub use desk::{COLD_ROLL_AT, ROLL_AT, roll_at};
 pub use events::{
     PlanStatus, PlanStep, QueuedMessage, ReportView, Status, TaskError, TaskEvent, TaskKind,
     TaskSnapshot, TaskSummary, UndoItem, UndoRef, UndoView,

@@ -20,6 +20,8 @@ interface Draft {
   effort: string;
   maxTokens: string;
   compactAt: string;
+  /** `llm.conversation_context`: where the conversation is tidied into a new session. */
+  context: string;
   fallback: boolean;
   daily: string;
   perTask: string;
@@ -27,6 +29,13 @@ interface Draft {
 }
 
 const EFFORT_ORDER = ["low", "medium", "high", "xhigh", "max"];
+
+/** The choices of `llm.conversation_context`, as the setting lists them. */
+const CONTEXT_CHOICES: { id: string; label: string }[] = [
+  { id: "standard", label: "기본" },
+  { id: "wide", label: "40만 토큰" },
+  { id: "max", label: "모델 최대" },
+];
 
 /** One plain line on what the family is good at; from Anthropic's own lineup. */
 const FAMILY_LINE: Record<string, string> = {
@@ -78,6 +87,20 @@ export function costShort(option: ModelOption): string {
   return `${Math.round(1 / ratio)}분의 1`;
 }
 
+/** Where the conversation is tidied on `option` for `choice`, what that costs, and what a price
+ * step on the model means for it. */
+function contextNote(option: ModelOption | null, choice: string): string {
+  const bound = option?.context_bounds[choice];
+  const parts = [
+    `${option && bound !== undefined ? `${option.name}에서는 대화가 ${grouped(bound)} 토큰에 이르면` : "대화가 이만큼 길어지면"} 인계 메모로 정리하고 새 세션 시작.`,
+    "넓힐수록 오래된 내용을 자세히 기억하지만 답할 때마다 대화 전체를 다시 읽으므로 한 번 답하는 비용 증가.",
+  ];
+  const step = option?.price_step ?? null;
+  if (step !== null && bound !== undefined && bound > step) parts.push(`다만 이 모델은 ${grouped(step)} 토큰이 넘는 요청부터 토큰당 값이 더 비쌈.`);
+  else if (step !== null && choice === "standard") parts.push(`이 모델은 ${grouped(step)} 토큰이 넘는 요청부터 값이 비싸지므로 기본에서는 그 전에 정리.`);
+  return parts.join(" ");
+}
+
 /** One line on a model: what it is good at, and what it cannot do. */
 export function modelNote(option: ModelOption): string {
   const parts = [FAMILY_LINE[option.family] ?? "Kairos가 자세히 모르는 모델"];
@@ -100,6 +123,7 @@ function draftOf(view: ConfigView): Draft {
     effort: String(value("llm.effort") ?? "high"),
     maxTokens: grouped(number("llm.max_tokens")),
     compactAt: grouped(number("llm.compact_at_tokens")),
+    context: String(value("llm.conversation_context") ?? "standard"),
     fallback: value("llm.refusal_fallback") === true,
     daily: grouped(number("budget.daily_usd") * rate),
     perTask: grouped(number("budget.per_task_usd") * rate),
@@ -143,6 +167,7 @@ function changes(draft: Draft, base: Draft): Values {
   if (parseAmount(draft.compactAt) !== parseAmount(base.compactAt)) {
     values["llm.compact_at_tokens"] = parseAmount(draft.compactAt);
   }
+  if (draft.context !== base.context) values["llm.conversation_context"] = draft.context;
   if (draft.fallback !== base.fallback) values["llm.refusal_fallback"] = draft.fallback;
   const rate = parseAmount(draft.rate);
   const rateChanged = rate !== parseAmount(base.rate);
@@ -263,6 +288,8 @@ export function ModelBudget({ onChanged, onAuthError, onOpenSpend, focusLimit = 
   const options = view.model_options;
   const selected = options.find((option) => option.id === draft.model) ?? null;
   const savedModel = base.model;
+  // The conversation runs on the model picked there until a new model is saved here.
+  const talking = (threadModel?.chosen && draft.model === savedModel ? options.find((option) => option.id === threadModel.id) : null) ?? selected;
 
   function edit(patch: Partial<Draft>, keys: string[]) {
     setDraft((current) => (current ? { ...current, ...patch } : current));
@@ -537,6 +564,20 @@ export function ModelBudget({ onChanged, onAuthError, onOpenSpend, focusLimit = 
             </div>
           </div>
         </details>
+      </section>
+
+      <section className="k-sgrp" aria-labelledby="mb-context">
+        <h3 id="mb-context">대화 정리 기준</h3>
+        <div className="k-segments" role="radiogroup" aria-labelledby="mb-context">
+          {CONTEXT_CHOICES.map(({ id, label }) => (
+            <label key={id} className={draft.context === id ? "is-on" : undefined}>
+              <input type="radio" name="context" checked={draft.context === id} disabled={busy} onChange={() => edit({ context: id }, ["llm.conversation_context"])} />
+              {label}
+            </label>
+          ))}
+        </div>
+        {errorOf("llm.conversation_context") && <p className="field-error">{errorOf("llm.conversation_context")}</p>}
+        <p className="hint">{contextNote(talking, draft.context)}</p>
       </section>
 
       <section className="k-sgrp" aria-labelledby="mb-budget">

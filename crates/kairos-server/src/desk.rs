@@ -4,8 +4,9 @@
 //! memory and skill index, the previous session's handoff note and the last ten messages of
 //! the thread), then the session's messages, appended. Each wake adds its event as a user
 //! message and the loop adds the now-block. A session rolls over, never in the middle of a
-//! turn, when its requests reach 150k input tokens, or 60k with a cold cache: the model writes
-//! a handoff note in the old session and the next one opens from it.
+//! turn, when its requests reach the bound he chose (150k input tokens unless he widened it), or
+//! 60k with a cold cache: the model writes a handoff note in the old session and the next one
+//! opens from it.
 //!
 //! The desk also keeps the model he picked for the conversation (`thread/model.json`; without
 //! it the settings' model applies) and what the newest session carries, for the context line
@@ -23,11 +24,15 @@ use std::{
 
 use kairos_core::{
     agent::{self, Lane, Resume, Settings, Task},
+    config::ConversationContext,
     prompt, secretary,
     session::{self, Line, Request, Session},
     toolbox::Toolbox,
 };
-use kairos_llm::{Client, Message, Role, models};
+use kairos_llm::{
+    Client, Message, Role,
+    models::{self, Model},
+};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -42,8 +47,10 @@ use crate::{
 };
 
 pub const DIR: &str = "sessions";
-/// A session rolls over once a request carries this many input tokens.
+/// A session rolls over once a request carries this many input tokens, by default.
 pub const ROLL_AT: u64 = 150_000;
+/// The bound when he widens the conversation.
+pub const WIDE_ROLL_AT: u64 = 400_000;
 /// A session rolls over at this many input tokens when its cache has gone cold.
 pub const COLD_ROLL_AT: u64 = 60_000;
 /// Thread messages a new session opens with.
@@ -71,10 +78,26 @@ pub(crate) struct CalendarRead {
     text: String,
 }
 
-/// Where a session on a model with this context window rolls over: at [`ROLL_AT`], or at three
-/// quarters of a smaller window, so a request never reaches the model's limit.
-pub fn roll_at(window: Option<u32>) -> u64 {
-    window.map_or(ROLL_AT, |window| ROLL_AT.min(u64::from(window) / 4 * 3))
+/// Where a session on `model` rolls over for his choice. The bound is checked after a request
+/// reaches it, so each choice keeps room below the model's limits for the turn that crosses it
+/// and the handoff note:
+/// - standard: [`ROLL_AT`], at most three quarters of the window, and a tenth below a price
+///   step, so the default never pays a long-prompt rate;
+/// - wide: [`WIDE_ROLL_AT`], at most 85% of the window;
+/// - max: 85% of the window (850k of 1M), the last 15% left for the answer and the note.
+///
+/// A model whose window nobody described stays at [`ROLL_AT`] whatever the choice.
+pub fn roll_at(choice: ConversationContext, model: &Model) -> u64 {
+    let Some(window) = model.max_input.map(u64::from) else { return ROLL_AT };
+    let most = window / 20 * 17;
+    match choice {
+        ConversationContext::Standard => {
+            let below_step = model.price_step.map_or(u64::MAX, |step| u64::from(step) / 10 * 9);
+            ROLL_AT.min(window / 4 * 3).min(below_step)
+        }
+        ConversationContext::Wide => WIDE_ROLL_AT.min(most),
+        ConversationContext::Max => most,
+    }
 }
 
 /// The model he picked in the conversation, as kept on disk.
@@ -518,8 +541,9 @@ impl TaskManager {
         self.desk().set_step(None);
         self.desk().set_busy(false);
         self.state_changed();
-        // At the hard bound the session rolls over now, between turns.
-        let bound = roll_at(models::find(&settings.model).max_input);
+        // At the hard bound the session rolls over now, between turns. The settings carry the
+        // conversation's model, the one the context line shows.
+        let bound = roll_at(settings.conversation_context, &models::find(&settings.model));
         if let Ok(session) = Session::load(&path)
             && session.last_request().is_some_and(|r| r.input_total() >= bound)
         {
@@ -571,7 +595,7 @@ impl TaskManager {
         if let Some(last) = session.last_request() {
             let total = last.input_total();
             let model = models::find(&settings.model);
-            let bound = roll_at(model.max_input);
+            let bound = roll_at(settings.conversation_context, &model);
             // The toolbox's clock: the system's in the app, a fixed one in tests and exams.
             let idle = chrono::DateTime::parse_from_rfc3339(&last.at)
                 .map(|at| toolbox.clock.now().signed_duration_since(at))
@@ -955,12 +979,44 @@ mod tests {
 
     use super::*;
 
+    fn table(id: &str) -> Model {
+        models::Catalog::builtin().find(id)
+    }
+
+    fn with_window(window: Option<u32>) -> Model {
+        Model { max_input: window, price_step: None, ..table("claude-opus-5-5") }
+    }
+
     #[test]
-    fn a_session_rolls_over_before_a_small_window_fills() {
-        assert_eq!(roll_at(None), ROLL_AT);
-        assert_eq!(roll_at(Some(1_000_000)), ROLL_AT);
-        assert_eq!(roll_at(Some(200_000)), ROLL_AT);
-        assert_eq!(roll_at(Some(100_000)), 75_000);
+    fn a_session_rolls_over_at_his_choice_before_the_window_fills() {
+        use ConversationContext::{Max, Standard, Wide};
+        let bounds = |window| {
+            let model = with_window(window);
+            [Standard, Wide, Max].map(|choice| roll_at(choice, &model))
+        };
+        assert_eq!(bounds(Some(1_000_000)), [ROLL_AT, WIDE_ROLL_AT, 850_000]);
+        assert_eq!(bounds(Some(200_000)), [ROLL_AT, 170_000, 170_000]);
+        assert_eq!(bounds(Some(100_000)), [75_000, 85_000, 85_000]);
+        // Nobody described the window: every choice stays at the default.
+        assert_eq!(bounds(None), [ROLL_AT; 3]);
+        // The table's models.
+        let opus = table("claude-opus-5-5");
+        assert_eq!(roll_at(Standard, &opus), ROLL_AT);
+        assert_eq!(roll_at(Max, &opus), 850_000);
+        assert_eq!(roll_at(Max, &table("claude-haiku-4-5")), 170_000);
+    }
+
+    #[test]
+    fn the_default_stays_below_a_price_step_and_a_wider_choice_may_cross_it() {
+        use ConversationContext::{Max, Standard, Wide};
+        let haiku = table("claude-haiku-5-5");
+        assert_eq!(haiku.price_step, Some(100_000));
+        assert_eq!(roll_at(Standard, &haiku), 90_000);
+        assert_eq!(roll_at(Wide, &haiku), WIDE_ROLL_AT);
+        assert_eq!(roll_at(Max, &haiku), 850_000);
+        // A step above the default changes nothing.
+        let model = Model { price_step: Some(200_000), ..with_window(Some(1_000_000)) };
+        assert_eq!(roll_at(Standard, &model), ROLL_AT);
     }
 
     #[test]

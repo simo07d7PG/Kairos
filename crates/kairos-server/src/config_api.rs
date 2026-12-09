@@ -8,7 +8,7 @@
 
 use std::{collections::BTreeMap, fs, path::Path};
 
-use kairos_core::{Config, config_edit};
+use kairos_core::{Config, config::ConversationContext, config_edit};
 use kairos_llm::models::{Catalog, Model};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -45,6 +45,10 @@ struct Field {
 }
 
 const EFFORTS: &[&str] = &["low", "medium", "high", "xhigh", "max"];
+/// `llm.conversation_context`, as the config file spells each choice.
+const CONTEXTS: &[&str] = &["standard", "wide", "max"];
+const CONTEXT_CHOICES: [ConversationContext; 3] =
+    [ConversationContext::Standard, ConversationContext::Wide, ConversationContext::Max];
 const SHELL: &[&str] = &["auto", "ask"];
 const DESKTOP: &[&str] = &["ask_once", "ask", "auto"];
 const MEMORY: &[&str] = &["guarded", "ask", "auto"];
@@ -63,6 +67,7 @@ const FIELDS: &[Field] = &[
     field("llm.effort", "model", Kind::Choice(EFFORTS), false),
     field("llm.max_tokens", "model", Kind::Int { min: 1, max: 128_000 }, false),
     field("llm.compact_at_tokens", "model", Kind::Int { min: 0, max: 10_000_000 }, false),
+    field("llm.conversation_context", "model", Kind::Choice(CONTEXTS), false),
     field("llm.refusal_fallback", "model", Kind::Bool, false),
     field("budget.daily_usd", "budget", Kind::Float, false),
     field("budget.per_task_usd", "budget", Kind::Float, false),
@@ -172,6 +177,12 @@ pub struct ModelOption {
     pub max_output: Option<u32>,
     /// The most input tokens one request may carry (the context window), when known.
     pub context_window: Option<u32>,
+    /// A request longer than this many input tokens is billed at a higher rate, when the model
+    /// has such a step.
+    pub price_step: Option<u32>,
+    /// Where the conversation rolls over on this model, by `llm.conversation_context` choice.
+    #[cfg_attr(test, ts(type = "Record<string, number>"))]
+    pub context_bounds: BTreeMap<String, u64>,
     /// Long work is summarized on the server, so `llm.compact_at_tokens` applies.
     pub compaction: bool,
     /// A declined request is retried on another model, so `llm.refusal_fallback` applies.
@@ -290,6 +301,12 @@ pub(crate) fn model_options(catalog: &Catalog) -> Vec<ModelOption> {
                 .map(|(price, base)| (price / base * 1000.0).round() / 1000.0),
             max_output: model.max_output,
             context_window: model.max_input,
+            price_step: model.price_step,
+            context_bounds: CONTEXTS
+                .iter()
+                .zip(CONTEXT_CHOICES)
+                .map(|(name, choice)| ((*name).to_owned(), crate::desk::roll_at(choice, model)))
+                .collect(),
             compaction: model.compaction,
             fallbacks: model.fallbacks,
         })
@@ -550,6 +567,18 @@ mod tests {
     }
 
     #[test]
+    fn the_context_choices_are_spelled_as_the_config_file_spells_them() {
+        for (name, choice) in CONTEXTS.iter().zip(CONTEXT_CHOICES) {
+            let text = format!("[llm]\nconversation_context = \"{name}\"\n");
+            let config = Config::from_toml_str(&text).expect("a known choice");
+            assert_eq!(config.llm.conversation_context, choice);
+        }
+        assert_eq!(CONTEXTS.len(), CONTEXT_CHOICES.len());
+        let default = Config::default().llm.conversation_context;
+        assert_eq!(default, CONTEXT_CHOICES[0], "the first option is the default");
+    }
+
+    #[test]
     fn ids_name_their_family_and_version_without_the_date() {
         assert_eq!(family_version("claude-opus-5-5"), ("opus".to_owned(), vec![5, 5]));
         assert_eq!(family_version("claude-sonnet-5"), ("sonnet".to_owned(), vec![5]));
@@ -572,6 +601,17 @@ mod tests {
         assert_eq!(opus.efforts, ["low", "medium", "high", "xhigh", "max"]);
         assert!(opus.compaction && opus.fallbacks);
         assert_eq!(opus.context_window, Some(1_000_000));
+        assert_eq!(opus.price_step, None);
+        let bounds = |option: &ModelOption| {
+            CONTEXTS
+                .iter()
+                .map(|name| option.context_bounds.get(*name).copied())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(bounds(opus), [Some(150_000), Some(400_000), Some(850_000)]);
+        let haiku = option(&options, "claude-haiku-5-5");
+        assert_eq!(haiku.price_step, Some(100_000));
+        assert_eq!(bounds(haiku), [Some(90_000), Some(400_000), Some(850_000)]);
 
         assert_eq!(option(&options, "claude-fable-5-2").cost_ratio, Some(2.0));
         assert_eq!(option(&options, "claude-sonnet-5-5").cost_ratio, Some(0.5));

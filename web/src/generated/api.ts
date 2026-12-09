@@ -1062,6 +1062,15 @@ max_output: number | null,
  */
 context_window: number | null, 
 /**
+ * A request longer than this many input tokens is billed at a higher rate, when the model
+ * has such a step.
+ */
+price_step: number | null, 
+/**
+ * Where the conversation rolls over on this model, by `llm.conversation_context` choice.
+ */
+context_bounds: Record<string, number>, 
+/**
  * Long work is summarized on the server, so `llm.compact_at_tokens` applies.
  */
 compaction: boolean, 

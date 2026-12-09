@@ -195,6 +195,9 @@ pub struct LlmConfig {
     /// Summarize older turns once the input reaches this many tokens
     /// (at least 50000); 0 turns compaction off.
     pub compact_at_tokens: u32,
+    /// How much of the conversation the desk carries before it closes the session with a
+    /// handoff note and opens a new one.
+    pub conversation_context: ConversationContext,
     /// The title model of earlier versions; removed.
     #[serde(skip_serializing)]
     pub small_model: Retired,
@@ -213,10 +216,25 @@ impl Default for LlmConfig {
             max_turns: Retired,
             refusal_fallback: true,
             compact_at_tokens: 150_000,
+            conversation_context: ConversationContext::Standard,
             small_model: Retired,
             auto_title: Retired,
         }
     }
+}
+
+/// Where the desk's conversation session rolls over. Every request re-reads the whole session,
+/// so a wider one remembers more detail and costs more per answer.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ConversationContext {
+    /// 150k tokens, or less where the model's window or price list calls for it.
+    #[default]
+    Standard,
+    /// 400k tokens.
+    Wide,
+    /// As much of the model's window as leaves room for a turn and the handoff note.
+    Max,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -1299,6 +1317,28 @@ hosts = ["pc.tailnet.example"]
         ));
         assert!(matches!(
             parse("[policy]\nrequire_approval = [\"everything\"]"),
+            Err(ConfigTextError::Parse(_))
+        ));
+    }
+
+    #[test]
+    fn the_conversation_context_defaults_to_standard_and_old_files_still_load() {
+        assert_eq!(Config::default().llm.conversation_context, ConversationContext::Standard);
+        let old = parse("[llm]\nmodel = \"claude-opus-5-5\"\n").expect("old file");
+        assert_eq!(old.llm.conversation_context, ConversationContext::Standard);
+        for (text, choice) in [
+            ("standard", ConversationContext::Standard),
+            ("wide", ConversationContext::Wide),
+            ("max", ConversationContext::Max),
+        ] {
+            let config = parse(&format!("[llm]\nconversation_context = \"{text}\"\n"))
+                .expect("a known choice");
+            assert_eq!(config.llm.conversation_context, choice);
+            let saved = toml::to_string(&config).expect("serializes");
+            assert_eq!(parse(&saved).ok(), Some(config), "round trip of {text}");
+        }
+        assert!(matches!(
+            parse("[llm]\nconversation_context = \"huge\""),
             Err(ConfigTextError::Parse(_))
         ));
     }

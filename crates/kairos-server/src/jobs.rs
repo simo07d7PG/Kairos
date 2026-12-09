@@ -654,10 +654,11 @@ impl TaskManager {
         }
     }
 
-    /// What the desk's session carries, against the conversation's model.
+    /// What the desk's session carries, against the conversation's model and the bound he
+    /// chose: the same model and bound the desk rolls over at (`settings_for(Lane::Desk)`).
     fn context_view(&self) -> ContextView {
         let model = kairos_llm::models::find(&self.thread_model());
-        let limit = crate::desk::roll_at(model.max_input);
+        let limit = crate::desk::roll_at(self.settings().conversation_context, &model);
         ContextView {
             used: self.desk.context_used(),
             limit,

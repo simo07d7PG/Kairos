@@ -127,6 +127,7 @@ fn settings() -> Settings {
         mcp_default_approval: McpApproval::ReadOnly,
         mcp_timeout: Duration::from_secs(60),
         compact_at_tokens: 150_000,
+        conversation_context: Default::default(),
         max_images: 20,
         memory_approval: kairos_core::config::MemoryApproval::Guarded,
         security: Default::default(),

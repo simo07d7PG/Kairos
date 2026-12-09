@@ -44,6 +44,16 @@ pub fn price_for(model: &str) -> Option<Price> {
     })
 }
 
+/// The step and the higher price of a model that bills a long prompt at a higher rate: a request
+/// whose input, cache reads and writes included, is longer than the step pays the higher price
+/// for all of its tokens. The step is the model row's `price_step`.
+fn long_price_for(model: &str) -> Option<(u64, Price)> {
+    match model {
+        "claude-haiku-5-5" => Some((100_000, price(0.50, 2.50, 0.625, 0.05))),
+        _ => None,
+    }
+}
+
 /// An estimated cost split by what it paid for, in US dollars.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -83,7 +93,13 @@ impl CostParts {
     }
 }
 
-fn cost_of(price: Price, usage: &Usage) -> CostParts {
+fn cost_of(model: &str, usage: &Usage) -> CostParts {
+    let input =
+        usage.input_tokens + usage.cache_creation_input_tokens + usage.cache_read_input_tokens;
+    let price = match long_price_for(model) {
+        Some((step, long)) if input > step => long,
+        _ => price_for(model).unwrap_or(FALLBACK),
+    };
     let per_token = |tokens: u64, per_million: f64| tokens as f64 * per_million / 1_000_000.0;
     CostParts {
         input: per_token(usage.input_tokens, price.input),
@@ -122,19 +138,17 @@ pub fn estimate_parts(model: &str, usage: &Map<String, Value>) -> CostParts {
 }
 
 fn token_cost(model: &str, usage: &Map<String, Value>) -> CostParts {
-    let price_or_fallback = |model: &str| price_for(model).unwrap_or(FALLBACK);
-
     if let Some(iterations) =
         usage.get("iterations").and_then(Value::as_array).filter(|i| !i.is_empty())
     {
         let mut parts = CostParts::default();
         for entry in iterations {
             let entry_model = entry.get("model").and_then(Value::as_str).unwrap_or(model);
-            parts.add(&cost_of(price_or_fallback(entry_model), &Usage::from_json(entry)));
+            parts.add(&cost_of(entry_model, &Usage::from_json(entry)));
         }
         return parts;
     }
-    cost_of(price_or_fallback(model), &Usage::from_json(&Value::Object(usage.clone())))
+    cost_of(model, &Usage::from_json(&Value::Object(usage.clone())))
 }
 
 #[cfg(test)]
@@ -164,6 +178,26 @@ mod tests {
         assert!((parts.cache_write - 1.0).abs() < 1e-9);
         assert!((parts.cache_read - 0.2).abs() < 1e-9);
         assert_eq!(parts.search, 0.0);
+    }
+
+    #[test]
+    fn a_haiku_prompt_past_the_step_pays_the_long_price_for_all_its_tokens() {
+        let at = |input: u64, cache_read: u64| {
+            let usage = map(json!({"input_tokens": input, "cache_read_input_tokens": cache_read,
+                                   "output_tokens": 1_000_000}));
+            estimate_cost("claude-haiku-5-5", &usage)
+        };
+        // 100k of input: the standard price. 0.01 + 0.50
+        assert!((at(10_000, 90_000) - (0.001 + 0.0009 + 0.50)).abs() < 1e-9);
+        // One token more, cache reads included: every token at the long price.
+        let long = at(10_001, 90_000);
+        assert!((long - (10_001.0 * 0.50 + 90_000.0 * 0.05) / 1e6 - 2.50).abs() < 1e-9, "{long}");
+        // The step is the model row's.
+        let catalog = crate::models::Catalog::builtin();
+        for model in catalog.offered() {
+            let step = long_price_for(&model).map(|(step, _)| step);
+            assert_eq!(step, catalog.find(&model).price_step.map(u64::from), "{model}");
+        }
     }
 
     #[test]

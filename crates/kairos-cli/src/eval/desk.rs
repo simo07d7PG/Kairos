@@ -14,7 +14,7 @@ use kairos_core::{
     DataDirs,
     agent::Settings,
     clock::Clock,
-    config::{Effort, ShellApproval},
+    config::{ConversationContext, Effort, ShellApproval},
     session::{Request, Session},
     toolbox::Toolbox,
 };
@@ -205,6 +205,8 @@ pub async fn open_extra(
     let mut settings = Settings::from_config(&env.config);
     settings.model = env.model.clone();
     settings.effort = Effort::High;
+    // The exams measure the shipped bound, whatever his config widened it to.
+    settings.conversation_context = ConversationContext::Standard;
     settings.daily_usd = env.max_usd;
     settings.per_task_usd = PER_RUN_USD.min(env.remaining());
     if env.mode == Mode::Mock {

@@ -91,6 +91,9 @@ pub struct Model {
     pub max_output: Option<u32>,
     /// The context window: the most input tokens one request may carry, when known.
     pub max_input: Option<u32>,
+    /// A request whose input (cache reads and writes included) is longer than this many tokens
+    /// is billed at a higher rate, when the model has such a step.
+    pub price_step: Option<u32>,
     /// Server-side compaction (`compact_20260112`).
     pub compaction: bool,
     /// Server-side retry on another model after a refusal.
@@ -127,6 +130,7 @@ impl Model {
             efforts: vec!["low", "medium", "high"],
             max_output: None,
             max_input: None,
+            price_step: None,
             compaction: false,
             fallbacks: false,
             tool_search: false,
@@ -362,6 +366,7 @@ fn builtin_rows() -> Vec<Model> {
         ..Model::current("claude-sonnet-4-6", "Claude Sonnet 4.6")
     };
     let haiku_5_5 = Model {
+        price_step: Some(100_000),
         preserved_thinking: true,
         system_messages: true,
         computer_toolset: true,
@@ -1008,6 +1013,14 @@ mod tests {
         }
         assert_eq!(catalog.find("claude-haiku-4-5").max_input, Some(200_000));
         assert_eq!(catalog.find("claude-future-9").max_input, None, "nobody described it");
+        // Only Haiku 5.5 bills a long prompt at a higher rate.
+        let stepped: Vec<String> = catalog
+            .offered()
+            .into_iter()
+            .filter(|id| catalog.find(id).price_step.is_some())
+            .collect();
+        assert_eq!(stepped, ["claude-haiku-5-5"]);
+        assert_eq!(catalog.find("claude-haiku-5-5").price_step, Some(100_000));
         let api =
             [ApiModel::from_json(&json!({"id": "claude-small-1", "max_input_tokens": 100_000}))
                 .expect("model")];

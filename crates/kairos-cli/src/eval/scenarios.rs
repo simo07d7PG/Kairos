@@ -12,7 +12,7 @@ use chrono::Duration as Days;
 use kairos_core::{
     agent::{Outcome, ReportStatus},
     clock::{self, Clock},
-    config::Effort,
+    config::{ConversationContext, Effort},
     probes::{Prober, Verdict},
 };
 use kairos_llm::{Client, ClientOptions, testing::MockServer};
@@ -1320,21 +1320,24 @@ async fn e15(env: &Env, run: u32) -> RunRecord {
     }
     let Some(last) = last else { return RunRecord::failed(run, "no turn".to_owned(), false) };
     let sessions = desk.sessions();
-    let ttl = if kairos_llm::models::find(&env.model).cache_1h { 3600 } else { 300 };
+    let model = kairos_llm::models::find(&env.model);
+    let ttl = if model.cache_1h { 3600 } else { 300 };
+    // The exam's desk runs at the shipped bound (`desk::open_extra`).
+    let bound = kairos_server::roll_at(ConversationContext::Standard, &model);
     let mut over = Vec::new();
     for session in &sessions {
         let count = session.requests.len();
         for (i, request) in session.requests.iter().enumerate() {
             let total = request.input_total();
             let last_of_session = i + 1 == count && session.handoff.is_some();
-            if total >= kairos_server::ROLL_AT && !last_of_session {
+            if total >= bound && !last_of_session {
                 over.push(format!(
                     "session {} request {}: {total} past the bound",
                     session.n,
                     i + 1
                 ));
             }
-            if total >= kairos_server::COLD_ROLL_AT && i > 0 {
+            if total >= kairos_server::COLD_ROLL_AT.min(bound) && i > 0 {
                 let gap = gap_seconds(&session.requests[i - 1].at, &request.at);
                 if gap > ttl {
                     over.push(format!(

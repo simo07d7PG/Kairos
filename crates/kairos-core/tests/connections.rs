@@ -74,6 +74,7 @@ fn settings(model: &str) -> Settings {
         mcp_default_approval: McpApproval::Auto,
         mcp_timeout: Duration::from_secs(30),
         compact_at_tokens: 0,
+        conversation_context: Default::default(),
         max_images: 20,
         memory_approval: MemoryApproval::Guarded,
         security: Default::default(),

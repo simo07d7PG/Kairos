@@ -573,6 +573,59 @@ async fn the_context_line_counts_the_last_request_and_starts_over_after_an_erase
 }
 
 #[tokio::test]
+async fn the_context_line_shows_the_bound_he_chose_for_the_conversations_model() {
+    let mut config = Config::default();
+    config.llm.conversation_context = kairos_core::config::ConversationContext::Wide;
+    let fixture = Fixture::with_config(config).await;
+    let limits = |context: &Value| {
+        (context["limit"].as_u64(), context["window"].as_u64(), context["cold_limit"].as_u64())
+    };
+    let context = &fixture.state().await["desk"]["context"];
+    assert_eq!(limits(context), (Some(400_000), Some(1_000_000), Some(60_000)));
+
+    // Saved in the settings: the line follows at once.
+    let (status, view) = api(
+        &fixture.app,
+        "PUT",
+        "/api/config",
+        Some(json!({"values": {"llm.conversation_context": "max"}})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{view}");
+    assert!(fixture.config_text().contains("conversation_context = \"max\""));
+    let field = view["fields"]
+        .as_array()
+        .expect("fields")
+        .iter()
+        .find(|f| f["key"] == "llm.conversation_context")
+        .expect("the setting is listed");
+    assert_eq!(field["options"], json!(["standard", "wide", "max"]));
+    assert_eq!(field["default"], "standard");
+    let context = &fixture.state().await["desk"]["context"];
+    assert_eq!(limits(context), (Some(850_000), Some(1_000_000), Some(60_000)));
+    let (status, body) = api(
+        &fixture.app,
+        "PUT",
+        "/api/config",
+        Some(json!({"values": {"llm.conversation_context": "huge"}})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+
+    // Back to the default, with Haiku 5.5 picked in the conversation: below its price step.
+    api(
+        &fixture.app,
+        "PUT",
+        "/api/config",
+        Some(json!({"values": {"llm.conversation_context": null}})),
+    )
+    .await;
+    api(&fixture.app, "PUT", "/api/thread/model", Some(json!({"model": "claude-haiku-5-5"}))).await;
+    let context = &fixture.state().await["desk"]["context"];
+    assert_eq!(limits(context), (Some(90_000), Some(1_000_000), Some(60_000)));
+}
+
+#[tokio::test]
 async fn a_message_or_a_desk_turn_is_erased_and_brought_back() {
     let fixture = Fixture::new().await;
     fixture.desk(vec![done("첫 답이에요."), done("둘째 답이에요.")]);

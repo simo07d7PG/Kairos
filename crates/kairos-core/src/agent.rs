@@ -46,8 +46,8 @@ use sha2::{Digest, Sha256};
 use crate::{
     clock::{self, Presence},
     config::{
-        ApprovalCategory, ClassifierMode, Config, DataDirs, DesktopApproval, Effort, McpApproval,
-        MemoryApproval, ShellApproval,
+        ApprovalCategory, ClassifierMode, Config, ConversationContext, DataDirs, DesktopApproval,
+        Effort, McpApproval, MemoryApproval, ShellApproval,
     },
     prompt,
     rules::{RuleOffer, RuleSpec},
@@ -83,6 +83,8 @@ pub struct Settings {
     /// Input tokens that trigger server-side compaction in a job; 0 is off. The desk never
     /// compacts: it rolls over to a new session instead.
     pub compact_at_tokens: u32,
+    /// Where the desk's session rolls over, against the model's window.
+    pub conversation_context: ConversationContext,
     /// Most images kept in the history; older ones are replaced in batches.
     pub max_images: usize,
     /// When memory writes need approval.
@@ -136,6 +138,7 @@ impl Settings {
             mcp_default_approval: config.mcp.windows_registry_approval,
             mcp_timeout: Duration::from_secs(config.tools.mcp_timeout_secs),
             compact_at_tokens: config.llm.compact_at_tokens,
+            conversation_context: config.llm.conversation_context,
             max_images: config.tools.max_images,
             memory_approval: config.policy.memory,
             security: SecuritySettings::from_config(config),

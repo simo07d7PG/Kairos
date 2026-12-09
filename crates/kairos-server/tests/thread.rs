@@ -19,7 +19,7 @@ use http_body_util::BodyExt;
 use kairos_core::{
     DataDirs,
     agent::Settings,
-    config::Config,
+    config::{Config, ConversationContext},
     prompt,
     session::{self, Session},
     testing,
@@ -1106,6 +1106,43 @@ async fn the_desk_session_rolls_over_with_a_handoff_note_at_the_bound() {
         fixture.requests("desk")[0]["system"],
         "the handoff reads the same prefix"
     );
+}
+
+#[tokio::test]
+async fn a_widened_conversation_keeps_its_session_past_the_default_bound() {
+    let mut settings = Settings::from_config(&Config::default());
+    settings.conversation_context = ConversationContext::Wide;
+    let fixture = Fixture::with_settings(settings).await;
+    let long = |cache_read: u64, text: &str| {
+        MockReply::Stream(message_stream_with(
+            vec![json!({"type": "text", "text": text})],
+            json!({"stop_reason": "end_turn"}),
+            json!({"input_tokens": 1000, "cache_read_input_tokens": cache_read, "output_tokens": 20}),
+        ))
+    };
+    fixture.desk(vec![long(155_000, "첫 답이에요."), long(400_000, "둘째 답이에요.")]);
+    fixture.handoff(vec![done("A long talk.")]);
+    fixture.post("긴 이야기 하나").await;
+    fixture.until("the first answer", |e| has_text(e, "desk", "첫 답이에요.")).await;
+    fixture.post("긴 이야기 둘").await;
+    fixture.until("the second answer", |e| has_text(e, "desk", "둘째 답이에요.")).await;
+    let path = fixture.data().join("sessions").join("1.jsonl");
+    for _ in 0..300 {
+        if Session::load(&path).is_ok_and(|s| s.handoff.is_some()) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    // 156k did not close the session; 401k, past the wide bound, did.
+    let first = Session::load(&path).expect("first");
+    let answers: Vec<&str> = first
+        .messages
+        .iter()
+        .filter(|m| m.role == kairos_llm::Role::Assistant)
+        .flat_map(|m| m.content.iter().filter_map(|b| b.as_text()))
+        .collect();
+    assert_eq!(answers, ["첫 답이에요.", "둘째 답이에요."]);
+    assert_eq!(first.handoff.as_deref(), Some("A long talk."));
 }
 
 #[tokio::test]
