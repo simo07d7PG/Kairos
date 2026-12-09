@@ -295,7 +295,7 @@ async fn he_is_addressed_as_daepyonim_until_he_changes_it_and_every_change_is_ke
     assert_eq!((line["before"].as_str(), line["after"].as_str()), (Some("대표님"), Some("호영님")));
 
     for (bad, says) in [
-        ("   ", "적어"),
+        ("   ", "입력"),
         ("가나다라마바사아자차카타파하가나다라마바사", "20자"),
         ("호영\n님", "한 줄"),
     ] {
@@ -416,7 +416,7 @@ async fn his_pick_of_model_runs_the_next_answer_and_job_until_he_goes_back_to_th
         let (status, body) =
             api(&fixture.app, "PUT", "/api/thread/model", Some(json!({"model": bad}))).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{bad}");
-        assert_eq!(body["error"], "목록에 있는 모델을 골라 주세요.");
+        assert_eq!(body["error"], "목록에 있는 모델 선택 필요.");
     }
     assert_eq!(fixture.state().await["desk"]["model"]["id"], "claude-opus-5-5");
 
@@ -814,7 +814,7 @@ async fn the_desk_erases_only_after_his_yes_and_starts_afresh() {
     assert_eq!(said_by_owner(&entries), ["안녕", "대화 기록 다 지워줘"], "nothing went yet");
     let requested = &of(&entries, "desk", "approval_requested")[0]["event"];
     assert_eq!(requested["effect"], "irreversible");
-    assert_eq!(requested["headline"], "대화 기록을 지우려고 해요");
+    assert_eq!(requested["headline"], "대화 기록 삭제 요청");
     assert_eq!(requested["grantable"], false);
 
     fixture.desk(vec![done("지웠어요.")]);

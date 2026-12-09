@@ -194,25 +194,25 @@ fn now() -> String {
 }
 
 /// What a recognisable act is about to do, in Korean: a sentence for the card's headline and a
-/// noun phrase for the line it folds to once answered (`메일을 보내려고 해요`, `메일 보내기`).
+/// noun phrase for the line it folds to once answered (`메일 발송 요청`, `메일 보내기`).
 /// `None` when the call is not one Kairos recognises; the card then says it generally.
 pub fn headline(tool: &str, input: &Value, effect: Effect) -> Option<(String, String)> {
     let pair = |sentence: &str, noun: &str| Some((sentence.to_owned(), noun.to_owned()));
     if tool == "follow_up" {
-        return pair("약속을 잡으려고 해요", "약속 잡기");
+        return pair("약속 잡기 요청", "약속 잡기");
     }
     if tool == kairos_core::agent::SET_ADDRESS_TOOL {
-        return pair("부르는 말을 바꾸려고 해요", "부르는 말 바꾸기");
+        return pair("부르는 말 변경 요청", "부르는 말 바꾸기");
     }
     if tool == kairos_core::agent::ERASE_HISTORY_TOOL {
-        return pair("대화 기록을 지우려고 해요", "대화 기록 지우기");
+        return pair("대화 기록 삭제 요청", "대화 기록 지우기");
     }
     // The screen gate: a declared submission, or a click or key the host caught.
     if tool == kairos_core::agent::DECLARE_TOOL {
         return if effect == Effect::Irreversible {
-            pair("화면에서 되돌릴 수 없는 일을 하려고 해요", "화면에서 되돌릴 수 없는 일")
+            pair("화면에서 되돌릴 수 없는 일 요청", "화면에서 되돌릴 수 없는 일")
         } else {
-            pair("화면에서 밖으로 보내려고 해요", "화면에서 보내기")
+            pair("화면에서 외부 전송 요청", "화면에서 보내기")
         };
     }
     if tool == "computer" && input.get("target").is_some() {
@@ -220,13 +220,13 @@ pub fn headline(tool: &str, input: &Value, effect: Effect) -> Option<(String, St
         let action = input.get("action").and_then(Value::as_str).unwrap_or("");
         return match name {
             Some(name) => Some((
-                format!("화면에서 ‘{name}’ 단추를 누르려고 해요"),
+                format!("화면의 ‘{name}’ 단추 누르기 요청"),
                 format!("화면에서 ‘{name}’ 누르기"),
             )),
             None if action.starts_with("key") || action.starts_with("type") => {
-                pair("화면에서 Enter로 보내려고 해요", "화면에서 Enter로 보내기")
+                pair("화면에서 Enter로 보내기 요청", "화면에서 Enter로 보내기")
             }
-            None => pair("화면에서 보내는 단추를 누르려고 해요", "화면에서 보내기"),
+            None => pair("화면의 보내기 단추 누르기 요청", "화면에서 보내기"),
         };
     }
     let rest = tool.strip_prefix("mcp__")?;
@@ -240,35 +240,35 @@ pub fn headline(tool: &str, input: &Value, effect: Effect) -> Option<(String, St
         return None;
     }
     if has(&["reply"]) && mail {
-        pair("메일에 답장하려고 해요", "메일 답장")
+        pair("메일 답장 요청", "메일 답장")
     } else if has(&["forward"]) && mail {
-        pair("메일을 전달하려고 해요", "메일 전달")
+        pair("메일 전달 요청", "메일 전달")
     } else if has(&["draft"]) {
-        pair("메일 초안을 만들려고 해요", "메일 초안 만들기")
+        pair("메일 초안 작성 요청", "메일 초안 만들기")
     } else if has(&["send"]) && mail {
-        pair("메일을 보내려고 해요", "메일 보내기")
+        pair("메일 발송 요청", "메일 보내기")
     } else if has(&["send", "post_message", "postmessage", "reply", "chat"]) {
-        pair("메시지를 보내려고 해요", "메시지 보내기")
+        pair("메시지 발송 요청", "메시지 보내기")
     } else if has(&["event", "meeting", "calendar", "appointment"]) {
         if has(&["delete", "cancel", "remove"]) {
-            pair("일정을 지우려고 해요", "일정 지우기")
+            pair("일정 삭제 요청", "일정 지우기")
         } else if has(&["update", "edit", "move", "patch", "change"]) {
-            pair("일정을 바꾸려고 해요", "일정 바꾸기")
+            pair("일정 변경 요청", "일정 바꾸기")
         } else {
-            pair("일정을 만들려고 해요", "일정 만들기")
+            pair("일정 추가 요청", "일정 만들기")
         }
     } else if has(&["invite"]) {
-        pair("초대를 보내려고 해요", "초대 보내기")
+        pair("초대 발송 요청", "초대 보내기")
     } else if has(&["upload"]) {
-        pair("파일을 올리려고 해요", "파일 올리기")
+        pair("파일 업로드 요청", "파일 올리기")
     } else if has(&["share"]) {
-        pair("공유하려고 해요", "공유하기")
+        pair("공유 요청", "공유하기")
     } else if has(&["pay", "purchase", "order", "checkout", "transfer"]) {
-        pair("돈을 내거나 보내려고 해요", "결제·송금")
+        pair("결제·송금 요청", "결제·송금")
     } else if has(&["delete", "remove", "trash"]) {
-        pair("연결된 서비스에서 무언가를 지우려고 해요", "연결된 서비스에서 지우기")
+        pair("연결된 서비스에서 삭제 요청", "연결된 서비스에서 지우기")
     } else if has(&["publish", "post", "tweet"]) {
-        pair("글을 올리려고 해요", "글 올리기")
+        pair("글 게시 요청", "글 올리기")
     } else {
         None
     }
@@ -567,10 +567,10 @@ impl DecisionStore {
             State::Pending => {}
             State::Expired => {
                 return Err(TaskError::Conflict(
-                    "기한(72시간)이 지난 확인이에요. 필요하면 다시 부탁해 주세요.".to_owned(),
+                    "기한(72시간)이 지난 확인. 필요하면 다시 요청.".to_owned(),
                 ));
             }
-            _ => return Err(TaskError::Conflict("이미 답하신 확인이에요.".to_owned())),
+            _ => return Err(TaskError::Conflict("이미 답한 확인.".to_owned())),
         }
         let expired = record
             .expires_at
@@ -583,7 +583,7 @@ impl DecisionStore {
             let record = record.clone();
             self.save(&record);
             return Err(TaskError::Conflict(
-                "기한(72시간)이 지난 확인이에요. 필요하면 다시 부탁해 주세요.".to_owned(),
+                "기한(72시간)이 지난 확인. 필요하면 다시 요청.".to_owned(),
             ));
         }
         record.state = state;
@@ -864,38 +864,29 @@ mod tests {
         let say = |tool: &str, input: &Value| {
             headline(tool, input, Effect::Outward).map(|(sentence, _)| sentence)
         };
-        assert_eq!(say("mcp__mail__send_mail", &mail).as_deref(), Some("메일을 보내려고 해요"));
-        assert_eq!(
-            say("mcp__gmail__reply_to_thread", &mail).as_deref(),
-            Some("메일에 답장하려고 해요")
-        );
+        assert_eq!(say("mcp__mail__send_mail", &mail).as_deref(), Some("메일 발송 요청"));
+        assert_eq!(say("mcp__gmail__reply_to_thread", &mail).as_deref(), Some("메일 답장 요청"));
         assert_eq!(
             say("mcp__slack__send_message", &json!({"channel": "c"})).as_deref(),
-            Some("메시지를 보내려고 해요")
+            Some("메시지 발송 요청")
         );
         assert_eq!(
             say("mcp__calendar__create_event", &json!({})).as_deref(),
-            Some("일정을 만들려고 해요")
+            Some("일정 추가 요청")
         );
         assert_eq!(
             say("mcp__calendar__delete_event", &json!({})).as_deref(),
-            Some("일정을 지우려고 해요")
+            Some("일정 삭제 요청")
         );
         assert_eq!(say("mcp__notes__frobnicate", &json!({})), None, "not recognisable");
-        assert_eq!(
-            say("mcp__gmail__create_draft", &mail).as_deref(),
-            Some("메일 초안을 만들려고 해요")
-        );
+        assert_eq!(say("mcp__gmail__create_draft", &mail).as_deref(), Some("메일 초안 작성 요청"));
         // The screen gate's cards say what would be pressed.
         let click = json!({"action": "click (5, 6)", "target": {"name": "보내기", "control": "Button"}, "window": "새 메일"});
-        assert_eq!(
-            say("computer", &click).as_deref(),
-            Some("화면에서 ‘보내기’ 단추를 누르려고 해요")
-        );
+        assert_eq!(say("computer", &click).as_deref(), Some("화면의 ‘보내기’ 단추 누르기 요청"));
         let enter = json!({"action": "key Return", "target": null, "window": "카카오톡"});
-        assert_eq!(say("computer", &enter).as_deref(), Some("화면에서 Enter로 보내려고 해요"));
+        assert_eq!(say("computer", &enter).as_deref(), Some("화면에서 Enter로 보내기 요청"));
         let declared = json!({"effect": "outward", "what": "세무사님께 메일 보내기"});
-        assert_eq!(say("declare", &declared).as_deref(), Some("화면에서 밖으로 보내려고 해요"));
+        assert_eq!(say("declare", &declared).as_deref(), Some("화면에서 외부 전송 요청"));
         assert_eq!(say("computer", &json!({"action": "click"})), None, "a screen-control card");
         assert_eq!(headline("mcp__mail__send_mail", &mail, Effect::Read), None);
         assert_eq!(headline("shell", &json!({"command": "git push"}), Effect::Outward), None);

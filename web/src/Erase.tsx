@@ -33,7 +33,7 @@ export function EraseButton({ onErase, label = "지우기", compact = false }: {
       }}
     >
       <Icon name="trash" size={compact ? 13 : 14} />
-      {armed ? <span>한 번 더 누르면 지워요</span> : compact ? null : <span>{label}</span>}
+      {armed ? <span>한 번 더 누르면 삭제</span> : compact ? null : <span>{label}</span>}
     </button>
   );
 }
@@ -41,10 +41,10 @@ export function EraseButton({ onErase, label = "지우기", compact = false }: {
 /** When an erase is gone for good, in words. */
 function untilWords(until: string, now = Date.now()): string {
   const left = Date.parse(until) - now;
-  if (!Number.isFinite(left) || left <= 0) return "곧 영영 지워져요";
+  if (!Number.isFinite(left) || left <= 0) return "곧 영구 삭제";
   const hours = Math.floor(left / 3_600_000);
-  if (hours >= 1) return `${hours}시간 뒤 영영 지워져요`;
-  return `${Math.max(1, Math.ceil(left / 60_000))}분 뒤 영영 지워져요`;
+  if (hours >= 1) return `${hours}시간 뒤 영구 삭제`;
+  return `${Math.max(1, Math.ceil(left / 60_000))}분 뒤 영구 삭제`;
 }
 
 /** 설정 › 지난 기록: erase everything, and bring back what was erased in the last day. */
@@ -90,7 +90,7 @@ export function HistoryControls({ onChanged, onAuthError }: { onChanged: () => v
           {confirming ? (
             <div className="setting-row k-erase-confirm" role="group" aria-label="모두 지우기 확인">
               <p>
-                <b>대화 기록을 모두 지울까요?</b> 하루 동안은 아래 ‘지운 대화’에서 되살릴 수 있고, 그 뒤에는 영영 지워져요. Kairos도 지운 대화를 기억하지 못해요.
+                <b>대화 기록 모두 삭제?</b> 하루 동안은 아래 ‘지운 대화’에서 되살리기 가능. 그 뒤에는 영구 삭제. Kairos도 지운 대화는 기억하지 못함.
               </p>
               <div className="k-acts">
                 <button
@@ -101,7 +101,7 @@ export function HistoryControls({ onChanged, onAuthError }: { onChanged: () => v
                     void act(async () => {
                       await api.eraseHistory({ all: true });
                       setConfirming(false);
-                    }, "대화 기록을 지웠어요.")
+                    }, "대화 기록 삭제됨.")
                   }
                 >
                   <Icon name="trash" size={16} />
@@ -125,8 +125,8 @@ export function HistoryControls({ onChanged, onAuthError }: { onChanged: () => v
           </p>
         )}
         <p className="hint">
-          대화창의 말과 끝난 일의 기록을 모두 지워요. 하고 있는 일과 답을 기다리는 확인은 남겨요. 기억, 배운 방법, 일지, 약속, 쓴 돈 기록은 지우지 않아요.
-          하나만 지우려면 대화에서 그 메시지 옆의 휴지통을 누르세요.
+          대화창의 말과 끝난 일의 기록을 모두 삭제. 하고 있는 일과 답을 기다리는 확인은 유지. 기억, 배운 방법, 일지, 약속, 쓴 돈 기록은 지우지 않음.
+          하나만 지우려면 대화에서 그 메시지 옆의 휴지통 누르기.
         </p>
       </section>
 
@@ -143,11 +143,11 @@ export function HistoryControls({ onChanged, onAuthError }: { onChanged: () => v
                   </small>
                 </div>
                 <div className="k-acts">
-                  <button type="button" className="k-btn is-small is-primary" disabled={busy} onClick={() => void act(() => api.restoreErased(item.id), "되살렸어요.")}>
+                  <button type="button" className="k-btn is-small is-primary" disabled={busy} onClick={() => void act(() => api.restoreErased(item.id), "되살림.")}>
                     <Icon name="undo" size={16} />
                     되살리기
                   </button>
-                  <EraseButton label="영영 지우기" onErase={() => void act(() => api.purgeErased(item.id), "영영 지웠어요.")} />
+                  <EraseButton label="영영 지우기" onErase={() => void act(() => api.purgeErased(item.id), "영구 삭제됨.")} />
                 </div>
               </li>
             ))}

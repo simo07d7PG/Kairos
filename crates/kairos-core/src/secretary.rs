@@ -234,12 +234,12 @@ pub fn situation(secretary: &Secretary) -> String {
     }
 }
 
-/// What the owner cannot be shown yet, in his words, for "제가 이해한 대표님".
+/// What the owner cannot be shown yet, in his words, for "대표님에 대해 이해한 내용".
 pub fn cannot_see(secretary: &Secretary) -> Option<&'static str> {
     match (&secretary.mail, &secretary.calendar) {
-        (None, None) => Some("메일과 일정은 연결 전이라 못 봐요."),
-        (None, Some(_)) => Some("메일은 연결 전이라 못 봐요."),
-        (Some(_), None) => Some("일정은 연결 전이라 못 봐요."),
+        (None, None) => Some("메일과 일정은 연결 전이라 볼 수 없음."),
+        (None, Some(_)) => Some("메일은 연결 전이라 볼 수 없음."),
+        (Some(_), None) => Some("일정은 연결 전이라 볼 수 없음."),
         (Some(_), Some(_)) => None,
     }
 }
@@ -314,13 +314,13 @@ mod tests {
     fn the_situation_says_what_is_not_connected() {
         let none = Secretary::default();
         assert!(situation(&none).contains("not connected"));
-        assert_eq!(cannot_see(&none), Some("메일과 일정은 연결 전이라 못 봐요."));
+        assert_eq!(cannot_see(&none), Some("메일과 일정은 연결 전이라 볼 수 없음."));
         let mail = Service { server: "gmail".into(), reads: vec![], changes: vec![] };
         let one = Secretary { mail: Some(mail), ..Secretary::default() };
         let line = situation(&one);
         assert!(
             line.contains("Mail connected as `gmail`") && line.contains("calendar not connected")
         );
-        assert_eq!(cannot_see(&one), Some("일정은 연결 전이라 못 봐요."));
+        assert_eq!(cannot_see(&one), Some("일정은 연결 전이라 볼 수 없음."));
     }
 }

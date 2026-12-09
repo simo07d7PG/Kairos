@@ -155,8 +155,8 @@ pub fn parse_redirect(port: u16, target: &str) -> Redirect {
     }
 }
 
-const PAGE_OK: &str = "<!doctype html><meta charset=\"utf-8\"><title>Kairos</title><body style=\"font-family:sans-serif;margin:3em\"><h2>로그인이 끝났어요</h2><p>이 창을 닫고 Kairos로 돌아가 주세요.</p>";
-const PAGE_FAILED: &str = "<!doctype html><meta charset=\"utf-8\"><title>Kairos</title><body style=\"font-family:sans-serif;margin:3em\"><h2>로그인하지 못했어요</h2><p>이 창을 닫고 Kairos에서 다시 해 주세요.</p>";
+const PAGE_OK: &str = "<!doctype html><meta charset=\"utf-8\"><title>Kairos</title><body style=\"font-family:sans-serif;margin:3em\"><h2>로그인 완료</h2><p>이 창을 닫고 Kairos로 돌아가기.</p>";
+const PAGE_FAILED: &str = "<!doctype html><meta charset=\"utf-8\"><title>Kairos</title><body style=\"font-family:sans-serif;margin:3em\"><h2>로그인 실패</h2><p>이 창을 닫고 Kairos에서 다시 시도.</p>";
 
 async fn respond(stream: &mut TcpStream, status: &str, body: &str) {
     let message = format!(

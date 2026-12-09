@@ -75,7 +75,7 @@ export function App() {
       <Frame>
         <main className="k-gate">
           <h1>Kairos</h1>
-          <p>이 화면을 열려면 접근 토큰이 필요해요. PC에서 Kairos를 열거나, `kairos serve`가 알려 준 링크로 다시 열어 주세요.</p>
+          <p>이 화면을 열려면 접근 토큰 필요. PC에서 Kairos를 열거나 `kairos serve`가 알려 준 링크로 다시 열기.</p>
         </main>
       </Frame>
     );
@@ -155,7 +155,7 @@ function Shell({ onAuthError }: { onAuthError: () => void }) {
       setFollowupsError(null);
     } catch (error) {
       if (error instanceof AuthError) onAuthError();
-      else setFollowupsError("약속을 불러오지 못했어요.");
+      else setFollowupsError("약속 불러오기 실패.");
     }
   }, [onAuthError]);
   useEffect(() => {
@@ -206,7 +206,7 @@ function Shell({ onAuthError }: { onAuthError: () => void }) {
     for (const offer of fresh) seen.add(offer.key);
     const last = fresh[fresh.length - 1];
     if (last) {
-      const what = last.title ? `‘${headline(last.title, 18)}’ 끝났어요` : "말씀하신 대로 했어요";
+      const what = last.title ? `‘${headline(last.title, 18)}’ 끝남` : "요청대로 완료";
       setToast({ id: Date.now(), text: `${what} · 바꾼 것 ${last.count}개`, undoKey: last.key });
     }
   }, [messages, thread.loaded]);
@@ -377,12 +377,12 @@ function Shell({ onAuthError }: { onAuthError: () => void }) {
     setToast(null);
     if (shown.restore) {
       api.restoreErased(shown.restore).then(() => {
-        setToast({ id: Date.now(), text: "되살렸어요.", undoKey: null });
+        setToast({ id: Date.now(), text: "되살림.", undoKey: null });
         void refresh();
       }, fail);
     } else if (shown.undoKey) {
       api.undo(shown.undoKey).then(
-        () => setToast({ id: Date.now(), text: "되돌렸어요. 자세한 건 카드에 있어요.", undoKey: null }),
+        () => setToast({ id: Date.now(), text: "되돌림. 자세한 내용은 카드에 있음.", undoKey: null }),
         fail,
       );
     }
@@ -427,7 +427,7 @@ function Shell({ onAuthError }: { onAuthError: () => void }) {
     },
     openConnections: () => openSettings("connections"),
     openBudget: () => setSettings({ page: "budget", limit: "per_task" }),
-    erase: (seq) => eraseFromView({ messages: [seq] }, "지웠어요."),
+    erase: (seq) => eraseFromView({ messages: [seq] }, "삭제됨."),
     setAddress: (address) => run(() => api.saveAddress(address).then(() => refresh())),
   };
 
@@ -468,7 +468,7 @@ function Shell({ onAuthError }: { onAuthError: () => void }) {
       onStop={(id) => run(() => api.stop(id))}
       onErase={(id) => {
         setOpen(null);
-        eraseFromView({ jobs: [id] }, "일 기록을 지웠어요.");
+        eraseFromView({ jobs: [id] }, "일 기록 삭제됨.");
       }}
       onAuthError={onAuthError}
       onPreview={(taskId, target) => setPreview({ taskId, target })}
@@ -753,7 +753,7 @@ function OfflineBanner({ onRetry }: { onRetry: () => void }) {
     <div className="k-banner is-off" role="status">
       <i className="k-spin" aria-hidden="true" />
       <span>
-        <b>Kairos와 연결이 끊겼어요.</b> 다시 잇는 중이에요.
+        <b>Kairos 연결 끊김.</b> 다시 연결 중.
       </span>
       <button type="button" className="k-btn is-small" onClick={onRetry}>
         지금 다시 연결
@@ -768,7 +768,7 @@ function KeyBanner({ onOpen }: { onOpen: () => void }) {
     <div className="k-banner is-turn" role="status">
       <Icon name="key" size={16} />
       <span>
-        <b>API 키가 없어서 답할 수 없어요.</b> 키를 넣으면 바로 이어서 해요.
+        <b>API 키가 없어 답변 불가.</b> 키를 넣으면 바로 이어서 진행.
       </span>
       <button type="button" className="k-btn is-small is-primary" onClick={onOpen}>
         키 넣기
@@ -783,9 +783,9 @@ function LimitBar({ usage, onRaise }: { usage: Usage; onRaise: () => void }) {
     <div className="k-limitbar" role="status">
       <div>
         <b>
-          오늘 한도 <span className="num">{won(usage.daily_limit_usd, usage.won_per_usd).replace(/^약 /, "")}</span>을 다 썼어요.
+          오늘 한도 <span className="num">{won(usage.daily_limit_usd, usage.won_per_usd).replace(/^약 /, "")}</span> 모두 사용.
         </b>
-        <span>자정에 다시 시작하거나, 한도를 올리면 바로 이어서 해요.</span>
+        <span>자정에 다시 시작. 한도를 올리면 바로 이어서 진행.</span>
       </div>
       <button type="button" className="k-btn is-primary" onClick={onRaise}>
         한도 올리기
@@ -796,6 +796,6 @@ function LimitBar({ usage, onRaise }: { usage: Usage; onRaise: () => void }) {
 
 /** A failed request in words; a request that never reached the server says so. */
 function failureWords(error: unknown): string {
-  if (error instanceof TypeError) return "Kairos와 연결이 끊겨 보내지 못했어요. 다시 이어지면 한 번 더 보내 주세요.";
+  if (error instanceof TypeError) return "Kairos 연결이 끊겨 전송 실패. 연결되면 다시 보내기.";
   return error instanceof Error ? error.message : String(error);
 }

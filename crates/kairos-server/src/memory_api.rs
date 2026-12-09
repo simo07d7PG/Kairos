@@ -354,22 +354,20 @@ pub struct DayQuery {
 
 fn memory_error(failure: &StoreError) -> Response {
     match failure {
-        StoreError::NotFound => error(StatusCode::NOT_FOUND, "그 기억이 없어요."),
-        StoreError::Limit(_) => error(
-            StatusCode::BAD_REQUEST,
-            "프로필이 꽉 찼어요. 다른 줄을 줄이거나 지운 뒤 다시 해 주세요.",
-        ),
+        StoreError::NotFound => error(StatusCode::NOT_FOUND, "해당 기억 없음."),
+        StoreError::Limit(_) => {
+            error(StatusCode::BAD_REQUEST, "프로필 가득 참. 다른 줄을 줄이거나 지운 뒤 다시 시도.")
+        }
         StoreError::Invalid(message) if message.contains("empty") => {
-            error(StatusCode::BAD_REQUEST, "내용을 적어 주세요.")
+            error(StatusCode::BAD_REQUEST, "내용 입력 필요.")
         }
         StoreError::Invalid(message) if message.contains("changed again") => {
-            error(StatusCode::CONFLICT, "그 뒤로 또 바뀐 기억이라 되돌리지 않았어요.")
+            error(StatusCode::CONFLICT, "그 뒤로 또 바뀐 기억이라 되돌리지 않음.")
         }
-        StoreError::Invalid(_) => error(StatusCode::BAD_REQUEST, "그렇게 바꿀 수 없는 기억이에요."),
-        StoreError::Io(_) => error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "기억을 저장하지 못했어요. 로그를 확인해 주세요.",
-        ),
+        StoreError::Invalid(_) => error(StatusCode::BAD_REQUEST, "그렇게 바꿀 수 없는 기억."),
+        StoreError::Io(_) => {
+            error(StatusCode::INTERNAL_SERVER_ERROR, "기억 저장 실패. 로그 확인 필요.")
+        }
     }
 }
 
@@ -420,7 +418,7 @@ pub async fn forget_line(State(state): State<AppState>, UrlPath(id): UrlPath<Str
     }
 }
 
-/// The 취소 on "기억해 둘게요": takes back the newest change of that line.
+/// The 취소 on "기억해 둠": takes back the newest change of that line.
 pub async fn cancel_line(State(state): State<AppState>, UrlPath(id): UrlPath<String>) -> Response {
     let tasks = state.tasks();
     let now = tasks.memory().get(&id);

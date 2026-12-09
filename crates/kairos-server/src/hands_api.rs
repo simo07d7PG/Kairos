@@ -91,10 +91,10 @@ pub async fn grants(State(state): State<AppState>) -> Json<GrantsView> {
 pub async fn revoke(State(state): State<AppState>, UrlPath(id): UrlPath<String>) -> Response {
     match state.tasks().grants().revoke(&id) {
         Ok(true) => StatusCode::NO_CONTENT.into_response(),
-        Ok(false) => error(StatusCode::NOT_FOUND, "그런 허락이 없어요."),
+        Ok(false) => error(StatusCode::NOT_FOUND, "해당 허락 없음."),
         Err(failure) => {
             tracing::warn!(error = %failure, "cannot revoke a grant");
-            error(StatusCode::INTERNAL_SERVER_ERROR, "허락을 거두지 못했어요.")
+            error(StatusCode::INTERNAL_SERVER_ERROR, "허락 거두기 실패.")
         }
     }
 }
@@ -169,7 +169,7 @@ pub async fn undo(State(state): State<AppState>, UrlPath(key): UrlPath<String>) 
     match tokio::task::spawn_blocking(move || tasks.undo(&key)).await {
         Ok(Ok(view)) => Json::<UndoView>(view).into_response(),
         Ok(Err(failure)) => task_error(failure),
-        Err(_) => error(StatusCode::INTERNAL_SERVER_ERROR, "되돌리지 못했어요."),
+        Err(_) => error(StatusCode::INTERNAL_SERVER_ERROR, "되돌리기 실패."),
     }
 }
 
@@ -260,8 +260,8 @@ pub async fn held_restore(State(state): State<AppState>, UrlPath(id): UrlPath<St
                 .collect::<Vec<_>>(),
         )
         .into_response(),
-        Ok(Err(_)) => error(StatusCode::NOT_FOUND, "그런 보관 묶음이 없어요."),
-        Err(_) => error(StatusCode::INTERNAL_SERVER_ERROR, "되돌려 놓지 못했어요."),
+        Ok(Err(_)) => error(StatusCode::NOT_FOUND, "해당 보관 묶음 없음."),
+        Err(_) => error(StatusCode::INTERNAL_SERVER_ERROR, "되돌려 놓기 실패."),
     }
 }
 
@@ -273,7 +273,7 @@ pub async fn held_empty(State(state): State<AppState>, UrlPath(id): UrlPath<Stri
             tracing::info!(bytes, "a hold was emptied by the owner");
             Json(serde_json::json!({ "freed": bytes })).into_response()
         }
-        Ok(Err(_)) => error(StatusCode::NOT_FOUND, "그런 보관 묶음이 없어요."),
-        Err(_) => error(StatusCode::INTERNAL_SERVER_ERROR, "비우지 못했어요."),
+        Ok(Err(_)) => error(StatusCode::NOT_FOUND, "해당 보관 묶음 없음."),
+        Err(_) => error(StatusCode::INTERNAL_SERVER_ERROR, "비우기 실패."),
     }
 }

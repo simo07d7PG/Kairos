@@ -123,7 +123,7 @@ export function Spend({ info, onAuthError, onOpenTask, onOpenLimits }: Props) {
           </div>
         </dl>
         <p className="k-spend-estimate">
-          <b>토큰 사용량으로 계산한 추정치예요.</b> 모델별 가격표로 셈하고 1달러를 {rate.toLocaleString("ko-KR")}원으로 바꿨어요. 실제 청구액은 Anthropic 콘솔에서 확인해 주세요.
+          <b>토큰 사용량으로 계산한 추정치.</b> 모델별 가격표로 셈하고 1달러를 {rate.toLocaleString("ko-KR")}원으로 환산. 실제 청구액은 Anthropic 콘솔에서 확인.
         </p>
         <p className="k-spend-limits">
           <span className="num">
@@ -153,7 +153,7 @@ export function Spend({ info, onAuthError, onOpenTask, onOpenLimits }: Props) {
           </div>
         </div>
         {spent.length === 0 ? (
-          <p className="k-empty">최근 {DAYS}일 동안 쓴 돈이 없어요.</p>
+          <p className="k-empty">최근 {DAYS}일 동안 쓴 돈 없음.</p>
         ) : (
           <>
             <ul className="k-legend" aria-label={`최근 ${DAYS}일 종류별 합계`}>
@@ -168,7 +168,7 @@ export function Spend({ info, onAuthError, onOpenTask, onOpenLimits }: Props) {
             </ul>
             <SpendChart days={usage.days} rate={rate} mode={mode} series={series} money={money} />
             <p className="hint">
-              {mode === "total" ? "날마다 쓴 돈을 더해 간 모양이에요. 띠 하나가 한 종류예요." : "그날 하루에 쓴 돈이에요. 띠 하나가 한 종류예요."} 그래프 위를 가리키거나, 그래프를 고른 뒤 화살표 키로 날짜별 금액을 볼 수 있어요.
+              {mode === "total" ? "날마다 쓴 돈을 더해 간 모양. 띠 하나가 한 종류." : "그날 하루에 쓴 돈. 띠 하나가 한 종류."} 그래프 위를 가리키거나, 그래프를 고른 뒤 화살표 키로 날짜별 금액 확인 가능.
             </p>
             <details className="k-spend-table">
               <summary>표로 보기</summary>

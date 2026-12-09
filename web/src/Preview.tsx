@@ -94,7 +94,7 @@ function CodeView({ text, language }: { text: string; language: string | null })
       </div>
       {shown.truncated && (
         <p className="preview-note">
-          앞 {MAX_LINES.toLocaleString("ko-KR")}줄만 보여 드려요 (전체 {shown.total.toLocaleString("ko-KR")}줄).
+          앞 {MAX_LINES.toLocaleString("ko-KR")}줄만 표시 (전체 {shown.total.toLocaleString("ko-KR")}줄).
         </p>
       )}
     </div>
@@ -104,7 +104,7 @@ function CodeView({ text, language }: { text: string; language: string | null })
 function TableView({ text, delimiter }: { text: string; delimiter: string }) {
   const csv = useMemo(() => parseCsv(text, delimiter, MAX_ROWS + 1), [text, delimiter]);
   const [head, ...rows] = csv.rows;
-  if (!head) return <p className="preview-note">내용이 없어요.</p>;
+  if (!head) return <p className="preview-note">내용 없음.</p>;
   const width = Math.max(csv.columns, head.length);
   const pad = (row: string[]) => Array.from({ length: width }, (_, i) => row[i] ?? "");
   // The header counts as one of the rows kept, so the limit applies to the body.
@@ -140,7 +140,7 @@ function TableView({ text, delimiter }: { text: string; delimiter: string }) {
       </div>
       <p className="preview-note">
         {truncated
-          ? `앞 ${MAX_ROWS}행만 보여 드려요 (전체 ${total.toLocaleString("ko-KR")}행).`
+          ? `앞 ${MAX_ROWS}행만 표시 (전체 ${total.toLocaleString("ko-KR")}행).`
           : `${total.toLocaleString("ko-KR")}행 · ${width}열`}
       </p>
     </div>
@@ -205,7 +205,7 @@ function TextBody({ target, kind, text }: { target: PreviewTarget; kind: Preview
                 referrerPolicy="no-referrer"
                 srcDoc={text}
               />
-              <p className="preview-note">스크립트와 외부 자료는 불러오지 않는 안전 모드로 보여 드려요.</p>
+              <p className="preview-note">스크립트와 외부 자료는 불러오지 않는 안전 모드로 표시.</p>
             </>
           )}
         </>
@@ -321,7 +321,7 @@ export function PreviewPanel({ taskId, target, onClose }: { taskId: string; targ
         )}
         {loaded.state === "none" && (
           <Details target={target}>
-            <p className="hint">이 형식은 여기서 미리 볼 수 없어요.{target.openPath ? " 위의 단추로 열어 주세요." : ""}</p>
+            <p className="hint">이 형식은 여기서 미리 보기 불가.{target.openPath ? " 위의 단추로 열기." : ""}</p>
           </Details>
         )}
         {loaded.state === "text" && <TextBody key={`${target.path}|${target.from}`} target={target} kind={loaded.kind} text={loaded.text} />}

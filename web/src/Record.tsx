@@ -152,7 +152,7 @@ export function Record({
               <ReportBody status={item.status} message={item.message} report={item.report} files={at === results.length - 1 ? files : []} onPreview={preview} />
             </section>
           ))}
-          {live && <LiveLine text={task.status === "queued" ? "차례를 기다려요" : task.status === "running" ? "일하는 중이에요" : "확인을 기다리고 있어요"} waiting={task.status !== "running"} />}
+          {live && <LiveLine text={task.status === "queued" ? "차례 대기" : task.status === "running" ? "일하는 중" : "확인 대기 중"} waiting={task.status !== "running"} />}
         </div>
       </article>,
     );
@@ -167,7 +167,7 @@ export function Record({
               <p className="k-label">{job ? "맡은 일" : "기록"}</p>
               <p className="k-record-bar-title">{task.title}</p>
               <p className="k-meta num">
-                {formatDateTime(task.created_at)} · {active ? (task.status === "queued" ? "차례를 기다려요" : "하는 중") : outcomeLabel(task.status)}
+                {formatDateTime(task.created_at)} · {active ? (task.status === "queued" ? "차례 대기" : "하는 중") : outcomeLabel(task.status)}
               </p>
             </div>
             <div className="k-record-bar-acts">
@@ -194,7 +194,7 @@ export function Record({
           )}
           {active && loaded.plan.length > 0 && <PlanPinned steps={loaded.plan} />}
           {nodes}
-          {!job && <p className="k-quiet k-record-end">예전 대화는 읽기만 할 수 있어요. 이어서 하실 말은 대화에 적어 주세요.</p>}
+          {!job && <p className="k-quiet k-record-end">예전 대화는 읽기만 가능. 이어서 할 말은 대화에 입력.</p>}
         </div>
       </div>
     </div>
@@ -211,7 +211,7 @@ function CardLine({ item, active }: { item: Item; active: boolean }) {
           <Seal label={verdict} muted={item.approved !== true} />
           <span>
             {checkpoint ? item.action : approvalNoun(item)}
-            {item.approved === null && active ? " · 대화에서 답해 주세요" : ""}
+            {item.approved === null && active ? " · 대화에서 답 필요" : ""}
           </span>
         </div>
       </div>
@@ -223,7 +223,7 @@ function CardLine({ item, active }: { item: Item; active: boolean }) {
         <p className="k-ask-q">{item.question}</p>
         <div className="k-verdict">
           <Seal label={item.answer ? "결정" : item.answered ? "넘김" : active ? "대기" : "종료"} muted={!item.answer} />
-          <span>{item.answer ? `답하셨어요: ${item.answer}` : item.answered ? "답하지 않고 넘어갔어요" : active ? "대화에서 답해 주세요" : "답을 받기 전에 끝났어요"}</span>
+          <span>{item.answer ? `답함: ${item.answer}` : item.answered ? "답 없이 넘어감" : active ? "대화에서 답 필요" : "답 받기 전에 끝남"}</span>
         </div>
       </div>
     );

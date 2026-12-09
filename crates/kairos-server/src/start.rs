@@ -139,11 +139,9 @@ pub async fn start_with(
     let client = Arc::new(move || {
         let (key, _) = secrets::api_key().ok_or_else(|| {
             if secrets::store_supported() {
-                "API 키가 없어요. 서랍 › 고급 › API 키에서 키를 저장한 뒤 다시 해 주세요."
-                    .to_owned()
+                "API 키 없음. 서랍 › 고급 › API 키에서 키를 저장한 뒤 다시 시도.".to_owned()
             } else {
-                "API 키가 없어요. ANTHROPIC_API_KEY를 설정하고 서버를 다시 시작해 주세요."
-                    .to_owned()
+                "API 키 없음. ANTHROPIC_API_KEY를 설정하고 서버 다시 시작 필요.".to_owned()
             }
         })?;
         Client::new(key, ClientOptions { base_url: base_url.clone(), ..ClientOptions::default() })

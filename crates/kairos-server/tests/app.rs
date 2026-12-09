@@ -323,7 +323,7 @@ async fn without_an_app_the_app_endpoints_say_they_are_not_supported() {
         let (status, body) = api(&fixture.app, method, path, body).await;
         assert_eq!(status, StatusCode::NOT_IMPLEMENTED, "{path}");
         assert!(
-            body["error"].as_str().expect("message").contains("Kairos 앱에서 해 주세요"),
+            body["error"].as_str().expect("message").contains("Kairos 앱에서 진행 필요"),
             "{body}"
         );
     }
@@ -474,7 +474,7 @@ async fn checking_and_installing_go_through_the_app() {
     bridge.set_update(|status| status.state = UpdateState::UpToDate);
     let (status, body) = api(&fixture.app, "POST", "/api/app/update/install", None).await;
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
-    assert!(body["error"].as_str().expect("message").contains("먼저 업데이트를 확인"), "{body}");
+    assert!(body["error"].as_str().expect("message").contains("먼저 업데이트 확인"), "{body}");
     assert_eq!(bridge.installs.load(Ordering::SeqCst), 0);
 
     bridge.set_update(|status| *status = update_available("0.2.0"));
@@ -635,7 +635,7 @@ async fn dictation_waits_while_a_task_controls_the_screen() {
     let screen = held.expect("the screen is free");
     let (status, body) = api(&app, "POST", "/api/app/dictation", None).await;
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
-    assert!(body["error"].as_str().expect("message").contains("화면을 쓰는 중"), "{body}");
+    assert!(body["error"].as_str().expect("message").contains("화면 사용 중"), "{body}");
     assert_eq!(fake.starts.load(Ordering::SeqCst), 0);
 
     drop(screen);
@@ -823,7 +823,7 @@ async fn model_and_budget_changes_are_checked_per_field_and_apply_at_once() {
     // The per-task limit may not pass the day's, whichever of the two changes.
     let (status, body) = put(json!({"budget.daily_usd": 4.0})).await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
-    assert_eq!(body["fields"]["budget.per_task_usd"], "한 일 한도는 하루 한도보다 클 수 없어요.");
+    assert_eq!(body["fields"]["budget.per_task_usd"], "한 일 한도는 하루 한도보다 클 수 없음.");
     let (status, body) =
         put(json!({"budget.daily_usd": 0, "budget.per_task_usd": -1, "llm.effort": "huge"})).await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");

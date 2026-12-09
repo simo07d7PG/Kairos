@@ -199,7 +199,7 @@ pub(crate) async fn change_diff(
         Some(text) => Json(serde_json::json!({ "text": text })).into_response(),
         None => error(
             StatusCode::NOT_FOUND,
-            "이 변경은 이미 처리했거나 앱을 다시 시작해서 더는 비교할 수 없어요.",
+            "이 변경은 이미 처리했거나 앱을 다시 시작해 더는 비교 불가.",
         ),
     }
 }
@@ -219,7 +219,7 @@ pub(crate) async fn resolve(
     let how = match body.action.as_str() {
         "keep" => Resolution::Keep,
         "restore" => Resolution::Restore,
-        _ => return error(StatusCode::BAD_REQUEST, "keep 또는 restore여야 해요."),
+        _ => return error(StatusCode::BAD_REQUEST, "keep 또는 restore만 가능."),
     };
     let root = state.tasks().data_dir().to_path_buf();
     let task = task_of(&root, id);
@@ -228,14 +228,14 @@ pub(crate) async fn resolve(
         Err(message) if message == "no such change" => {
             return error(
                 StatusCode::NOT_FOUND,
-                "이 변경은 이미 처리했거나 앱을 다시 시작해서 더는 되돌릴 수 없어요.",
+                "이 변경은 이미 처리했거나 앱을 다시 시작해 더는 되돌리기 불가.",
             );
         }
         Err(message) => {
             tracing::warn!(%message, "cannot restore a protected file");
             return error(
                 StatusCode::CONFLICT,
-                "이전 내용을 다시 쓰지 못했어요. 파일이 너무 크거나 열려 있을 수 있어요.",
+                "이전 내용 다시 쓰기 실패. 파일이 너무 크거나 열려 있을 수 있음.",
             );
         }
     };

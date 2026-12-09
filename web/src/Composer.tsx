@@ -104,7 +104,7 @@ export function Composer({
     note = (
       <p className="k-composer-note is-error">
         <Icon name="clock" size={16} />
-        <span>연결이 끊겨 있어서 답은 다시 이어진 뒤에 보낼 수 있어요.</span>
+        <span>연결이 끊겨 답은 다시 연결된 뒤 전송 가능.</span>
         <button type="button" className="k-link" onClick={onPlainMessage}>
           답 말고 그냥 말하기
         </button>
@@ -123,16 +123,16 @@ export function Composer({
       </p>
     );
   } else if (reply) {
-    note = <p className="k-composer-note">파일이 있어서 답이 아니라 말로 보낼게요. 질문은 그대로 남아 있어요.</p>;
+    note = <p className="k-composer-note">파일이 있어 답이 아닌 말로 보냄. 질문은 그대로 남아 있음.</p>;
   } else if (offline) {
     note = (
       <p className="k-composer-note is-offline">
         <Icon name="clock" size={16} />
-        연결이 끊겨 있어요. 보내시면 다시 이어지는 대로 보낼게요.
+        연결 끊김. 보내면 다시 연결되는 대로 전송.
       </p>
     );
   } else if (jobRunning) {
-    note = <p className="k-composer-note">일하는 중에도 말씀하시면 바로 답해요.</p>;
+    note = <p className="k-composer-note">일하는 중에도 말하면 바로 답함.</p>;
   }
 
   return (
@@ -140,7 +140,7 @@ export function Composer({
       <form className={`k-composer ${drop.dragging ? "is-dragging" : ""} ${answering ? "is-answering" : ""}`} onSubmit={submit} {...drop.handlers}>
         {drop.dragging && (
           <div className="k-drop" aria-hidden="true">
-            <Icon name="paperclip" size={20} /> 여기에 놓으면 붙여요
+            <Icon name="paperclip" size={20} /> 여기에 놓으면 첨부
           </div>
         )}
         {context}
@@ -162,7 +162,7 @@ export function Composer({
             ref={input}
             value={text}
             rows={1}
-            placeholder={answering ? "답을 적어 주세요" : placeholder}
+            placeholder={answering ? "답 입력" : placeholder}
             onChange={(event) => setText(event.target.value)}
             onKeyDown={onKeyDown}
             onPaste={(event) => pasteImages(event, attachments.add)}

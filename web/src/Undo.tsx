@@ -8,12 +8,12 @@ import type { UndoInfo } from "./threadView";
 import type { UndoItem } from "./types";
 
 const REASON: Record<string, string> = {
-  missing: "없어졌어요",
-  changed: "그 뒤에 바뀌어서 그대로 뒀어요",
-  occupied: "원래 자리에 다른 것이 있어서 그대로 뒀어요",
-  not_empty: "폴더 안에 다른 파일이 있어서 그대로 뒀어요",
-  failed: "옮기지 못했어요",
-  not_reversible: "되돌릴 수 없어요",
+  missing: "없어짐",
+  changed: "그 뒤에 바뀌어 그대로 둠",
+  occupied: "원래 자리에 다른 것이 있어 그대로 둠",
+  not_empty: "폴더 안에 다른 파일이 있어 그대로 둠",
+  failed: "옮기기 실패",
+  not_reversible: "되돌릴 수 없음",
 };
 
 function name(path: string): string {
@@ -51,7 +51,7 @@ export function UndoBar({ undo, onUndo }: { undo: UndoInfo; onUndo: (key: string
       <div className="k-undo is-done" role="status">
         <p>
           <Icon name="check" size={16} />
-          되돌렸어요 · 제자리로 {undone.length}개
+          되돌림 · 제자리로 {undone.length}개
           {skipped.length > 0 && <> · 그대로 둔 것 {skipped.length}개</>}
           {never.length > 0 && <> · 되돌릴 수 없는 것 {never.length}개</>}
           {(skipped.length > 0 || never.length > 0) && (
@@ -71,7 +71,7 @@ export function UndoBar({ undo, onUndo }: { undo: UndoInfo; onUndo: (key: string
   }
   if (ref.reversible === 0) {
     return ref.unrecorded > 0 ? (
-      <p className="k-undo is-note">이 일에서 한 일 중 {ref.unrecorded}개(명령, 화면 조작, 보낸 것)는 되돌릴 수 없어요.</p>
+      <p className="k-undo is-note">이 일에서 한 일 중 {ref.unrecorded}개(명령, 화면 조작, 보낸 것)는 되돌릴 수 없음.</p>
     ) : null;
   }
   return (
@@ -91,9 +91,9 @@ export function UndoBar({ undo, onUndo }: { undo: UndoInfo; onUndo: (key: string
         }}
       >
         <Icon name="undo" size={16} />
-        {busy ? "되돌리는 중…" : armed ? "한 번 더 누르면 되돌려요" : `되돌리기 (${ref.reversible})`}
+        {busy ? "되돌리는 중…" : armed ? "한 번 더 누르면 되돌림" : `되돌리기 (${ref.reversible})`}
       </button>
-      {ref.unrecorded > 0 && <span className="k-quiet">명령이나 보낸 것 {ref.unrecorded}개는 되돌릴 수 없어요</span>}
+      {ref.unrecorded > 0 && <span className="k-quiet">명령이나 보낸 것 {ref.unrecorded}개는 되돌릴 수 없음</span>}
     </div>
   );
 }

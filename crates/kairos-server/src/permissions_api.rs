@@ -221,19 +221,19 @@ pub(crate) async fn get(State(state): State<AppState>) -> Json<PermissionsView> 
 fn blocked_message(block: Block) -> &'static str {
     match block {
         Block::Irreversible => {
-            "되돌릴 수 없는 일이라 늘 여쭤봐요. 묻지 않기나 허락한 것으로 옮길 수 없어요."
+            "되돌릴 수 없는 일이라 항상 물어봄. 묻지 않기나 허락한 것으로 이동 불가."
         }
-        Block::Reversible => "되돌릴 수 있는 파일 일은 묻지 않고 해요. 옮길 수 없어요.",
+        Block::Reversible => "되돌릴 수 있는 파일 일은 묻지 않고 실행. 이동 불가.",
         Block::Narrow => {
-            "허락은 한 가지 일만 덮어요. 늘 묻지 않게 하려면 그 일 전체를 묻지 않기로 옮겨 주세요."
+            "허락은 한 가지 일에만 적용. 항상 묻지 않게 하려면 그 일 전체를 묻지 않기로 옮기기."
         }
-        Block::PickTool => "허락은 도구 하나씩 해요. 허락할 도구를 골라 주세요.",
-        Block::OnCard => "명령은 그 명령을 여쭙는 카드에서 허락해 주실 수 있어요.",
-        Block::JobOnly => "이 일은 카드에서 그 일을 하는 동안만 허락하실 수 있어요.",
+        Block::PickTool => "허락은 도구 하나씩 가능. 허락할 도구 선택 필요.",
+        Block::OnCard => "명령은 그 명령을 묻는 카드에서 허락 가능.",
+        Block::JobOnly => "이 일은 카드에서 그 일을 하는 동안만 허락 가능.",
     }
 }
 
-const NO_CONFIG: &str = "이렇게 실행할 때는 설정을 바꿀 수 없어요.";
+const NO_CONFIG: &str = "이렇게 실행할 때는 설정 변경 불가.";
 
 /// Writes `change`; the message on failure is Korean.
 fn apply(manager: &TaskManager, change: &Change) -> Result<(), (StatusCode, String)> {
@@ -242,10 +242,10 @@ fn apply(manager: &TaskManager, change: &Change) -> Result<(), (StatusCode, Stri
         Change::Revoke(id) => {
             return match manager.grants().revoke(id) {
                 Ok(true) => Ok(()),
-                Ok(false) => Err((StatusCode::NOT_FOUND, "그런 허락이 없어요.".to_owned())),
+                Ok(false) => Err((StatusCode::NOT_FOUND, "해당 허락 없음.".to_owned())),
                 Err(failure) => {
                     tracing::warn!(error = %failure, "cannot revoke a grant");
-                    Err((StatusCode::INTERNAL_SERVER_ERROR, "허락을 거두지 못했어요.".to_owned()))
+                    Err((StatusCode::INTERNAL_SERVER_ERROR, "허락 거두기 실패.".to_owned()))
                 }
             };
         }
@@ -260,7 +260,7 @@ fn apply(manager: &TaskManager, change: &Change) -> Result<(), (StatusCode, Stri
             let Some(mut entry) =
                 state.saved.mcp.servers.iter().find(|s| s.name == *server).cloned()
             else {
-                return Err(ChangeError::File("그런 연결이 없어요.".to_owned()));
+                return Err(ChangeError::File("해당 연결 없음.".to_owned()));
             };
             entry.approval = *approval;
             config_api::rewrite(state, |text| config_edit::upsert_mcp_server(text, &entry))
@@ -278,7 +278,7 @@ fn apply(manager: &TaskManager, change: &Change) -> Result<(), (StatusCode, Stri
 
 fn move_flag(manager: &TaskManager, body: &FlagMoveBody) -> Result<(), (StatusCode, String)> {
     let bad = |message: &str| (StatusCode::BAD_REQUEST, message.to_owned());
-    let to = Place::parse(&body.to).ok_or_else(|| bad("옮길 곳을 목록에서 골라 주세요."))?;
+    let to = Place::parse(&body.to).ok_or_else(|| bad("옮길 곳을 목록에서 선택."))?;
     let config = config_of(manager);
     let grants = manager.grants().list();
     let from = permissions::flags(&config, &grants)
@@ -287,9 +287,9 @@ fn move_flag(manager: &TaskManager, body: &FlagMoveBody) -> Result<(), (StatusCo
         .map(|flag| flag.place);
     let change = permissions::plan(&config, &grants, &body.flag, to, body.mode.as_deref())
         .map_err(|failure| match failure {
-            MoveError::Unknown => (StatusCode::NOT_FOUND, "그런 권한이 없어요.".to_owned()),
+            MoveError::Unknown => (StatusCode::NOT_FOUND, "해당 권한 없음.".to_owned()),
             MoveError::Blocked(block) => (StatusCode::CONFLICT, blocked_message(block).to_owned()),
-            MoveError::Mode => bad("묻는 방법을 목록에서 골라 주세요."),
+            MoveError::Mode => bad("묻는 방법을 목록에서 선택."),
         })?;
     apply(manager, &change)?;
     // A revoked grant is in the grants' own history.
@@ -328,7 +328,7 @@ pub(crate) async fn move_to(
     match moved {
         Ok(Ok(view)) => Json(view).into_response(),
         Ok(Err((status, message))) => error(status, &message),
-        Err(_) => error(StatusCode::INTERNAL_SERVER_ERROR, "권한을 옮기지 못했어요."),
+        Err(_) => error(StatusCode::INTERNAL_SERVER_ERROR, "권한 이동 실패."),
     }
 }
 
@@ -344,20 +344,20 @@ fn grant_tool(manager: &TaskManager, body: &ToolGrantBody) -> Result<(), (Status
     let Some(tool) = offered else {
         return Err((
             StatusCode::NOT_FOUND,
-            "연결된 서비스에 그런 도구가 없어요. 연결이 끊겼는지 확인해 주세요.".to_owned(),
+            "연결된 서비스에 해당 도구 없음. 연결 끊김 여부 확인 필요.".to_owned(),
         ));
     };
     if tool.read_only {
         return Err((
             StatusCode::CONFLICT,
-            "읽기만 하는 도구는 원래 묻지 않아요. 허락해 두실 필요가 없어요.".to_owned(),
+            "읽기만 하는 도구는 원래 묻지 않음. 허락 불필요.".to_owned(),
         ));
     }
     let spec = RuleSpec::Mcp { server: tool.server, tool: tool.name, recipients: Vec::new() };
     manager.grants().add_noted(spec, None, grants::DAYS, Some("settings")).map(|_| ()).map_err(
         |failure| {
             tracing::warn!(error = %failure, "cannot store a grant");
-            (StatusCode::INTERNAL_SERVER_ERROR, "허락을 저장하지 못했어요.".to_owned())
+            (StatusCode::INTERNAL_SERVER_ERROR, "허락 저장 실패.".to_owned())
         },
     )
 }
@@ -375,6 +375,6 @@ pub(crate) async fn grant(
     match granted {
         Ok(Ok(view)) => Json(view).into_response(),
         Ok(Err((status, message))) => error(status, &message),
-        Err(_) => error(StatusCode::INTERNAL_SERVER_ERROR, "허락을 저장하지 못했어요."),
+        Err(_) => error(StatusCode::INTERNAL_SERVER_ERROR, "허락 저장 실패."),
     }
 }

@@ -286,8 +286,8 @@ impl Shell {
         }
         self.show_toast(
             None,
-            "Kairos는 계속 켜져 있어요",
-            "창을 닫아도 하던 일은 계속해요. 완전히 끝내시려면 트레이 아이콘의 '종료'를 눌러 주세요.",
+            "Kairos 계속 실행 중",
+            "창을 닫아도 하던 일은 계속 진행. 완전히 끝내려면 트레이 아이콘의 '종료' 선택.",
         );
     }
 
@@ -318,7 +318,7 @@ impl Shell {
             };
             let error = result.err().map(|error| {
                 tracing::warn!(%error, wanted, "cannot change the autostart entry");
-                format!("시작 프로그램 등록을 바꾸지 못했어요: {error}")
+                format!("시작 프로그램 등록 변경 실패: {error}")
             });
             *lock(&self.autostart_error) = error;
         }
@@ -332,7 +332,7 @@ impl Shell {
         // Hotkeys belong to the thread that runs the event loop.
         let done = on_main(&self.app, move || shell.register_shortcut(&wanted));
         if done.is_none() {
-            lock(&self.shortcut).error = Some("단축키를 등록하지 못했어요 (시간 초과).".to_owned());
+            lock(&self.shortcut).error = Some("단축키 등록 실패 (시간 초과).".to_owned());
         }
     }
 
@@ -354,7 +354,7 @@ impl Shell {
             Err(error) => {
                 tracing::warn!(%error, shortcut = wanted, "cannot register the quick-entry shortcut");
                 state.error = Some(format!(
-                    "{wanted} 단축키를 등록하지 못했어요. 다른 프로그램이 쓰고 있을 수 있으니 다른 조합을 골라 주세요."
+                    "{wanted} 단축키 등록 실패. 다른 프로그램이 쓰고 있을 수 있음. 다른 조합 선택 필요."
                 ));
             }
         }
@@ -667,7 +667,7 @@ impl AppBridge for Bridge {
         if !cfg!(windows) {
             return Err("toasts are only shown on Windows".to_owned());
         }
-        self.0.show_toast(None, "Kairos 알림 시험", "알림은 이렇게 보여요.");
+        self.0.show_toast(None, "Kairos 알림 시험", "알림이 이렇게 표시됨.");
         Ok(())
     }
 

@@ -40,7 +40,7 @@ pub fn server_prefix(server: &str) -> String {
 }
 
 const NO_STORE: &str =
-    "이 PC에는 비밀 값을 안전하게 보관할 곳(자격 증명 관리자)이 없어 저장하지 않아요.";
+    "이 PC에는 비밀 값을 안전하게 보관할 곳(자격 증명 관리자)이 없어 저장 안 함.";
 
 /// A machine without a credential store: nothing can be kept.
 pub struct NoVault;

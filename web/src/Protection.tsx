@@ -18,7 +18,7 @@ const EVENT_LABEL: Record<string, string> = {
 
 /** What happened, in words; a config file the user edited gets its own quiet line. */
 function eventLabel(event: SecurityEvent): string {
-  if (event.event === "edited" && event.kind === "config") return "설정 파일이 바뀌었어요";
+  if (event.event === "edited" && event.kind === "config") return "설정 파일 변경됨";
   return EVENT_LABEL[event.event] ?? event.event;
 }
 
@@ -109,7 +109,7 @@ export function Protection({ info, onChanged, onAuthError }: { info: Info; onCha
               </div>
             ))}
           </div>
-          <p className="hint">명령이 저를 거치지 않고 바꾼 파일이에요. 정해 주실 때까지 그 파일은 믿지 않아요.</p>
+          <p className="hint">명령이 Kairos를 거치지 않고 바꾼 파일. 결정할 때까지 그 파일은 신뢰하지 않음.</p>
         </section>
       )}
 
@@ -120,16 +120,16 @@ export function Protection({ info, onChanged, onAuthError }: { info: Info; onCha
             <dt>방식</dt>
             <dd>
               {security.token.mode === "memory"
-                ? `실행할 때마다 새로 만들어 메모리에만 둬요${security.token.env_override ? " (환경 변수로 지정됨)" : ""}`
-                : "토큰 파일을 데이터 폴더에 둬요 (kairos serve가 알려 주는 링크용)"}
+                ? `실행할 때마다 새로 만들어 메모리에만 보관${security.token.env_override ? " (환경 변수로 지정됨)" : ""}`
+                : "토큰 파일을 데이터 폴더에 보관 (kairos serve가 알려 주는 링크용)"}
             </dd>
           </div>
           <div className="fact-row">
             <dt>승인 보호</dt>
             <dd>
               {security.token.guard
-                ? "승인이나 설정 변경 같은 요청에는 디스크에 쓰지 않는 두 번째 비밀값도 필요해요. 터미널이 알려 준 링크로 연 화면에서만 보낼 수 있어요."
-                : "토큰 하나로 충분해요. 토큰이 디스크에 없어서 명령이 읽을 수 없어요."}
+                ? "승인이나 설정 변경 같은 요청에는 디스크에 쓰지 않는 두 번째 비밀값도 필요. 터미널이 알려 준 링크로 연 화면에서만 전송 가능."
+                : "토큰 하나로 충분. 토큰이 디스크에 없어 명령이 읽을 수 없음."}
             </dd>
           </div>
         </dl>
@@ -148,7 +148,7 @@ export function Protection({ info, onChanged, onAuthError }: { info: Info; onCha
           ))}
         </dl>
         <p className="hint">
-          이 위치를 건드리는 명령과 파일 편집은 늘 먼저 여쭤보고, 허락해 두신 것이 있어도 그냥 넘어가지 않아요. 허락, 약속, 설정 파일, 스킬, 기억은 명령이 실행된 뒤 바뀌었는지 비교해요.
+          이 위치를 건드리는 명령과 파일 편집은 항상 먼저 물어봄. 허락해 둔 것이 있어도 그냥 넘어가지 않음. 허락, 약속, 설정 파일, 스킬, 기억은 명령이 실행된 뒤 바뀌었는지 비교.
         </p>
       </section>
 
@@ -163,17 +163,17 @@ export function Protection({ info, onChanged, onAuthError }: { info: Info; onCha
               <option value="extended">확장 (인라인 코드, 인코딩, 스크립트, 난독화까지 읽음)</option>
               <option value="basic">기본 (알려진 명령어와 문구만)</option>
             </select>
-            <p className="hint">확장 방식도 보안 경계는 아니에요. 읽을 수 없는 코드는 안전하다고 보지 않고 여쭤봐요.</p>
+            <p className="hint">확장 방식도 보안 경계는 아님. 읽을 수 없는 코드는 안전하다고 보지 않고 물어봄.</p>
           </div>
-          {toggle("policy.protect_state", "Kairos 자체 상태 보호", security.protect_state, "데이터 폴더, 설정 파일, 접근 토큰, 로컬 API 주소를 건드리는 명령은 늘 여쭤봐요.")}
-          {toggle("policy.tamper_check", "변경 감지", security.tamper_check, "명령이 실행된 뒤 허락·약속·설정·스킬·기억이 몰래 바뀌었는지 비교하고, 바뀌면 알려 드려요.")}
+          {toggle("policy.protect_state", "Kairos 자체 상태 보호", security.protect_state, "데이터 폴더, 설정 파일, 접근 토큰, 로컬 API 주소를 건드리는 명령은 항상 물어봄.")}
+          {toggle("policy.tamper_check", "변경 감지", security.tamper_check, "명령이 실행된 뒤 허락·약속·설정·스킬·기억이 몰래 바뀌었는지 비교. 바뀌면 알림.")}
         </div>
       </section>
 
       <section className="setting-group" aria-label="최근 변경 감지">
         <h3>최근 변경 감지</h3>
         {events.length === 0 ? (
-          <p className="k-group k-group-empty">아직 찾은 변경이 없어요.</p>
+          <p className="k-group k-group-empty">아직 찾은 변경 없음.</p>
         ) : (
           <ul className="security-events k-group">
             {events.map((event, index) => {

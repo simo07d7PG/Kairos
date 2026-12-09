@@ -1,7 +1,7 @@
 //! The daily consolidation. Once a day, at his first presence, one request reads what he and
 //! Kairos said since the last one (at most three days back, and only when he said enough to
 //! learn from) with the journal of that time, and may propose at most three lines for his
-//! profile. They are drawn in the thread with [맞아요] [틀렸어]; nothing is kept until he says a
+//! profile. They are drawn in the thread with [맞음] [틀림]; nothing is kept until he says a
 //! line is right, a line he rejects is not proposed again, and one left unanswered lapses after
 //! three days. Proposals never interrupt him (no toast).
 //!
@@ -352,7 +352,7 @@ impl TaskManager {
             return Err(TaskError::NotFound);
         };
         if book.proposals[at].state != "pending" {
-            return Err(TaskError::Conflict("이미 답하셨거나 지난 제안이에요.".to_owned()));
+            return Err(TaskError::Conflict("이미 답했거나 지난 제안.".to_owned()));
         }
         let mut line = None;
         if accept {
@@ -373,7 +373,7 @@ impl TaskManager {
                 Ok(Written::Replaced { after, .. }) => line = Some(after.id),
                 Err(kairos_core::proactive::StoreError::Limit(_)) => {
                     return Err(TaskError::Conflict(
-                        "프로필이 꽉 찼어요. 기억 탭에서 다른 줄을 줄이거나 지운 뒤 다시 해 주세요."
+                        "프로필 가득 참. 기억 탭에서 다른 줄을 줄이거나 지운 뒤 다시 시도."
                             .to_owned(),
                     ));
                 }

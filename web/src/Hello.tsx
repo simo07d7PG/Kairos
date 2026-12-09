@@ -11,18 +11,18 @@ export function FirstRun({ info, onChanged }: { info: Info; onChanged: () => voi
     <div className="k-hero">
       <div className="k-hero-in">
         <h1>
-          안녕하세요, Kairos예요.
+          Kairos 시작
           <br />
-          먼저 Claude API 키를 넣어 주세요.
+          먼저 Claude API 키 입력 필요
         </h1>
-        {info.can_save_key && <p>키는 이 PC의 자격 증명 관리자에만 저장되고 밖으로 나가지 않아요.</p>}
+        {info.can_save_key && <p>키는 이 PC의 자격 증명 관리자에만 저장. 밖으로 나가지 않음.</p>}
         <KeyForm info={info} onChanged={onChanged} variant="hero" />
         <p className="k-hero-fine">
-          키가 없으신가요?{" "}
+          키가 없으면{" "}
           <a href={CONSOLE_URL} target="_blank" rel="noreferrer">
             console.anthropic.com에서 만들기
           </a>{" "}
-          · 2분 걸려요
+          · 2분 소요
         </p>
       </div>
     </div>
@@ -61,16 +61,16 @@ export function Hello({
           <p className="k-by">Kairos</p>
           <div className="k-say">
             {starting === "busy" ? (
-              <p>키를 확인하고 있어요. 곧 인사드릴게요.</p>
+              <p>키 확인 중. 곧 시작.</p>
             ) : starting === "failed" ? (
-              <p>받은 키로 Claude API에 물어봤는데 답이 오지 않았어요.</p>
+              <p>받은 키로 Claude API에 요청했지만 응답 없음.</p>
             ) : (
-              <p>안녕하세요, Kairos예요. 맡기실 일이나 궁금한 걸 아래에 적어 주세요. 파일은 끌어다 놓으시면 돼요.</p>
+              <p>Kairos 준비됨. 맡길 일이나 궁금한 것을 아래에 입력. 파일은 끌어다 놓기.</p>
             )}
           </div>
           {starting === "failed" && (
             <div className="k-card k-ask is-turn k-key">
-              <p className="k-ask-text">키가 맞는지, 인터넷에 연결돼 있는지 확인하고 다시 눌러 주세요.</p>
+              <p className="k-ask-text">키가 맞는지, 인터넷 연결 상태 확인 후 다시 시도.</p>
               {startError && <p className="k-meta">{startError}</p>}
               <div className="k-acts">
                 <button type="button" className="k-btn is-primary" onClick={onRetry}>
@@ -84,7 +84,7 @@ export function Hello({
           )}
           {records > 0 && (
             <p className="k-quiet">
-              예전 대화와 끝난 일 {records}개는 설정의 지난 기록에 있어요.{" "}
+              예전 대화와 끝난 일 {records}개는 설정의 지난 기록에 있음.{" "}
               <button type="button" className="k-link" onClick={onRecords}>
                 지난 기록 열기
               </button>
@@ -94,7 +94,7 @@ export function Hello({
       </article>
       {starting === "idle" && (
         <section className="k-sugs" aria-labelledby="k-sugs-title">
-          <h2 id="k-sugs-title">무엇을 맡겨 볼까요?</h2>
+          <h2 id="k-sugs-title">맡길 일 예시</h2>
           <ul>
             {SUGGESTIONS.map((item) => (
               <li key={item.text}>

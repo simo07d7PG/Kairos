@@ -323,49 +323,49 @@ fn check(def: &Field, value: &Value) -> Result<Option<Value>, String> {
     let bad = |message: &str| Err(message.to_owned());
     match def.kind {
         Kind::Text | Kind::Model => {
-            let Some(text) = value.as_str() else { return bad("글자로 넣어 주세요.") };
+            let Some(text) = value.as_str() else { return bad("글자로 입력 필요.") };
             let text = text.trim();
             if text.is_empty() {
-                return bad("값을 넣어 주세요.");
+                return bad("값 입력 필요.");
             }
             if text.chars().count() > 200 {
-                return bad("200자까지 쓸 수 있어요.");
+                return bad("200자까지 입력 가능.");
             }
             if matches!(def.kind, Kind::Model)
                 && !text
                     .chars()
                     .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '.' | '_' | ':' | '/'))
             {
-                return bad("모델 이름에는 영문, 숫자, - . _ : 만 쓸 수 있어요.");
+                return bad("모델 이름에는 영문, 숫자, - . _ : 만 사용 가능.");
             }
             // The model that runs the desk and jobs needs a request Kairos can build.
             if def.key == "llm.model" && !kairos_llm::models::find(text).serves() {
-                return bad("이 모델은 Kairos가 지원하지 않아요. 목록에 있는 모델을 골라 주세요.");
+                return bad("이 모델은 Kairos가 지원하지 않음. 목록에서 선택.");
             }
             Ok(Some(json!(text)))
         }
         Kind::Choice(options) => match value.as_str() {
             Some(text) if options.contains(&text) => Ok(Some(value.clone())),
-            _ => bad("목록에 있는 값을 골라 주세요."),
+            _ => bad("목록에 있는 값 선택 필요."),
         },
         Kind::Int { min, max } => match value.as_i64() {
             Some(number) if (min..=max).contains(&number) => Ok(Some(value.clone())),
-            Some(_) => Err(format!("{min} 이상 {max} 이하여야 해요.")),
-            None => bad("정수를 넣어 주세요."),
+            Some(_) => Err(format!("{min} 이상 {max} 이하만 가능.")),
+            None => bad("정수 입력 필요."),
         },
         Kind::Float => match value.as_f64() {
             Some(number) if number.is_finite() && number > 0.0 => Ok(Some(json!(number))),
-            _ => bad("0보다 큰 숫자를 넣어 주세요."),
+            _ => bad("0보다 큰 숫자 입력 필요."),
         },
         Kind::Bool => {
             if value.is_boolean() {
                 Ok(Some(value.clone()))
             } else {
-                bad("켜짐 또는 꺼짐이어야 해요.")
+                bad("켜짐 또는 꺼짐만 가능.")
             }
         }
         Kind::Multi(options) => {
-            let Some(items) = value.as_array() else { return bad("목록이어야 해요.") };
+            let Some(items) = value.as_array() else { return bad("목록 형식 필요.") };
             let mut chosen = Vec::new();
             for item in items {
                 match item.as_str() {
@@ -374,42 +374,42 @@ fn check(def: &Field, value: &Value) -> Result<Option<Value>, String> {
                             chosen.push(json!(text));
                         }
                     }
-                    _ => return bad("목록에 있는 값만 고를 수 있어요."),
+                    _ => return bad("목록에 있는 값만 선택 가능."),
                 }
             }
             Ok(Some(Value::Array(chosen)))
         }
         Kind::List => {
-            let Some(items) = value.as_array() else { return bad("목록이어야 해요.") };
+            let Some(items) = value.as_array() else { return bad("목록 형식 필요.") };
             let mut kept = Vec::new();
             for item in items {
-                let Some(text) = item.as_str() else { return bad("글자로 넣어 주세요.") };
+                let Some(text) = item.as_str() else { return bad("글자로 입력 필요.") };
                 let text = text.trim();
                 if text.chars().count() > 100 {
-                    return bad("항목은 100자까지 쓸 수 있어요.");
+                    return bad("항목은 100자까지 입력 가능.");
                 }
                 if !text.is_empty() && !kept.contains(&json!(text)) {
                     kept.push(json!(text));
                 }
             }
             if kept.len() > 100 {
-                return bad("항목은 100개까지 쓸 수 있어요.");
+                return bad("항목은 100개까지 입력 가능.");
             }
             Ok(Some(Value::Array(kept)))
         }
         Kind::Path => {
-            let Some(text) = value.as_str() else { return bad("글자로 넣어 주세요.") };
+            let Some(text) = value.as_str() else { return bad("글자로 입력 필요.") };
             let text = text.trim();
             if text.is_empty() {
                 return Ok(None);
             }
             if text.chars().count() > 500 || text.contains('\0') {
-                return bad("경로가 올바르지 않아요.");
+                return bad("경로가 올바르지 않음.");
             }
             Ok(Some(json!(text)))
         }
         Kind::Shortcut => {
-            let Some(text) = value.as_str() else { return bad("글자로 넣어 주세요.") };
+            let Some(text) = value.as_str() else { return bad("글자로 입력 필요.") };
             // Empty is kept as empty: it turns the shortcut off, which is not the default.
             match kairos_core::notify::parse_shortcut(text) {
                 Ok(canonical) => Ok(Some(json!(canonical))),
@@ -417,7 +417,7 @@ fn check(def: &Field, value: &Value) -> Result<Option<Value>, String> {
             }
         }
         Kind::Hours => {
-            let Some(text) = value.as_str() else { return bad("글자로 넣어 주세요.") };
+            let Some(text) = value.as_str() else { return bad("글자로 입력 필요.") };
             let text = text.trim();
             if text.is_empty() {
                 return Ok(None);
@@ -433,28 +433,27 @@ fn check(def: &Field, value: &Value) -> Result<Option<Value>, String> {
     }
 }
 
-const SHORTCUT_HELP: &str = "단축키 형식이 올바르지 않아요. Ctrl, Alt, Shift, Win 중 하나 이상과 키 하나를 함께 써 주세요 (예: Ctrl+Alt+Space). Esc는 쓸 수 없어요.";
-const HOURS_HELP: &str =
-    "시간은 시작-끝 형식으로 적어 주세요 (예: 22:00-08:00). 시작과 끝은 달라야 해요.";
+const SHORTCUT_HELP: &str = "단축키 형식이 올바르지 않음. Ctrl, Alt, Shift, Win 중 하나 이상과 키 하나를 함께 입력 (예: Ctrl+Alt+Space). Esc는 사용 불가.";
+const HOURS_HELP: &str = "시간은 시작-끝 형식으로 입력 (예: 22:00-08:00). 시작과 끝은 달라야 함.";
 
 /// Korean message for a problem `Config::issues` found.
 fn issue_message(key: &str, english: &str) -> String {
     match key {
-        "llm.model" => "모델 이름을 넣어 주세요.".to_owned(),
-        "llm.max_tokens" => "1 이상 128000 이하여야 해요.".to_owned(),
-        "llm.compact_at_tokens" => "0(끄기) 또는 50000 이상이어야 해요.".to_owned(),
+        "llm.model" => "모델 이름 입력 필요.".to_owned(),
+        "llm.max_tokens" => "1 이상 128000 이하만 가능.".to_owned(),
+        "llm.compact_at_tokens" => "0(끄기) 또는 50000 이상만 가능.".to_owned(),
         "tools.mcp_timeout_secs" | "tools.shell_timeout_secs" => {
-            "1 이상 3600 이하여야 해요.".to_owned()
+            "1 이상 3600 이하만 가능.".to_owned()
         }
-        "tools.max_images" => "2 이상이어야 해요.".to_owned(),
-        "mcp.servers" => "연결 설정이 올바르지 않아요.".to_owned(),
+        "tools.max_images" => "2 이상만 가능.".to_owned(),
+        "mcp.servers" => "연결 설정이 올바르지 않음.".to_owned(),
         "app.quick_shortcut" => SHORTCUT_HELP.to_owned(),
         "notifications.quiet_hours" => HOURS_HELP.to_owned(),
         "budget.per_task_usd" if english.contains("must not exceed") => {
-            "한 일 한도는 하루 한도보다 클 수 없어요.".to_owned()
+            "한 일 한도는 하루 한도보다 클 수 없음.".to_owned()
         }
-        "budget.daily_usd" | "budget.per_task_usd" => "0보다 큰 숫자를 넣어 주세요.".to_owned(),
-        _ => "값이 올바르지 않아요.".to_owned(),
+        "budget.daily_usd" | "budget.per_task_usd" => "0보다 큰 숫자 입력 필요.".to_owned(),
+        _ => "값이 올바르지 않음.".to_owned(),
     }
 }
 
@@ -465,7 +464,7 @@ pub fn save(state: &ConfigState, changes: &ConfigChanges) -> Result<Config, Chan
     let mut edits: Vec<(&str, Option<Value>)> = Vec::new();
     for (key, value) in &changes.values {
         let Some(def) = FIELDS.iter().find(|def| def.key == key) else {
-            problems.insert(key.clone(), "바꿀 수 없는 설정이에요.".to_owned());
+            problems.insert(key.clone(), "변경 불가 설정.".to_owned());
             continue;
         };
         match check(def, value) {
@@ -477,7 +476,7 @@ pub fn save(state: &ConfigState, changes: &ConfigChanges) -> Result<Config, Chan
     }
     if !problems.is_empty() {
         return Err(ChangeError::Invalid {
-            message: "설정 값을 확인해 주세요.".to_owned(),
+            message: "설정 값 확인 필요.".to_owned(),
             fields: problems,
         });
     }
@@ -494,20 +493,18 @@ pub fn rewrite(
     edit: impl FnOnce(&str) -> Result<String, String>,
 ) -> Result<Config, ChangeError> {
     let invalid = |fields: BTreeMap<String, String>| ChangeError::Invalid {
-        message: "설정 값을 확인해 주세요.".to_owned(),
+        message: "설정 값 확인 필요.".to_owned(),
         fields,
     };
     let existing = match fs::read_to_string(&state.path) {
         Ok(text) => text,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
         Err(error) => {
-            return Err(ChangeError::File(format!("설정 파일을 읽을 수 없어요: {error}")));
+            return Err(ChangeError::File(format!("설정 파일 읽기 불가: {error}")));
         }
     };
     let text = edit(&existing).map_err(|error| {
-        ChangeError::File(format!(
-            "설정 파일을 고칠 수 없어요. 파일의 형식을 확인해 주세요: {error}"
-        ))
+        ChangeError::File(format!("설정 파일 수정 불가. 파일 형식 확인 필요: {error}"))
     })?;
     let config = match Config::from_toml_str(&text) {
         Ok(config) => config,
@@ -520,13 +517,11 @@ pub fn rewrite(
             return Err(invalid(fields));
         }
         Err(kairos_core::config::ConfigTextError::Parse(error)) => {
-            return Err(ChangeError::File(format!(
-                "설정 파일에 읽을 수 없는 값이 있어요: {error}"
-            )));
+            return Err(ChangeError::File(format!("설정 파일에 읽을 수 없는 값 있음: {error}")));
         }
     };
     write_atomic(&state.path, &text)
-        .map_err(|error| ChangeError::File(format!("설정 파일을 저장하지 못했어요: {error}")))?;
+        .map_err(|error| ChangeError::File(format!("설정 파일 저장 실패: {error}")))?;
     Ok(config)
 }
 

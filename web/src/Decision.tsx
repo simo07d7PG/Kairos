@@ -16,17 +16,17 @@ type Approval = Extract<Message, { kind: "approval" }>;
 
 /** What the act does to the world, in his words. */
 const EFFECT_WORDS: Record<string, string> = {
-  outward: "컴퓨터 밖으로 나가는 일이에요. 하고 나면 되돌릴 수 없어요.",
-  irreversible: "되돌릴 수 없는 일이에요.",
-  unchecked: "이 명령이 하는 일은 되돌리기로 돌릴 수 없어요.",
-  own: "Kairos의 기억이나 약속으로 남아요.",
-  reversible: "되돌릴 수 있는 일이에요.",
+  outward: "컴퓨터 밖으로 나가는 일. 하고 나면 되돌릴 수 없음.",
+  irreversible: "되돌릴 수 없는 일.",
+  unchecked: "이 명령이 하는 일은 되돌리기 불가.",
+  own: "Kairos의 기억이나 약속으로 남음.",
+  reversible: "되돌릴 수 있는 일.",
 };
 
 /** Where a tool's own effect is better said than its class's general line. */
 const TOOL_EFFECT_WORDS: Record<string, string> = {
-  set_address: "앱의 설정이 바뀌어요. 대화에 남는 줄에서 언제든 되돌릴 수 있어요.",
-  erase_history: "지운 대화는 하루 동안 설정 › 지난 기록에서 되살릴 수 있고, 그 뒤에는 영영 지워져요. 기억, 배운 방법, 일지, 쓴 돈 기록은 그대로예요.",
+  set_address: "앱 설정이 바뀜. 대화에 남는 줄에서 언제든 되돌리기 가능.",
+  erase_history: "지운 대화는 하루 동안 설정 › 지난 기록에서 되살리기 가능. 그 뒤에는 영구 삭제. 기억, 배운 방법, 일지, 쓴 돈 기록은 유지.",
 };
 
 /** Names of fields a connected service gets, where the usual ones have a Korean name. */
@@ -71,7 +71,7 @@ export function CallPreview({ tool, input, action, asked = false }: { tool: stri
     const what = String((input as { what?: unknown }).what ?? "");
     return (
       <div className="k-call">
-        <p className="k-call-head">제가 화면에서 하려는 일</p>
+        <p className="k-call-head">화면에서 할 일</p>
         <p className="k-call-text">{what}</p>
       </div>
     );
@@ -141,7 +141,7 @@ export function CallPreview({ tool, input, action, asked = false }: { tool: stri
             ))}
           </dl>
         ) : (
-          <p className="k-quiet">보내는 내용이 없어요.</p>
+          <p className="k-quiet">보내는 내용 없음.</p>
         )}
       </div>
     );
@@ -156,33 +156,33 @@ export function CallPreview({ tool, input, action, asked = false }: { tool: stri
 /** Where an answered act went. */
 function fate(resolved: Resolution | null, decision: DecisionState | null, checkpoint: boolean): string {
   if (checkpoint) {
-    return resolved?.approved === true ? "계속하기로 하셨어요" : resolved?.approved === false ? "그만하기로 하셨어요" : "답을 받기 전에 끝났어요";
+    return resolved?.approved === true ? "계속하기로 함" : resolved?.approved === false ? "그만하기로 함" : "답 받기 전에 끝남";
   }
-  const allowed = resolved?.by === "typed" ? "‘응’으로 허용하셔서" : "허용하셔서";
+  const allowed = resolved?.by === "typed" ? "‘응’으로 허용" : "허용";
   switch (decision?.state) {
     case "executing":
-      return `${allowed} 지금 하고 있어요`;
+      return `${allowed} · 지금 진행 중`;
     case "done":
-      return `${allowed} 한 번 했어요`;
+      return `${allowed} · 한 번 실행함`;
     case "failed":
-      return `${allowed} 했지만 되지 않았어요`;
+      return `${allowed} · 실행했지만 안 됨`;
     case "expired":
-      return "72시간 안에 답이 없어 하지 않았어요";
+      return "72시간 안에 답이 없어 실행 안 함";
     case "unknown":
-      return "하는 중에 앱이 꺼졌어요. 됐는지 확인이 필요해요";
+      return "실행 중 앱이 꺼짐 · 완료 여부 확인 필요";
     case "superseded":
-      return "일이 끝나서 하지 않았어요";
+      return "일이 끝나 실행 안 함";
     default:
       break;
   }
   if (resolved?.approved === true) {
-    const how = resolved.by === "typed" ? "‘응’으로 허용하셨어요" : "허용하셨어요";
-    if (resolved.grant) return `${how}. 이런 일은 앞으로 30일 동안 묻지 않아요`;
-    if (resolved.remember === "task") return `${how}. 이 일에서는 다시 묻지 않아요`;
+    const how = resolved.by === "typed" ? "‘응’으로 허용함" : "허용함";
+    if (resolved.grant) return `${how} · 이런 일은 앞으로 30일 동안 묻지 않음`;
+    if (resolved.remember === "task") return `${how} · 이 일에서는 다시 묻지 않음`;
     return how;
   }
-  if (resolved?.approved === false) return "거절하셨어요";
-  return "답을 받기 전에 끝났어요";
+  if (resolved?.approved === false) return "거절함";
+  return "답 받기 전에 끝남";
 }
 
 function sealOf(resolved: Resolution | null, decision: DecisionState | null, checkpoint: boolean): { label: string; muted: boolean } {
@@ -249,7 +249,7 @@ export function DecisionCard({
   if (checkpoint) {
     return (
       <div id={anchor} className="k-card k-ask is-turn" role="group" aria-label="계속할지 확인">
-        <CardHead chip="확인 필요" tone="turn" title="계속할까요?" sub={jobTitle} at={message.at} />
+        <CardHead chip="확인 필요" tone="turn" title="계속 진행?" sub={jobTitle} at={message.at} />
         <p className="k-ask-text">{message.action}</p>
         <div className="k-acts">
           <button type="button" className="k-btn is-primary" onClick={() => onAnswer(true)}>
@@ -261,7 +261,7 @@ export function DecisionCard({
         </div>
         {typed && (
           <p className="k-decision-note">
-            <b>‘응’이라고 쓰셔도 계속해요.</b>
+            <b>‘응’이라고 써도 계속 진행.</b>
           </p>
         )}
       </div>
@@ -313,14 +313,14 @@ export function DecisionCard({
           )}
           <p className="k-more-note">
             {message.grantable ? "앞으로 묻지 않는 범위" : "이 일 동안 묻지 않는 범위"}: {described.kind} <code>{described.what}</code>. {described.limits}
-            {message.grantable && " 웹 페이지나 문서를 읽은 뒤에는 이 허락이 있어도 다시 물어요. 설정의 권한에서 언제든 거둘 수 있어요."}
+            {message.grantable && " 웹 페이지나 문서를 읽은 뒤에는 이 허락이 있어도 다시 물어봄. 설정의 권한에서 언제든 거두기 가능."}
           </p>
         </div>
       )}
       {(typed || message.expiresAt) && (
         <p className="k-decision-note">
-          {typed && <b>‘응’이라고 쓰셔도 허용돼요. </b>}
-          {message.expiresAt ? `${dayLabel(message.expiresAt)} ${clock(message.expiresAt)}까지 답이 없으면 하지 않아요.` : ""}
+          {typed && <b>‘응’이라고 써도 허용됨. </b>}
+          {message.expiresAt ? `${dayLabel(message.expiresAt)} ${clock(message.expiresAt)}까지 답이 없으면 실행 안 함.` : ""}
         </p>
       )}
     </div>

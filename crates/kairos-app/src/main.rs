@@ -64,7 +64,7 @@ fn main() {
         Ok(runtime) => runtime,
         Err(error) => {
             // Nothing can be shown without a runtime; the error page needs none, so go on.
-            run_app(None, Err(format!("비동기 런타임을 시작하지 못했어요: {error}")));
+            run_app(None, Err(format!("비동기 런타임 시작 실패: {error}")));
             return;
         }
     };
@@ -82,7 +82,7 @@ fn boot() -> Result<Boot, String> {
     let path = config::path_from_env();
     let loaded = config::load(path.as_deref()).map_err(|error| format!("{error:#}"))?;
     let dirs = loaded.config.data_dirs();
-    dirs.ensure().map_err(|error| format!("데이터 폴더를 만들지 못했어요: {error}"))?;
+    dirs.ensure().map_err(|error| format!("데이터 폴더 생성 실패: {error}"))?;
     let log = logging::init(logging::LogOptions {
         // The updater plugin logs "no release yet" (a 404) as an error; the app logs what each
         // check came to itself.
@@ -315,7 +315,7 @@ fn error_script(message: &str) -> String {
 
 fn show_error(window: &WebviewWindow, message: &str) {
     keep_system_frame(window);
-    let text = serde_json::Value::String(format!("Kairos를 시작하지 못했어요: {message}"));
+    let text = serde_json::Value::String(format!("Kairos 시작 실패: {message}"));
     if let Err(error) = window.eval(format!("document.body.textContent = {text};")) {
         tracing::error!(%error, "cannot show the error");
     }

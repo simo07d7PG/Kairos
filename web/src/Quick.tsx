@@ -115,7 +115,7 @@ export function Quick() {
   if (!token) {
     return (
       <main className="quick quick-gate">
-        <p>접근 토큰이 없어요. Kairos 앱을 다시 시작해 주세요.</p>
+        <p>접근 토큰 없음. Kairos 앱 다시 시작 필요.</p>
       </main>
     );
   }
@@ -143,7 +143,7 @@ export function Quick() {
         <VoiceStatus voice={voice} />
         {noKey && (
           <p className="banner warn" role="alert">
-            API 키가 없어요. Kairos 창의 설정 › API 키에서 넣어 주세요.
+            API 키 없음. Kairos 창의 설정 › API 키에서 입력 필요.
           </p>
         )}
         {error && (

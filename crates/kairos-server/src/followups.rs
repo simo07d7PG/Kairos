@@ -233,7 +233,7 @@ impl Seen {
                 Some((korean.join(" · "), english.join("; ")))
             }
             SeenKind::Result { tool } => Some((
-                "결과가 달라졌어요".to_owned(),
+                "결과 달라짐".to_owned(),
                 format!("the result of {tool} changed; call it to see what is new"),
             )),
         }
@@ -410,7 +410,7 @@ impl TaskManager {
                         &LogEntry::new("tamper", change.kind, &change.files, None, Some(change.id)),
                     );
                     let text = format!(
-                        "Kairos의 보호된 파일({})이 Kairos를 거치지 않고 바뀌었어요. 서랍 › 고급 › 보호에서 확인해 주세요.",
+                        "Kairos의 보호된 파일({})이 Kairos를 거치지 않고 바뀜. 서랍 › 고급 › 보호에서 확인 필요.",
                         crate::security_api::kind_label(change.kind.as_str())
                     );
                     self.activity().emit(
@@ -573,23 +573,22 @@ pub struct SnoozeBody {
 
 fn store_error(failure: &StoreError) -> Response {
     match failure {
-        StoreError::NotFound => error(StatusCode::NOT_FOUND, "그 약속이 없어요."),
+        StoreError::NotFound => error(StatusCode::NOT_FOUND, "해당 약속 없음."),
         StoreError::Invalid(message) if message.contains("no longer kept") => {
-            error(StatusCode::CONFLICT, "이미 지켰거나 취소한 약속이에요.")
+            error(StatusCode::CONFLICT, "이미 지켰거나 취소한 약속.")
         }
         StoreError::Invalid(message) if message.contains("passed") => {
-            error(StatusCode::BAD_REQUEST, "이미 지난 시간이에요.")
+            error(StatusCode::BAD_REQUEST, "이미 지난 시간.")
         }
         StoreError::Invalid(message) if message.contains("empty") => {
-            error(StatusCode::BAD_REQUEST, "약속 내용을 적어 주세요.")
+            error(StatusCode::BAD_REQUEST, "약속 내용 입력 필요.")
         }
         StoreError::Invalid(_) | StoreError::Limit(_) => {
-            error(StatusCode::BAD_REQUEST, "약속을 바꾸지 못했어요. 시간과 내용을 확인해 주세요.")
+            error(StatusCode::BAD_REQUEST, "약속 변경 실패. 시간과 내용 확인 필요.")
         }
-        StoreError::Io(_) => error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "약속을 저장하지 못했어요. 로그를 확인해 주세요.",
-        ),
+        StoreError::Io(_) => {
+            error(StatusCode::INTERNAL_SERVER_ERROR, "약속 저장 실패. 로그 확인 필요.")
+        }
     }
 }
 

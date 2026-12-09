@@ -52,11 +52,10 @@ const NOTES_MAX: usize = 1200;
 /// and tells when the version did not change.
 const MARKER_FILE: &str = "update-pending";
 
-const CHECK_FAILED: &str = "업데이트를 확인하지 못했어요. 인터넷 연결을 확인해 주세요.";
-const DOWNLOAD_FAILED: &str =
-    "새 버전을 내려받지 못했어요. 인터넷 연결을 확인하고 다시 눌러 주세요.";
-const SIGNATURE_FAILED: &str = "받은 파일의 서명이 맞지 않아 설치하지 않았어요.";
-const NOT_FINISHED: &str = "지난번 업데이트를 마치지 못했어요. 다시 확인해 주세요.";
+const CHECK_FAILED: &str = "업데이트 확인 실패. 인터넷 연결 확인 필요.";
+const DOWNLOAD_FAILED: &str = "새 버전 다운로드 실패. 인터넷 연결 확인 후 다시 시도.";
+const SIGNATURE_FAILED: &str = "받은 파일의 서명이 맞지 않아 설치 안 함.";
+const NOT_FINISHED: &str = "지난번 업데이트 미완료. 다시 확인 필요.";
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)

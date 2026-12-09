@@ -432,7 +432,7 @@ impl TaskManager {
         let client = match (self.client_factory())() {
             Ok(client) => client,
             Err(message) => {
-                self.desk_failed(&format!("답하지 못했어요: {message}"));
+                self.desk_failed(&format!("답변 실패: {message}"));
                 return;
             }
         };

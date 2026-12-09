@@ -14,10 +14,10 @@ import type { AddressView, ConfigView, Info } from "./types";
 type Values = Record<string, string | number | boolean | string[] | null>;
 
 const KIND_SWITCHES: { key: string; label: string; help: string }[] = [
-  { key: "notifications.approvals", label: "승인·질문이 기다릴 때", help: "답해 주셔야 이어서 할 수 있는 일이에요." },
+  { key: "notifications.approvals", label: "승인·질문이 기다릴 때", help: "답이 있어야 이어서 진행되는 일." },
   { key: "notifications.finished", label: "업무를 마쳤을 때", help: "" },
-  { key: "notifications.failed", label: "일이 실패하거나 멈췄을 때", help: "오류나 하루 한도에 닿은 경우예요." },
-  { key: "notifications.notices", label: "일하는 중에 짧은 소식을 알릴 때", help: "긴 일의 중간 소식 같은 짧은 메모예요." },
+  { key: "notifications.failed", label: "일이 실패하거나 멈췄을 때", help: "오류나 하루 한도에 닿은 경우." },
+  { key: "notifications.notices", label: "일하는 중에 짧은 소식을 알릴 때", help: "긴 일의 중간 소식 같은 짧은 메모." },
 ];
 
 /** `Ctrl+Alt+Space` from a key press, or `null` while only modifiers are down or the key is not allowed. */
@@ -144,8 +144,8 @@ function AddressSetting({ onChanged, onAuthError }: { onChanged: () => void; onA
             </p>
           ) : (
             <p className="hint k-address-preview">
-              {saved && !changed ? <span className="good-text">저장했어요. </span> : null}
-              예: “{shown}, 맡기신 일을 마쳤어요. {josa(shown, "이/가")} 보실 차례예요.”
+              {saved && !changed ? <span className="good-text">저장됨. </span> : null}
+              예: “{shown}, 맡긴 일 완료. {josa(shown, "이/가")} 확인할 차례.”
             </p>
           )}
           {view.address !== view.default && (
@@ -164,7 +164,7 @@ function AddressSetting({ onChanged, onAuthError }: { onChanged: () => void; onA
                     ‘{item.before}’ → ‘{item.after}’
                   </span>
                   <small>
-                    <span className="num">{formatDateTime(item.at)}</span> · {item.by === "kairos" ? "말씀하셔서 Kairos가 바꿈" : "직접 바꿈"}
+                    <span className="num">{formatDateTime(item.at)}</span> · {item.by === "kairos" ? "요청에 따라 Kairos가 바꿈" : "직접 바꿈"}
                   </small>
                   {index === 0 && item.after === view.address && (
                     <button type="button" className="link" disabled={busy} onClick={() => void change(item.before)}>
@@ -177,7 +177,7 @@ function AddressSetting({ onChanged, onAuthError }: { onChanged: () => void; onA
           </div>
         )}
       </div>
-      <p className="hint k-group-foot">Kairos가 대화와 화면에서 부르는 말이에요. 대화에서 “앞으로 호영님이라고 불러줘”라고 하셔도 바꿔요.</p>
+      <p className="hint k-group-foot">Kairos가 대화와 화면에서 부르는 말. 대화에서 “앞으로 호영님이라고 불러줘”라고 해도 바뀜.</p>
     </section>
   );
 }
@@ -305,15 +305,15 @@ export function AppOptions({ info, onChanged, onAuthError }: { info: Info; onCha
     try {
       if (desktop) {
         await api.testNotification();
-        setTestNote("시험 알림을 보냈어요. 보이지 않으면 Windows 설정의 알림에서 Kairos가 꺼져 있는지 확인하세요.");
+        setTestNote("시험 알림 보냄. 보이지 않으면 Windows 설정의 알림에서 Kairos가 꺼져 있는지 확인.");
       } else if (permission === "granted") {
         showWebNotification(
-          { task_id: "", title: "Kairos", kind: "notice", text: "알림이 이렇게 표시돼요.", show: true },
+          { task_id: "", title: "Kairos", kind: "notice", text: "알림이 이렇게 표시됨.", show: true },
           () => undefined,
         );
-        setTestNote("시험 알림을 보냈어요.");
+        setTestNote("시험 알림 보냄.");
       } else {
-        setTestNote("먼저 브라우저 알림을 허용하세요.");
+        setTestNote("먼저 브라우저 알림 허용 필요.");
       }
     } catch (error) {
       if (error instanceof AuthError) onAuthError();
@@ -325,7 +325,7 @@ export function AppOptions({ info, onChanged, onAuthError }: { info: Info; onCha
     <div className="settings-general settings-app">
       {!desktop && (
         <p className="banner warn" role="status">
-          지금은 브라우저로 열었어요. 트레이, 시작 프로그램 등록, 빠른 입력은 Kairos 앱(Kairos.exe)에서만 쓸 수 있어요.
+          지금은 브라우저로 연 상태. 트레이, 시작 프로그램 등록, 빠른 입력은 Kairos 앱(Kairos.exe)에서만 사용 가능.
         </p>
       )}
       {saveError && Object.keys(fieldErrors).length === 0 && (
@@ -343,20 +343,20 @@ export function AppOptions({ info, onChanged, onAuthError }: { info: Info; onCha
             "app.close_to_tray",
             "닫을 때 트레이로",
             app.tray
-              ? "창을 닫아도 Kairos는 트레이에서 계속 실행되고 일도 이어져요. 끄면 창을 닫을 때 종료해요."
+              ? "창을 닫아도 Kairos는 트레이에서 계속 실행되고 일도 이어짐. 끄면 창을 닫을 때 종료."
               : desktop
-                ? "이 PC에서는 트레이 아이콘을 만들지 못해 창을 닫으면 종료해요."
-                : "앱에서만 쓸 수 있어요.",
+                ? "이 PC에서는 트레이 아이콘을 만들지 못해 창을 닫으면 종료."
+                : "앱에서만 사용 가능.",
             !app.tray,
           )}
           {toggle(
             "app.autostart",
             "Windows를 시작할 때 자동으로 시작",
             app.autostart
-              ? "로그인하면 창 없이 트레이에서 시작해요."
+              ? "로그인하면 창 없이 트레이에서 시작."
               : desktop
-                ? "이 PC에서는 쓸 수 없어요 (Windows에서만 지원)."
-                : "앱에서만 쓸 수 있어요.",
+                ? "이 PC에서는 사용 불가 (Windows에서만 지원)."
+                : "앱에서만 사용 가능.",
             !app.autostart,
           )}
           {desktop && (
@@ -366,7 +366,7 @@ export function AppOptions({ info, onChanged, onAuthError }: { info: Info; onCha
                 type="button"
                 className="secondary"
                 onClick={() => {
-                  if (window.confirm("Kairos를 종료할까요? 진행 중인 업무는 멈추고, 다시 시작한 뒤 이어서 진행할 수 있어요.")) {
+                  if (window.confirm("Kairos 종료?\n진행 중인 업무는 멈춤. 다시 시작한 뒤 이어서 진행 가능.")) {
                     api.quitApp().catch(() => undefined);
                   }
                 }}
@@ -378,7 +378,7 @@ export function AppOptions({ info, onChanged, onAuthError }: { info: Info; onCha
         </div>
         {app.autostart && app.autostart_error && <p className="field-error k-group-foot">{app.autostart_error}</p>}
         {app.autostart && flag("app.autostart") && !app.autostart_active && !app.autostart_error && (
-          <p className="hint k-group-foot">저장했지만 아직 등록되지 않았어요. 앱을 다시 시작해 보세요.</p>
+          <p className="hint k-group-foot">저장됐지만 아직 등록 안 됨. 앱 다시 시작 필요.</p>
         )}
       </section>
 
@@ -406,7 +406,7 @@ export function AppOptions({ info, onChanged, onAuthError }: { info: Info; onCha
                     }}
                     disabled={busy}
                   >
-                    {capturing ? (candidate ?? "누를 키 조합을 입력하세요 (Esc로 취소)") : shortcut || "꺼짐"}
+                    {capturing ? (candidate ?? "누를 키 조합 입력 (Esc로 취소)") : shortcut || "꺼짐"}
                   </button>
                   {capturing && candidate && (
                     <button type="button" className="primary" onMouseDown={(event) => event.preventDefault()} onClick={() => void confirmShortcut()}>
@@ -426,18 +426,18 @@ export function AppOptions({ info, onChanged, onAuthError }: { info: Info; onCha
                 </div>
                 {fieldErrors["app.quick_shortcut"] && <p className="field-error">{fieldErrors["app.quick_shortcut"]}</p>}
                 {shortcut === "" ? (
-                  <p className="hint">단축키가 꺼져 있어요.</p>
+                  <p className="hint">단축키 꺼짐.</p>
                 ) : app.shortcut_error ? (
                   <p className="field-error">{app.shortcut_error}</p>
                 ) : app.shortcut_active ? (
-                  <p className="hint good-text">등록됐어요. 어디서든 누르면 작은 입력 창이 열려요.</p>
+                  <p className="hint good-text">등록됨. 어디서든 누르면 작은 입력 창 열림.</p>
                 ) : (
-                  <p className="hint">아직 등록되지 않았어요.</p>
+                  <p className="hint">아직 등록 안 됨.</p>
                 )}
-                <p className="hint">Ctrl, Alt, Shift, Win 중 하나 이상과 키 하나를 조합해요. Ctrl+Alt+Esc는 화면 조작 중단용이라 쓸 수 없어요.</p>
+                <p className="hint">Ctrl, Alt, Shift, Win 중 하나 이상과 키 하나 조합. Ctrl+Alt+Esc는 화면 조작 중단용이라 사용 불가.</p>
               </>
             ) : (
-              <p className="hint">빠른 입력 창은 Kairos 앱에서만 쓸 수 있어요.</p>
+              <p className="hint">빠른 입력 창은 Kairos 앱에서만 사용 가능.</p>
             )}
           </div>
         </div>
@@ -451,9 +451,9 @@ export function AppOptions({ info, onChanged, onAuthError }: { info: Info; onCha
             "입력창에 마이크 버튼 표시",
             desktop
               ? info.voice.windows
-                ? "마이크 버튼이나 Ctrl+Shift+M을 누르면 Windows 음성 입력(Win+H)이 열려 말한 내용이 입력창에 적혀요. 보내기는 직접 Enter로 해요."
-                : "이 PC에서는 Windows 음성 입력을 열 수 없어요."
-              : "이 브라우저의 음성 인식을 써요. 지원하지 않는 브라우저에서는 버튼이 보이지 않아요.",
+                ? "마이크 버튼이나 Ctrl+Shift+M을 누르면 Windows 음성 입력(Win+H)이 열려 말한 내용이 입력창에 입력됨. 보내기는 직접 Enter."
+                : "이 PC에서는 Windows 음성 입력 사용 불가."
+              : "이 브라우저의 음성 인식 사용. 지원하지 않는 브라우저에서는 버튼 숨김.",
           )}
           <div className="setting-row is-inline">
             <label className="setting-label" htmlFor="voice-language">
@@ -473,14 +473,14 @@ export function AppOptions({ info, onChanged, onAuthError }: { info: Info; onCha
             {fieldErrors["voice.language"] && <p className="field-error">{fieldErrors["voice.language"]}</p>}
             <p className="hint">
               {desktop
-                ? "앱에서는 Windows 음성 입력이 Windows의 입력 언어로 들어요. 언어는 음성 입력 창이나 작업 표시줄의 언어 전환으로 바꾸세요."
-                : "브라우저 음성 인식에만 적용돼요."}
+                ? "앱에서는 Windows 음성 입력이 Windows의 입력 언어로 인식. 언어는 음성 입력 창이나 작업 표시줄의 언어 전환으로 변경."
+                : "브라우저 음성 인식에만 적용."}
             </p>
           </div>
         </div>
         <p className="hint k-group-foot">
-          저는 소리를 녹음하거나 저장하지 않아요. Windows 음성 입력은 Windows 설정에 따라 Microsoft의 온라인 음성 서비스를 쓸 수 있고, 브라우저 음성 인식은 보통 브라우저 제공사로 소리를
-          보내요.
+          Kairos는 소리를 녹음하거나 저장하지 않음. Windows 음성 입력은 Windows 설정에 따라 Microsoft의 온라인 음성 서비스를 쓸 수 있음. 브라우저 음성 인식은 보통 브라우저
+          제공사로 소리를 보냄.
         </p>
       </section>
 
@@ -492,9 +492,9 @@ export function AppOptions({ info, onChanged, onAuthError }: { info: Info; onCha
             "알림 사용",
             desktop
               ? app.native_notifications
-                ? "Windows 알림으로 알려 줘요. 지금 그 대화를 보고 있으면 알리지 않아요."
-                : "이 PC에서는 앱 알림을 쓸 수 없어요."
-              : "브라우저 알림으로 알려 줘요. 이 탭에서 그 대화를 보고 있으면 알리지 않아요.",
+                ? "Windows 알림 사용. 지금 그 대화를 보고 있으면 알리지 않음."
+                : "이 PC에서는 앱 알림 사용 불가."
+              : "브라우저 알림 사용. 이 탭에서 그 대화를 보고 있으면 알리지 않음.",
             desktop && !app.native_notifications,
           )}
           {flag("notifications.enabled") && (
@@ -530,7 +530,7 @@ export function AppOptions({ info, onChanged, onAuthError }: { info: Info; onCha
                   />
                   <span className="switch-name">방해 금지 시간</span>
                 </label>
-                <p className="hint">이 시간에는 승인·질문을 뺀 알림을 보내지 않아요. 자정을 넘겨도 돼요.</p>
+                <p className="hint">이 시간에는 승인·질문 외 알림 보내지 않음. 자정을 넘겨도 됨.</p>
                 {quietOn && (
                   <div className="quiet-hours">
                     <input
@@ -574,11 +574,11 @@ export function AppOptions({ info, onChanged, onAuthError }: { info: Info; onCha
                 <span className="setting-label">브라우저 알림 권한</span>
               </div>
               {permission === "unsupported" ? (
-                <p className="hint">이 브라우저는 알림을 지원하지 않아요.</p>
+                <p className="hint">이 브라우저는 알림을 지원하지 않음.</p>
               ) : permission === "granted" ? (
-                <p className="hint good-text">허용됨. 이 탭이 열려 있는 동안 알려 줘요.</p>
+                <p className="hint good-text">허용됨. 이 탭이 열려 있는 동안 알림.</p>
               ) : permission === "denied" ? (
-                <p className="field-error">브라우저에서 차단되어 있어요. 주소 표시줄의 사이트 설정에서 알림을 허용하세요.</p>
+                <p className="field-error">브라우저에서 차단됨. 주소 표시줄의 사이트 설정에서 알림 허용 필요.</p>
               ) : (
                 <button
                   type="button"
@@ -598,8 +598,8 @@ export function AppOptions({ info, onChanged, onAuthError }: { info: Info; onCha
               {testNote && <p className="hint">{testNote}</p>}
               {desktop && (
                 <p className="hint">
-                  알림을 누르면 그 대화가 열려요. 알림이 화면에 떠 있는 동안에만 동작하고, 알림 센터로 넘어간 뒤에는 누르면 Kairos 창이 열리거나
-                  아무 일도 없을 수 있어요.
+                  알림을 누르면 그 대화가 열림. 알림이 화면에 떠 있는 동안에만 동작. 알림 센터로 넘어간 뒤에는 누르면 Kairos 창이 열리거나
+                  아무 반응이 없을 수 있음.
                 </p>
               )}
             </div>

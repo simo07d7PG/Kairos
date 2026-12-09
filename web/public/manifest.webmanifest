@@ -1,7 +1,7 @@
 {
   "name": "Kairos",
   "short_name": "Kairos",
-  "description": "PC의 Kairos에 업무를 맡기고 승인에 답합니다",
+  "description": "PC의 Kairos에 업무 맡기기·승인 응답",
   "lang": "ko",
   "start_url": "/",
   "scope": "/",

@@ -92,7 +92,7 @@ grantable: boolean,
  */
 expires_at?: string | null, 
 /**
- * What a recognisable act is about to do (`메일을 보내려고 해요`), and the same as a noun
+ * What a recognisable act is about to do (`메일 발송 요청`), and the same as a noun
  * phrase (`메일 보내기`); none when the call is not recognisable.
  */
 headline?: string | null, noun?: string | null, } | { "type": "approval_resolved", id: number, approved: boolean, 
@@ -357,7 +357,7 @@ effect?: string | null,
  */
 tool?: string | null, input?: unknown, reasons: Array<string>, 
 /**
- * What a recognisable act is about to do (`메일을 보내려고 해요`).
+ * What a recognisable act is about to do (`메일 발송 요청`).
  */
 headline?: string | null, offer?: RuleOffer | null, 
 /**

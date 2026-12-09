@@ -524,7 +524,7 @@ impl MemoryStore {
         })
     }
 
-    /// Takes back the newest change of a line (the 취소 on "기억해 둘게요"): a new line is
+    /// Takes back the newest change of a line (the 취소 on "기억해 둠"): a new line is
     /// forgotten, a replaced one gets its earlier text back. Returns the line as it is now.
     pub fn cancel(&self, id: &str, by: &Provenance) -> Result<Option<Line>, StoreError> {
         let last = self.history(id).pop().ok_or(StoreError::NotFound)?;

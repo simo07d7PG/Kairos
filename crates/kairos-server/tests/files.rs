@@ -471,7 +471,7 @@ async fn without_a_dialog_the_endpoint_says_so() {
     assert_eq!(info["folder_dialog"], false);
     let (status, body) = api(&fixture.app, "POST", "/api/dialogs/folder", None).await;
     assert_eq!(status, StatusCode::NOT_IMPLEMENTED);
-    assert!(body["error"].as_str().expect("error").contains("직접 넣어"));
+    assert!(body["error"].as_str().expect("error").contains("직접 입력"));
 }
 
 #[tokio::test]

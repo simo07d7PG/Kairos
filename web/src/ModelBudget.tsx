@@ -30,11 +30,11 @@ const EFFORT_ORDER = ["low", "medium", "high", "xhigh", "max"];
 
 /** One plain line on what the family is good at; from Anthropic's own lineup. */
 const FAMILY_LINE: Record<string, string> = {
-  fable: "가장 어려운 일에 강하지만 느려요",
-  mythos: "가장 어려운 일에 강하지만 느려요",
-  opus: "어려운 일에 강하고 속도와 균형이 맞아요",
-  sonnet: "더 빠르고, 웬만한 일은 충분히 해요",
-  haiku: "가장 빠르지만 어려운 일에는 약해요",
+  fable: "가장 어려운 일에 강하지만 느림",
+  mythos: "가장 어려운 일에 강하지만 느림",
+  opus: "어려운 일에 강하고 속도와 균형 맞음",
+  sonnet: "더 빠르고 웬만한 일은 충분히 처리",
+  haiku: "가장 빠르지만 어려운 일에는 약함",
 };
 
 /** `28,000` for 28000; an empty string for a number that is not one. */
@@ -58,8 +58,8 @@ export function effortFor(efforts: string[], wanted: string): string | null {
 
 /** "기본 모델의 2배", "절반", "40분의 1": the price per token against the default model. */
 function costWords(ratio: number | null): string {
-  if (ratio === null) return "가격표에 없어서 쓴 돈을 높게 잡아 세요";
-  if (Math.abs(ratio - 1) < 0.005) return "값은 기본 모델과 같아요";
+  if (ratio === null) return "가격표에 없어 쓴 돈을 높게 잡아 셈";
+  if (Math.abs(ratio - 1) < 0.005) return "값은 기본 모델과 같음";
   if (ratio > 1) return `값은 기본 모델의 ${Number(ratio.toFixed(2))}배`;
   if (Math.abs(ratio - 0.5) < 0.005) return "값은 기본 모델의 절반";
   if (ratio > 0.2) return `값은 기본 모델의 ${Math.round(ratio * 100)}%`;
@@ -80,8 +80,8 @@ export function costShort(option: ModelOption): string {
 
 /** One line on a model: what it is good at, and what it cannot do. */
 export function modelNote(option: ModelOption): string {
-  const parts = [FAMILY_LINE[option.family] ?? "Kairos가 자세히 모르는 모델이에요"];
-  if (!option.screen) parts.push("화면 조작은 못 해요");
+  const parts = [FAMILY_LINE[option.family] ?? "Kairos가 자세히 모르는 모델"];
+  if (!option.screen) parts.push("화면 조작 불가");
   return parts.join(" · ");
 }
 
@@ -115,16 +115,16 @@ function check(draft: Draft): Record<string, string> {
   const rate = parseAmount(draft.rate);
   const maxTokens = parseAmount(draft.maxTokens);
   const compactAt = parseAmount(draft.compactAt);
-  const positive = "0보다 큰 금액을 적어 주세요.";
+  const positive = "0보다 큰 금액 입력 필요.";
   if (!(daily > 0)) problems["budget.daily_usd"] = positive;
   if (!(perTask > 0)) problems["budget.per_task_usd"] = positive;
-  else if (daily > 0 && perTask > daily) problems["budget.per_task_usd"] = "일 하나 한도는 하루 한도보다 클 수 없어요.";
-  if (!(rate > 0)) problems["budget.won_per_usd"] = "0보다 큰 숫자를 적어 주세요.";
+  else if (daily > 0 && perTask > daily) problems["budget.per_task_usd"] = "일 하나 한도는 하루 한도보다 클 수 없음.";
+  if (!(rate > 0)) problems["budget.won_per_usd"] = "0보다 큰 숫자 입력 필요.";
   if (!Number.isInteger(maxTokens) || maxTokens < 1 || maxTokens > 128_000) {
-    problems["llm.max_tokens"] = "1 이상 128,000 이하의 정수로 적어 주세요.";
+    problems["llm.max_tokens"] = "1 이상 128,000 이하의 정수 입력 필요.";
   }
   if (!Number.isInteger(compactAt) || (compactAt !== 0 && (compactAt < 50_000 || compactAt > 10_000_000))) {
-    problems["llm.compact_at_tokens"] = "0(끄기) 또는 50,000 이상 10,000,000 이하로 적어 주세요.";
+    problems["llm.compact_at_tokens"] = "0(끄기) 또는 50,000 이상 10,000,000 이하 입력 필요.";
   }
   return problems;
 }
@@ -179,7 +179,7 @@ export function ModelBudget({ onChanged, onAuthError, onOpenSpend, focusLimit = 
   const [saveError, setSaveError] = useState<string | null>(null);
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState(false);
-  // The save button reads "저장했어요" for a moment after a save.
+  // The save button reads "저장됨" for a moment after a save.
   const [saved, setSaved] = useState(false);
   const [effortNote, setEffortNote] = useState<string | null>(null);
   const [showOlder, setShowOlder] = useState(false);
@@ -280,7 +280,7 @@ export function ModelBudget({ onChanged, onAuthError, onOpenSpend, focusLimit = 
     const effective = effortFor(option.efforts, draft.effort);
     if (option.efforts.length > 0 && effective && effective !== draft.effort) {
       patch.effort = effective;
-      setEffortNote(`고르셨던 사고 강도는 ${option.name}에서 쓸 수 없어서 '${EFFORT_LABEL[effective] ?? effective}' 단계로 맞췄어요.`);
+      setEffortNote(`선택한 사고 강도는 ${option.name}에서 사용 불가. '${EFFORT_LABEL[effective] ?? effective}' 단계로 맞춤.`);
     } else {
       setEffortNote(null);
     }
@@ -430,7 +430,7 @@ export function ModelBudget({ onChanged, onAuthError, onOpenSpend, focusLimit = 
               <i className="k-radio" aria-hidden="true" />
               <span className="k-mrow-main">
                 <span className="k-mrow-name">{modelLabel(draft.model)}</span>
-                <small>목록에 없는 모델이에요. 그대로 두거나 다른 모델을 골라 주세요.</small>
+                <small>목록에 없는 모델. 그대로 두거나 다른 모델 선택.</small>
               </span>
               <span className="k-mrow-cost" />
             </label>
@@ -447,7 +447,7 @@ export function ModelBudget({ onChanged, onAuthError, onOpenSpend, focusLimit = 
         {threadModel?.chosen && (
           <p className="hint k-thread-model-hint">
             지금 대화는 대화 화면에서 고른 <b>{threadModel.name}</b>
-            {particle(threadModel.name, "으로/로")} 답하고 있어요. 여기서 다른 모델을 저장하면 대화도 그 모델로 바뀌어요.{" "}
+            {particle(threadModel.name, "으로/로")} 답하는 중. 여기서 다른 모델을 저장하면 대화도 그 모델로 바뀜.{" "}
             <button
               type="button"
               className="k-link"
@@ -467,7 +467,7 @@ export function ModelBudget({ onChanged, onAuthError, onOpenSpend, focusLimit = 
       <section className="k-sgrp" aria-labelledby="mb-effort">
         <h3 id="mb-effort">맡긴 일의 사고 강도</h3>
         {selected && selected.efforts.length === 0 ? (
-          <p className="hint">이 모델은 사고 강도를 고를 수 없어요.</p>
+          <p className="hint">이 모델은 사고 강도 선택 불가.</p>
         ) : (
           <div className="k-segments" role="radiogroup" aria-labelledby="mb-effort">
             {EFFORT_ORDER.filter((level) => !selected || selected.efforts.includes(level)).map((level) => (
@@ -489,7 +489,7 @@ export function ModelBudget({ onChanged, onAuthError, onOpenSpend, focusLimit = 
         )}
         {effortNote && <p className="hint">{effortNote}</p>}
         {errorOf("llm.effort") && <p className="field-error">{errorOf("llm.effort")}</p>}
-        <p className="hint">높을수록 어려운 일을 잘하지만 느리고 비싸요. 바로 답하는 대화는 늘 낮음이에요.</p>
+        <p className="hint">높을수록 어려운 일을 잘하지만 느리고 비쌈. 바로 답하는 대화는 항상 낮음.</p>
 
         <details className="k-more-settings" open={modelDetails} onToggle={(event) => setModelDetails(event.currentTarget.open)}>
           <summary>자세히</summary>
@@ -502,8 +502,8 @@ export function ModelBudget({ onChanged, onAuthError, onOpenSpend, focusLimit = 
               (value) => edit({ maxTokens: value }, ["llm.max_tokens"]),
               "토큰",
               <>
-                생각하는 데 쓰는 양까지 포함해요. 기본은 64,000이에요.
-                {selected?.max_output ? ` 이 모델은 한 번에 ${grouped(selected.max_output)}까지 쓸 수 있어서, 더 크게 적으면 그만큼으로 줄여 보내요.` : ""}
+                생각하는 데 쓰는 양까지 포함. 기본 64,000.
+                {selected?.max_output ? ` 이 모델은 한 번에 ${grouped(selected.max_output)}까지 가능. 더 크게 적으면 그만큼으로 줄여 보냄.` : ""}
               </>,
             )}
             {amountField(
@@ -514,8 +514,8 @@ export function ModelBudget({ onChanged, onAuthError, onOpenSpend, focusLimit = 
               (value) => edit({ compactAt: value }, ["llm.compact_at_tokens"]),
               "토큰",
               selected && !selected.compaction
-                ? "이 모델은 서버 요약을 지원하지 않아서 이 값은 쓰이지 않아요."
-                : "맡기신 일의 대화가 이만큼 길어지면 앞부분을 서버에서 요약해 이어 가요. 0이면 끄고, 켤 때는 50,000 이상이에요. 기본은 150,000이에요.",
+                ? "이 모델은 서버 요약을 지원하지 않아 이 값은 쓰이지 않음."
+                : "맡긴 일의 대화가 이만큼 길어지면 앞부분을 서버에서 요약해 이어 감. 0이면 끔. 켤 때는 50,000 이상. 기본 150,000.",
             )}
             <div className="setting-row is-switch">
               <label className="switch-row inline">
@@ -531,8 +531,8 @@ export function ModelBudget({ onChanged, onAuthError, onOpenSpend, focusLimit = 
               {errorOf("llm.refusal_fallback") && <p className="field-error">{errorOf("llm.refusal_fallback")}</p>}
               <p className="hint">
                 {selected && !selected.fallbacks
-                  ? "이 모델은 이 기능을 지원하지 않아서 켜 두어도 쓰이지 않아요."
-                  : "Claude의 안전 검사가 요청을 거절하면 Anthropic 서버가 다른 모델로 한 번 더 시도해요."}
+                  ? "이 모델은 이 기능을 지원하지 않아 켜 두어도 쓰이지 않음."
+                  : "Claude의 안전 검사가 요청을 거절하면 Anthropic 서버가 다른 모델로 한 번 더 시도."}
               </p>
             </div>
           </div>
@@ -544,7 +544,7 @@ export function ModelBudget({ onChanged, onAuthError, onOpenSpend, focusLimit = 
         <div className="k-budget">
           <div className={`k-bx ${reached ? "is-reached" : ""}`}>
             <span>오늘 쓴 돈</span>
-            <b className="num">{usage ? won(usage.today_usd, rate > 0 ? rate : usage.won_per_usd) : "알 수 없어요"}</b>
+            <b className="num">{usage ? won(usage.today_usd, rate > 0 ? rate : usage.won_per_usd) : "알 수 없음"}</b>
             {usage && limitWon > 0 && (
               <span
                 className="k-bar"
@@ -563,10 +563,10 @@ export function ModelBudget({ onChanged, onAuthError, onOpenSpend, focusLimit = 
         </div>
         <p className={`hint ${reached ? "is-bad" : ""}`} id="mb-budget-hint">
           {reached && previewing
-            ? "이 한도면 오늘 쓴 돈이 이미 넘어서, 저장하면 자정까지 답도 일도 하지 않아요."
+            ? "이 한도면 오늘 쓴 돈이 이미 넘음. 저장하면 자정까지 답도 일도 멈춤."
             : reached
-              ? "오늘 한도에 닿았어요. 한도를 올리면 바로 다시 해요."
-              : "하루 한도에 닿으면 자정까지 멈추고, 일 하나가 한도를 쓰면 계속할지 여쭤봐요."}
+              ? "오늘 한도에 닿음. 한도를 올리면 바로 다시 진행."
+              : "하루 한도에 닿으면 자정까지 멈춤. 일 하나가 한도를 쓰면 계속할지 물어봄."}
         </p>
 
         <details className="k-more-settings" open={budgetDetails} onToggle={(event) => setBudgetDetails(event.currentTarget.open)}>
@@ -574,10 +574,10 @@ export function ModelBudget({ onChanged, onAuthError, onOpenSpend, focusLimit = 
           <div className="k-group">
             <div className="setting-row">
               <p className="hint">
-                <b>하루 한도</b>: 오늘 쓴 돈이 이 금액에 닿으면 하던 일을 멈추고, 한도를 올리거나 자정이 지날 때까지 답도 일도 하지 않아요. 날짜는 이 PC의 시각으로 바뀌어요.
+                <b>하루 한도</b>: 오늘 쓴 돈이 이 금액에 닿으면 하던 일을 멈춤. 한도를 올리거나 자정이 지날 때까지 답도 일도 하지 않음. 날짜는 이 PC의 시각 기준.
               </p>
               <p className="hint">
-                <b>일 하나 한도</b>: 맡기신 일 하나가 이 금액을 쓸 때마다 멈추고 계속할지 여쭤봐요. 바로 답하는 대화는 한 번에 이 금액에서 멈춰요.
+                <b>일 하나 한도</b>: 맡긴 일 하나가 이 금액을 쓸 때마다 멈추고 계속할지 물어봄. 바로 답하는 대화는 한 번에 이 금액에서 멈춤.
               </p>
             </div>
             {amountField(
@@ -588,9 +588,9 @@ export function ModelBudget({ onChanged, onAuthError, onOpenSpend, focusLimit = 
               (value) => edit({ rate: value }, ["budget.won_per_usd", "budget.daily_usd", "budget.per_task_usd"]),
               "원",
               <>
-                Anthropic은 달러로 청구해요. 쓴 돈을 원으로 보여 줄 때와 위 한도를 달러로 바꿔 저장할 때 이 값을 써요.
+                Anthropic은 달러로 청구. 쓴 돈을 원으로 보여 줄 때와 위 한도를 달러로 바꿔 저장할 때 이 값 사용.
                 {rate > 0 && dailyWon > 0 && perTaskWon > 0
-                  ? ` 지금 값이면 하루 한도는 ${(dailyWon / rate).toFixed(2)}달러, 일 하나 한도는 ${(perTaskWon / rate).toFixed(2)}달러로 저장돼요.`
+                  ? ` 지금 값이면 하루 한도는 ${(dailyWon / rate).toFixed(2)}달러, 일 하나 한도는 ${(perTaskWon / rate).toFixed(2)}달러로 저장됨.`
                   : ""}
               </>,
             )}
@@ -604,7 +604,7 @@ export function ModelBudget({ onChanged, onAuthError, onOpenSpend, focusLimit = 
 
       {(dirty || saved) && (
         <div className="k-save-bar" role="status">
-          <span className="k-save-note">{dirty ? (valid ? "저장하면 바로 적용돼요. 하던 일은 이어 갈 때부터 써요." : "고칠 곳이 있어요.") : ""}</span>
+          <span className="k-save-note">{dirty ? (valid ? "저장하면 바로 적용. 하던 일은 이어 갈 때부터 적용." : "고칠 곳 있음.") : ""}</span>
           {dirty && (
             <button type="button" className="k-btn is-small" onClick={cancel} disabled={busy}>
               취소
@@ -621,7 +621,7 @@ export function ModelBudget({ onChanged, onAuthError, onOpenSpend, focusLimit = 
             ) : saved && !dirty ? (
               <>
                 <Icon name="check" size={16} />
-                저장했어요
+                저장됨
               </>
             ) : (
               "저장"

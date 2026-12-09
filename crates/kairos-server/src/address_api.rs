@@ -42,12 +42,12 @@ impl AddressError {
     /// For the settings page.
     fn korean(&self) -> String {
         match self {
-            Self::Invalid(Problem::Empty) => "부를 말을 적어 주세요.".to_owned(),
+            Self::Invalid(Problem::Empty) => "부를 말 입력 필요.".to_owned(),
             Self::Invalid(Problem::TooLong) => {
-                format!("{}자 안으로 적어 주세요.", address::MAX_CHARS)
+                format!("{}자 이내로 입력 필요.", address::MAX_CHARS)
             }
-            Self::Invalid(Problem::Control) => "한 줄로 적어 주세요.".to_owned(),
-            Self::NoConfig => "이렇게 실행할 때는 설정을 바꿀 수 없어요.".to_owned(),
+            Self::Invalid(Problem::Control) => "한 줄로 입력 필요.".to_owned(),
+            Self::NoConfig => "이렇게 실행할 때는 설정 변경 불가.".to_owned(),
             Self::Save(message) => message.clone(),
         }
     }
@@ -212,6 +212,6 @@ pub(crate) async fn put(State(state): State<AppState>, Json(body): Json<AddressB
             error(StatusCode::SERVICE_UNAVAILABLE, &failure.korean())
         }
         Ok(Err(failure)) => error(StatusCode::INTERNAL_SERVER_ERROR, &failure.korean()),
-        Err(_) => error(StatusCode::INTERNAL_SERVER_ERROR, "부르는 말을 바꾸지 못했어요."),
+        Err(_) => error(StatusCode::INTERNAL_SERVER_ERROR, "부르는 말 변경 실패."),
     }
 }

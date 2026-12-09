@@ -67,25 +67,25 @@ const TITLE = Object.fromEntries(ENTRIES.map((entry) => [entry.id, entry.label])
 function subOf(page: SettingsPage, info: Info | null): string {
   switch (page) {
     case "permissions":
-      return "묻지 않고 하는 일, 늘 먼저 여쭙는 일, 허락해 두신 것이에요.";
+      return "묻지 않고 하는 일, 항상 먼저 묻는 일, 허락해 둔 것.";
     case "connections":
-      return "제가 쓸 수 있게 연결해 두신 서비스예요. 연결은 여기서만 바꿀 수 있어요.";
+      return "Kairos가 쓸 수 있게 연결해 둔 서비스. 연결은 여기서만 변경 가능.";
     case "budget":
-      return "대화와 맡긴 일 모두 이 모델로 해요.";
+      return "대화와 맡긴 일 모두 이 모델 사용.";
     case "key":
-      return info?.api_key ? "키가 있어요. 바꾸거나 지울 수 있어요." : "키가 없어요. 넣으면 바로 쓸 수 있어요.";
+      return info?.api_key ? "키 있음. 바꾸거나 지우기 가능." : "키 없음. 넣으면 바로 사용 가능.";
     case "usage":
-      return "이번 달과 오늘, 날짜별로 쓴 돈이에요.";
+      return "이번 달과 오늘, 날짜별로 쓴 돈.";
     case "records":
-      return "예전 대화와 끝난 일이에요. 누르면 어떻게 했는지 보이고, 대화 기록을 지울 수도 있어요.";
+      return "예전 대화와 끝난 일. 누르면 어떻게 했는지 표시. 대화 기록 삭제도 가능.";
     case "held":
-      return "지우는 대신 넣어 둔 파일이에요. 30일 동안 되돌릴 수 있어요.";
+      return "지우는 대신 넣어 둔 파일. 30일 동안 되돌리기 가능.";
     case "app":
-      return "부르는 말, 창과 시작, 빠른 입력, 음성 입력, 알림이에요.";
+      return "부르는 말, 창과 시작, 빠른 입력, 음성 입력, 알림.";
     case "security":
-      return "보호되는 위치, 명령 검토, 바뀐 파일 확인이에요.";
+      return "보호되는 위치, 명령 검토, 바뀐 파일 확인.";
     case "about":
-      return "버전과 업데이트, 데이터 폴더, 단축키예요.";
+      return "버전과 업데이트, 데이터 폴더, 단축키.";
   }
 }
 
@@ -143,7 +143,7 @@ export function Settings({ info, records, initial, focusLimit = null, phone, onC
   };
 
   const note = (id: SettingsPage): string | null => {
-    if (id === "key" && info && !info.api_key) return "없어요";
+    if (id === "key" && info && !info.api_key) return "없음";
     if (id === "records" && records.length > 0) return `${records.length}`;
     return null;
   };
@@ -280,7 +280,7 @@ export function Settings({ info, records, initial, focusLimit = null, phone, onC
 }
 
 function Records({ records, onOpen }: { records: TaskSummary[]; onOpen: (id: string) => void }) {
-  if (records.length === 0) return <p className="k-group k-group-empty">예전 대화도, 끝난 일도 아직 없어요.</p>;
+  if (records.length === 0) return <p className="k-group k-group-empty">예전 대화도, 끝난 일도 아직 없음.</p>;
   const now = new Date();
   return (
     <div className="k-records">

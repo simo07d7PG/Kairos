@@ -61,7 +61,7 @@ export function ComposerFoot({ desk, onOpenSettings, onAuthError }: FootProps) {
         onOpenSettings={onOpenSettings}
         onAuthError={onAuthError}
         onChanged={(view) => {
-          if (view.busy) setNotice(`지금 하는 답은 그대로 마치고, 다음 답부터 ${view.current.name}${particle(view.current.name, "으로/로")} 답해요.`);
+          if (view.busy) setNotice(`지금 하는 답은 그대로 마침. 다음 답부터 ${view.current.name}${particle(view.current.name, "으로/로")} 답함.`);
         }}
       />
       {notice ? (
@@ -126,7 +126,7 @@ function ModelPicker({ model, busy, onOpenSettings, onAuthError, onChanged }: Pi
     setLoadError(null);
     api.threadModel().then(setView, (failure: unknown) => {
       if (failure instanceof AuthError) onAuthError();
-      else setLoadError("모델 목록을 불러오지 못했어요.");
+      else setLoadError("모델 목록 불러오기 실패.");
     });
   };
 
@@ -206,7 +206,7 @@ function ModelPicker({ model, busy, onOpenSettings, onAuthError, onChanged }: Pi
       onChanged(next);
     } catch (failure) {
       if (failure instanceof AuthError) onAuthError();
-      else setError(failure instanceof Error ? failure.message : "모델을 바꾸지 못했어요.");
+      else setError(failure instanceof Error ? failure.message : "모델 변경 실패.");
     } finally {
       setSaving(null);
     }
@@ -221,7 +221,7 @@ function ModelPicker({ model, busy, onOpenSettings, onAuthError, onChanged }: Pi
     .sort((a, b) => Number(b.id === model.default_id) - Number(a.id === model.default_id));
   const rest = options.filter((option) => !latest.includes(option));
   const rows: Row[] = [
-    ...(view && !known ? [{ id: current, name: model.name, note: "목록에 없는 모델이에요", cost: "", costTitle: "" }] : []),
+    ...(view && !known ? [{ id: current, name: model.name, note: "목록에 없는 모델", cost: "", costTitle: "" }] : []),
     ...latest.map(rowOf),
     ...(older ? rest.map(rowOf) : []),
   ];
@@ -321,7 +321,7 @@ function ModelPicker({ model, busy, onOpenSettings, onAuthError, onChanged }: Pi
           <div id="k-model-menu" ref={menu} className="k-model-menu" role="menu" aria-label="이 대화의 모델" tabIndex={-1} onKeyDown={onMenuKey}>
             <div className="k-mm-head">
               <b>이 대화의 모델</b>
-              <span>{busy || view?.busy ? "지금 하는 답은 그대로 마치고, 다음 답부터 바뀌어요." : "다음 답부터 쓰고, 새로 맡기는 일도 이 모델로 해요."}</span>
+              <span>{busy || view?.busy ? "지금 하는 답은 그대로 마침. 다음 답부터 바뀜." : "다음 답부터 사용. 새로 맡기는 일도 이 모델 사용."}</span>
             </div>
             {body}
             {error && (
@@ -383,7 +383,7 @@ function ContextLine({ context, model }: { context: ContextView; model: DeskMode
         className="k-ctx-btn"
         aria-expanded={open}
         aria-controls={open ? "k-ctx-about" : undefined}
-        aria-label={`컨텍스트 ${grouped(used)} / ${grouped(limit)} 토큰, ${percent}%${warn ? ", 곧 정리해요" : ""}. 설명 보기`}
+        aria-label={`컨텍스트 ${grouped(used)} / ${grouped(limit)} 토큰, ${percent}%${warn ? ", 곧 정리" : ""}. 설명 보기`}
         title="모델이 지금 대화에서 읽는 양 · 눌러서 자세히"
         onClick={() => setOpen((value) => !value)}
       >
@@ -393,7 +393,7 @@ function ContextLine({ context, model }: { context: ContextView; model: DeskMode
             {" "}
             {grouped(used)} / {grouped(limit)} 토큰 ·
           </span>{" "}
-          {percent}%{warn && <span className="k-ctx-warn"> · 곧 정리해요</span>}
+          {percent}%{warn && <span className="k-ctx-warn"> · 곧 정리</span>}
         </span>
         <span className="k-ctx-bar" aria-hidden="true">
           <i style={{ transform: `translateX(${Math.max(share > 0 ? 3 : 0, percent) - 100}%)` }} />
@@ -404,21 +404,21 @@ function ContextLine({ context, model }: { context: ContextView; model: DeskMode
           <b>컨텍스트</b>
           <p>
             {fresh ? (
-              <>새 세션이라 아직 읽은 양이 없어요. 다음 답부터 채워져요.</>
+              <>새 세션이라 아직 읽은 양 없음. 다음 답부터 채워짐.</>
             ) : (
               <>
                 {model.name}
-                {particle(model.name, "이/가")} 지금 대화에서 한 번에 읽는 양이에요. 안내문과 기억, 최근 대화와 도구 결과를 모두 합쳐 마지막 답 기준{" "}
-                <b className="num">{grouped(used)}</b> 토큰이에요.
+                {particle(model.name, "이/가")} 지금 대화에서 한 번에 읽는 양. 안내문과 기억, 최근 대화와 도구 결과를 모두 합쳐 마지막 답 기준{" "}
+                <b className="num">{grouped(used)}</b> 토큰.
               </>
             )}
           </p>
           <p>
-            <b className="num">{grouped(limit)}</b> 토큰에 이르면 그 답을 마친 뒤 지금까지의 대화를 인계 메모로 정리하고 새 세션을 열어요. 새 세션은 그 메모와 최근 대화 몇 마디로 시작하니, 오래된 세부 내용은 흐려질 수 있어요.
-            {most !== null && most > limit && ` 모델은 ${grouped(most)} 토큰까지 읽을 수 있지만, 속도와 비용을 위해 그보다 먼저 정리해요.`}
+            <b className="num">{grouped(limit)}</b> 토큰에 이르면 그 답을 마친 뒤 지금까지의 대화를 인계 메모로 정리하고 새 세션 시작. 새 세션은 그 메모와 최근 대화 몇 마디로 시작하므로 오래된 세부 내용은 흐려질 수 있음.
+            {most !== null && most > limit && ` 모델은 ${grouped(most)} 토큰까지 읽을 수 있지만 속도와 비용을 위해 그보다 먼저 정리.`}
           </p>
           <p>
-            {grouped(context.cold_limit)} 토큰을 넘긴 채 {idleWords(context.idle_minutes)} 넘게 쉬었다가 말을 걸면, 답하기 전에 먼저 정리해요. 대화 기록을 지우면 새 세션으로 처음부터 시작해요.
+            {grouped(context.cold_limit)} 토큰을 넘긴 채 {idleWords(context.idle_minutes)} 넘게 쉬었다가 말을 걸면 답하기 전에 먼저 정리. 대화 기록을 지우면 새 세션으로 처음부터 시작.
           </p>
         </div>
       )}

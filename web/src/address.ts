@@ -14,7 +14,7 @@ export function useAddress(): string {
 }
 
 /** After a consonant / after a vowel. */
-export type Particle = "이/가" | "은/는" | "을/를" | "과/와" | "으로/로" | "이라고/라고" | "이에요/예요" | "아/야";
+export type Particle = "이/가" | "은/는" | "을/를" | "과/와" | "으로/로" | "이라고/라고" | "아/야";
 
 const HANGUL_FIRST = 0xac00;
 const HANGUL_LAST = 0xd7a3;

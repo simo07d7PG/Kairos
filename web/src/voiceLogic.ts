@@ -60,17 +60,17 @@ export function speechErrorMessage(code: string): string | null {
       return null;
     case "not-allowed":
     case "service-not-allowed":
-      return "마이크를 쓸 수 없어요. 브라우저의 사이트 설정에서 마이크를 허용해 주세요.";
+      return "마이크 사용 불가. 브라우저의 사이트 설정에서 마이크 허용 필요.";
     case "no-speech":
-      return "음성이 들리지 않았어요. 마이크가 켜져 있는지 확인하고 다시 눌러 주세요.";
+      return "음성이 들리지 않음. 마이크가 켜져 있는지 확인 후 다시 시도.";
     case "audio-capture":
-      return "마이크를 찾지 못했어요. 마이크가 연결되어 있는지 확인해 주세요.";
+      return "마이크를 찾지 못함. 마이크 연결 확인 필요.";
     case "network":
-      return "음성 인식 서비스에 연결하지 못했어요. 인터넷 연결을 확인해 주세요.";
+      return "음성 인식 서비스 연결 실패. 인터넷 연결 확인 필요.";
     case "language-not-supported":
-      return "이 브라우저는 고르신 언어의 음성 인식을 지원하지 않아요.";
+      return "이 브라우저는 선택한 언어의 음성 인식을 지원하지 않음.";
     default:
-      return "음성 인식이 멈췄어요. 다시 해 주세요.";
+      return "음성 인식 멈춤. 다시 시도.";
   }
 }
 
@@ -159,4 +159,4 @@ export function isVoiceShortcut(event: { key: string; ctrlKey: boolean; metaKey:
 
 export const SILENCE_MS = 6000;
 
-export const WINDOWS_PANEL_NOTE = "Windows 음성 입력 창이 열렸어요. 말씀하세요. 닫으시려면 다시 누르거나 Win+H를 눌러 주세요.";
+export const WINDOWS_PANEL_NOTE = "Windows 음성 입력 창 열림. 말하면 입력됨. 닫으려면 다시 누르거나 Win+H.";

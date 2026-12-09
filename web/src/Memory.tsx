@@ -1,4 +1,4 @@
-// 기억, framed as "제가 알고 있는 것": everything Kairos keeps about the owner. The profile by
+// 기억, framed as "Kairos가 알고 있는 것": everything Kairos keeps about the owner. The profile by
 // section, each line with where it came from (his own words, his files, a guess he confirmed,
 // the PC, an earlier file) and when; lines waiting for his yes; notes by topic; the procedures
 // it learned; and the journal by day. Every line can be corrected, forgotten and put back to
@@ -31,13 +31,13 @@ export const SECTION_LABEL: Record<string, string> = {
 export function sourceLabel(source: string): string {
   switch (source) {
     case "owner":
-      return "직접 말씀하심";
+      return "직접 말함";
     case "observed":
       return "파일에서 봄";
     case "outside":
       return "바깥에서 읽음";
     case "inferred":
-      return "제 추측, 맞다고 하심";
+      return "추측, 맞다고 확인함";
     case "pc":
       return "이 PC에서 봄";
     case "earlier":
@@ -51,10 +51,10 @@ const ACTION_LABEL: Record<string, string> = {
   earlier: "처음 적힌 내용",
   added: "적어 둠",
   replaced: "고쳐 적음",
-  edited: "직접 고치심",
+  edited: "직접 고침",
   forgotten: "잊음",
   restored: "되돌림",
-  cancelled: "취소하심",
+  cancelled: "취소함",
   imported: "예전 파일에서 옮김",
 };
 
@@ -74,8 +74,8 @@ const WORK_STATUS: Record<string, string> = {
   ended: "끝남",
 };
 const DECISION_STATUS: Record<string, string> = {
-  approved: "허용하심",
-  denied: "거절하심",
+  approved: "허용함",
+  denied: "거절함",
   done: "실행함",
   failed: "실행 실패",
   expired: "기한 지남",
@@ -85,9 +85,9 @@ const PROMISE_STATUS: Record<string, string> = {
   made: "약속함",
   kept: "지킴",
   due: "때가 됨",
-  edited: "고치심",
-  snoozed: "미루심",
-  cancelled: "취소하심",
+  edited: "고침",
+  snoozed: "미룸",
+  cancelled: "취소함",
   changed: "지켜보던 곳이 바뀜",
 };
 
@@ -217,7 +217,7 @@ function Proposals({ proposals, onChanged, onAuthError }: { proposals: ProposalV
   return (
     <section className="k-mem-section" aria-labelledby="k-mem-proposals">
       <h2 id="k-mem-proposals" className="k-label">
-        맞는지 봐 주세요 <span className="num">{proposals.length}</span>
+        맞는지 확인 <span className="num">{proposals.length}</span>
       </h2>
       <ul className="k-proposals">
         {proposals.map((proposal) => (
@@ -227,10 +227,10 @@ function Proposals({ proposals, onChanged, onAuthError }: { proposals: ProposalV
             {proposal.why && <p className="k-line-meta">{proposal.why}</p>}
             <div className="k-acts">
               <button type="button" className="k-btn is-primary" onClick={() => answer(proposal.id, true)}>
-                맞아요
+                맞음
               </button>
               <button type="button" className="k-btn" onClick={() => answer(proposal.id, false)}>
-                틀렸어
+                틀림
               </button>
             </div>
           </li>
@@ -328,16 +328,16 @@ export function Memory({ info, onAuthError }: { info: Info | null; onAuthError: 
   return (
     <div className="k-page">
       <header className="k-page-head">
-        <h1>제가 알고 있는 것</h1>
-        <p>적어 둔 것마다 어디서 알게 됐는지 적혀 있어요. 틀린 건 고치거나 잊게 해 주세요.</p>
+        <h1>Kairos가 알고 있는 것</h1>
+        <p>적어 둔 것마다 어디서 알게 됐는지 적혀 있음. 틀린 내용은 고치거나 잊기.</p>
       </header>
       {error && <p className="k-error">{error}</p>}
-      {view && !view.on && <p className="k-brief">기억은 지금 꺼져 있어요. 아래 내용은 일할 때 읽지 않아요.</p>}
+      {view && !view.on && <p className="k-brief">기억 꺼짐. 아래 내용은 일할 때 읽지 않음.</p>}
       {empty && (
         <div className="k-empty-note is-memory">
-          <b>아직 적어 둔 게 없어요.</b>
-          <span>부르는 이름, 하시는 일, 보고 방식처럼 알려 주시면 출처와 함께 여기 적어 둘게요.</span>
-          <small>“보고는 짧게, 숫자는 표로 해 줘”처럼 말해 보세요.</small>
+          <b>아직 적어 둔 내용 없음.</b>
+          <span>부르는 이름, 하시는 일, 보고 방식 등을 알려 주면 출처와 함께 여기 적어 둠.</span>
+          <small>예: “보고는 짧게, 숫자는 표로 해 줘”</small>
         </div>
       )}
 
@@ -350,15 +350,15 @@ export function Memory({ info, onAuthError }: { info: Info | null; onAuthError: 
               {address}에 대해 {view && <span className="num">{profile.length}</span>}
             </h2>
             {view && profile.length > 0 && (
-              <small className="k-meta num" title="세션마다 처음에 읽는 분량이에요">
-                {Math.min(100, Math.round((view.tokens / view.max_tokens) * 100))}% 찼어요
+              <small className="k-meta num" title="세션마다 처음에 읽는 분량">
+                {Math.min(100, Math.round((view.tokens / view.max_tokens) * 100))}% 사용
               </small>
             )}
           </div>
           {view === null ? (
             <LinesSkeleton rows={2} />
           ) : profile.length === 0 ? (
-            <p className="k-empty">아직 없어요. 하시는 일, 자주 연락하는 사람, 보고 방식 같은 걸 말씀해 주시면 적어 둘게요.</p>
+            <p className="k-empty">아직 없음. 하시는 일, 자주 연락하는 사람, 보고 방식 등을 말하면 적어 둠.</p>
           ) : (
             Object.keys(SECTION_LABEL)
               .filter((section) => profile.some((line) => line.section === section))
@@ -388,7 +388,7 @@ export function Memory({ info, onAuthError }: { info: Info | null; onAuthError: 
           {view === null ? (
             <LinesSkeleton rows={2} />
           ) : notes.length === 0 ? (
-            <p className="k-empty">적어 둔 메모가 없어요.</p>
+            <p className="k-empty">적어 둔 메모 없음.</p>
           ) : (
             topics.map((topic) => (
               <article key={topic} className="k-mem">
@@ -420,7 +420,7 @@ export function Memory({ info, onAuthError }: { info: Info | null; onAuthError: 
         {skills === null ? (
           <LinesSkeleton rows={2} />
         ) : skills.length === 0 ? (
-          !empty && <p className="k-empty">아직 배운 방법이 없어요.</p>
+          !empty && <p className="k-empty">아직 배운 방법 없음.</p>
         ) : (
           <ul className="k-skill-list">
             {skills.map((skill) => (
@@ -441,7 +441,7 @@ export function Memory({ info, onAuthError }: { info: Info | null; onAuthError: 
           {view === null ? (
             <LinesSkeleton rows={2} />
           ) : view.days.length === 0 ? (
-            <p className="k-empty">아직 끝낸 일이 없어요. 일과 확인, 약속이 끝날 때마다 여기에 적혀요.</p>
+            <p className="k-empty">아직 끝낸 일 없음. 일과 확인, 약속이 끝날 때마다 여기에 기록.</p>
           ) : (
             <ul className="k-journal-days">
               {view.days.map((day) => (

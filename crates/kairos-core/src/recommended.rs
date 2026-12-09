@@ -56,7 +56,7 @@ pub const ENTRIES: &[Entry] = &[
     Entry {
         id: "browser",
         title: "브라우저 제어 (Playwright)",
-        description: "웹 브라우저를 열어 페이지를 읽고 클릭하고 입력해요. Microsoft가 만든 공식 Playwright MCP 서버예요.",
+        description: "웹 브라우저를 열어 페이지 읽기·클릭·입력. Microsoft가 만든 공식 Playwright MCP 서버.",
         kind: Kind::Local { command: "npx", args: &["-y", "@playwright/mcp@latest"] },
         needs: Needs::Node(20),
         approval: "ask",
@@ -65,7 +65,7 @@ pub const ENTRIES: &[Entry] = &[
     Entry {
         id: "deepwiki",
         title: "DeepWiki",
-        description: "GitHub 저장소의 구조와 문서를 질문으로 찾아봐요. 로그인이 필요 없어요.",
+        description: "GitHub 저장소의 구조와 문서를 질문으로 검색. 로그인 불필요.",
         kind: Kind::Remote { url: "https://mcp.deepwiki.com/mcp", oauth: false },
         needs: Needs::Nothing,
         approval: "read_only",
@@ -74,7 +74,7 @@ pub const ENTRIES: &[Entry] = &[
     Entry {
         id: "notion",
         title: "Notion",
-        description: "Notion 페이지와 데이터베이스를 읽고 써요. 추가한 뒤 로그인이 필요해요.",
+        description: "Notion 페이지와 데이터베이스 읽기·쓰기. 추가한 뒤 로그인 필요.",
         kind: Kind::Remote { url: "https://mcp.notion.com/mcp", oauth: true },
         needs: Needs::Nothing,
         approval: "ask",
@@ -83,7 +83,7 @@ pub const ENTRIES: &[Entry] = &[
     Entry {
         id: "linear",
         title: "Linear",
-        description: "Linear 이슈와 프로젝트를 찾고 만들어요. 추가한 뒤 로그인이 필요해요.",
+        description: "Linear 이슈와 프로젝트 검색·생성. 추가한 뒤 로그인 필요.",
         kind: Kind::Remote { url: "https://mcp.linear.app/mcp", oauth: true },
         needs: Needs::Nothing,
         approval: "ask",
@@ -92,7 +92,7 @@ pub const ENTRIES: &[Entry] = &[
     Entry {
         id: "gmail",
         title: "Gmail (Google)",
-        description: "메일을 찾아 읽고, 보낼 메일은 초안으로 만들어요. 초안을 만들 때마다 먼저 여쭤봐요. Google이 만든 공식 서버예요.",
+        description: "메일 검색·읽기. 보낼 메일은 초안으로 작성. 초안을 만들 때마다 먼저 물어봄. Google이 만든 공식 서버.",
         kind: Kind::Remote { url: "https://gmailmcp.googleapis.com/mcp/v1", oauth: true },
         needs: Needs::OwnClient,
         approval: "read_only",
@@ -104,7 +104,7 @@ pub const ENTRIES: &[Entry] = &[
     Entry {
         id: "calendar",
         title: "Google 캘린더",
-        description: "오늘 일정을 읽어 아침에 말씀드리고, 일정을 만들거나 바꿀 때는 먼저 여쭤봐요. Google이 만든 공식 서버예요.",
+        description: "오늘 일정을 읽어 아침에 알림. 일정을 만들거나 바꿀 때는 먼저 물어봄. Google이 만든 공식 서버.",
         kind: Kind::Remote { url: "https://calendarmcp.googleapis.com/mcp/v1", oauth: true },
         needs: Needs::OwnClient,
         approval: "read_only",
@@ -163,15 +163,13 @@ pub fn check(needs: Needs, checker: &dyn Checker) -> Result<(), String> {
     match needs {
         Needs::Nothing | Needs::OwnClient => Ok(()),
         Needs::Node(minimum) => match checker.node_version() {
-            None => Err(format!(
-                "Node.js {minimum} 이상이 필요해요. 설치되어 있지 않아요 (nodejs.org)."
-            )),
+            None => Err(format!("Node.js {minimum} 이상 필요. 설치되어 있지 않음 (nodejs.org).")),
             Some(text) => match node_major(&text) {
                 Some(major) if major >= minimum => Ok(()),
-                Some(major) => Err(format!(
-                    "Node.js {minimum} 이상이 필요한데 설치된 것은 {major} 버전이에요 (nodejs.org)."
-                )),
-                None => Err("Node.js 버전을 확인할 수 없어요.".to_owned()),
+                Some(major) => {
+                    Err(format!("Node.js {minimum} 이상 필요. 설치된 버전은 {major} (nodejs.org)."))
+                }
+                None => Err("Node.js 버전 확인 불가.".to_owned()),
             },
         },
     }
@@ -203,7 +201,7 @@ mod tests {
         assert_eq!(check(needs, &Fake(Some("v22.1.0"))), Ok(()));
         assert_eq!(check(needs, &Fake(Some("v20.0.0"))), Ok(()));
         assert!(check(needs, &Fake(Some("v18.19.0"))).expect_err("old").contains("18"));
-        assert!(check(needs, &Fake(None)).expect_err("none").contains("설치되어 있지 않아요"));
+        assert!(check(needs, &Fake(None)).expect_err("none").contains("설치되어 있지 않음"));
         assert!(check(needs, &Fake(Some("???"))).is_err());
         assert_eq!(check(Needs::Nothing, &Fake(None)), Ok(()));
     }

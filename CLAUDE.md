@@ -22,6 +22,7 @@ their status.
 
 - Language: UI text and API error messages are Korean. CLI output, tool result strings, prompts,
   code comments and commit messages are English. Docs (`README.md`, `docs/`) are Korean.
+  Korean UI wording is terse 개조식 (noun-form endings, no "~해요"): follow `docs/v2/WORDING.md`.
 - Lints are strict. These must pass before work is reported as done:
   - `cargo fmt --all --check`
   - `RUSTFLAGS="-D warnings" cargo clippy --workspace --all-targets -- -D warnings`

@@ -21,9 +21,9 @@ function name(path: string): string {
 }
 
 const SKIPPED: Record<string, string> = {
-  occupied: "원래 자리에 다른 것이 있어서 보관함에 그대로 뒀어요",
-  missing: "보관함에서 찾지 못했어요",
-  failed: "옮기지 못했어요",
+  occupied: "원래 자리에 다른 것이 있어 보관함에 그대로 둠",
+  missing: "보관함에서 찾지 못함",
+  failed: "옮기기 실패",
 };
 
 function Hold({ hold, onRestore, onEmpty }: { hold: HeldView; onRestore: () => Promise<RestoredView[]>; onEmpty: () => void }) {
@@ -34,7 +34,7 @@ function Hold({ hold, onRestore, onEmpty }: { hold: HeldView; onRestore: () => P
     <li className={`k-hold ${hold.due ? "is-due" : ""}`}>
       <p className="k-hold-head">
         <Icon name="archive" size={16} />
-        <span>{hold.by_title ? `‘${hold.by_title}’ 일에서` : hold.by === "owner" ? "되돌리기에서" : "제가"} 넣어 뒀어요</span>
+        <span>{hold.by_title ? `‘${hold.by_title}’ 일에서` : hold.by === "owner" ? "되돌리기에서" : "Kairos가"} 넣어 둠</span>
         <time className="num">{formatDateTime(hold.at)}</time>
       </p>
       {hold.why && <p className="k-hold-why">{hold.why}</p>}
@@ -57,7 +57,7 @@ function Hold({ hold, onRestore, onEmpty }: { hold: HeldView; onRestore: () => P
         </ul>
       )}
       <p className="k-quiet">
-        모두 {size(hold.size)} · {hold.due ? `${hold.age_days}일 지났어요. 더 필요 없으면 비워도 돼요.` : `${30 - hold.age_days}일 더 보관해요.`}
+        모두 {size(hold.size)} · {hold.due ? `${hold.age_days}일 지남. 더 필요 없으면 비워도 됨.` : `${30 - hold.age_days}일 더 보관.`}
       </p>
       <div className="k-acts">
         <button
@@ -77,7 +77,7 @@ function Hold({ hold, onRestore, onEmpty }: { hold: HeldView; onRestore: () => P
           }}
         >
           <Icon name="trash" size={16} />
-          {armed ? "영영 지워요. 한 번 더 누르세요" : "비우기"}
+          {armed ? "영구 삭제. 한 번 더 누르기" : "비우기"}
         </button>
       </div>
     </li>
@@ -120,7 +120,7 @@ export function Held({ onAuthError }: { onAuthError: () => void }) {
       {holds === null ? (
         <LinesSkeleton rows={3} />
       ) : holds.length === 0 ? (
-        <p className="k-group k-group-empty">보관함이 비어 있어요.</p>
+        <p className="k-group k-group-empty">보관함 비어 있음.</p>
       ) : (
         <ul className="k-holds k-group">
           {holds.map((hold) => (
@@ -146,7 +146,7 @@ export function Held({ onAuthError }: { onAuthError: () => void }) {
           ))}
         </ul>
       )}
-      <p className="hint">비우기는 영영 지우는 것이라 {address}만 할 수 있어요.</p>
+      <p className="hint">비우기는 영구 삭제라 {address}만 가능.</p>
     </section>
   );
 }

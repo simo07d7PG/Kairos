@@ -447,14 +447,14 @@ pub(crate) async fn recommended(State(state): State<AppState>) -> Response {
     .await;
     match list {
         Ok(list) => Json(list).into_response(),
-        Err(_) => error(StatusCode::INTERNAL_SERVER_ERROR, "추천 목록을 만들지 못했어요."),
+        Err(_) => error(StatusCode::INTERNAL_SERVER_ERROR, "추천 목록 생성 실패."),
     }
 }
 
-const NO_SERVER: &str = "그런 연결이 없어요.";
-const NO_FILE: &str = "이렇게 실행할 때는 연결을 바꿀 수 없어요.";
+const NO_SERVER: &str = "해당 연결 없음.";
+const NO_FILE: &str = "이렇게 실행할 때는 연결 변경 불가.";
 const NO_STORE: &str =
-    "이 PC에는 비밀 값을 안전하게 보관할 곳(Windows 자격 증명 관리자)이 없어서 저장하지 않아요.";
+    "이 PC에는 비밀 값을 안전하게 보관할 곳(Windows 자격 증명 관리자)이 없어 저장 안 함.";
 
 /// Why a change was refused.
 enum Failure {
@@ -465,7 +465,7 @@ enum Failure {
 impl Failure {
     fn field(key: &str, message: &str) -> Self {
         Self::Fields {
-            message: "입력하신 내용을 확인해 주세요.".to_owned(),
+            message: "입력 내용 확인 필요.".to_owned(),
             fields: BTreeMap::from([(key.to_owned(), message.to_owned())]),
         }
     }
@@ -525,24 +525,24 @@ struct Checked {
 }
 
 fn check_url(url: &str) -> Result<(), &'static str> {
-    let uri = Uri::from_str(url).map_err(|_| "주소 형식이 올바르지 않아요.")?;
+    let uri = Uri::from_str(url).map_err(|_| "주소 형식이 올바르지 않음.")?;
     let scheme = uri.scheme_str().unwrap_or("");
-    let authority = uri.authority().ok_or("주소에 서버 이름이 없어요.")?;
+    let authority = uri.authority().ok_or("주소에 서버 이름 없음.")?;
     if !(scheme == "https" || scheme == "http") {
-        return Err("https:// 로 시작하는 주소를 넣어 주세요.");
+        return Err("https:// 로 시작하는 주소 입력 필요.");
     }
     if authority.as_str().contains('@') {
-        return Err("주소에 아이디나 비밀번호는 넣지 말아 주세요. 비밀 헤더를 쓰시면 돼요.");
+        return Err("주소에 아이디나 비밀번호 입력 금지. 비밀 헤더 사용.");
     }
     let host = authority.host();
     let local = matches!(host, "localhost" | "127.0.0.1" | "[::1]" | "::1");
     if scheme == "http" && !local {
         return Err(
-            "암호화되지 않은 http:// 는 이 PC 안의 서버에만 쓸 수 있어요. https:// 를 써 주세요.",
+            "암호화되지 않은 http:// 는 이 PC 안의 서버에만 사용 가능. https:// 사용 필요.",
         );
     }
     if uri.query().is_some_and(looks_secret) {
-        return Err("주소에 토큰이나 키는 넣지 말아 주세요. 비밀 헤더를 쓰시면 돼요.");
+        return Err("주소에 토큰이나 키 입력 금지. 비밀 헤더 사용.");
     }
     Ok(())
 }
@@ -561,15 +561,15 @@ fn check_vars(prefix: &str, vars: &[VarBody], header: bool, fields: &mut BTreeMa
                 && name.len() <= 100
         };
         if !valid {
-            fields.insert(key, "이름이 올바르지 않아요.".to_owned());
+            fields.insert(key, "이름이 올바르지 않음.".to_owned());
         } else if !seen.insert(name.to_ascii_lowercase()) {
-            fields.insert(key, "같은 이름이 두 번 있어요.".to_owned());
+            fields.insert(key, "같은 이름이 두 번 있음.".to_owned());
         } else if var.value.chars().count() > 4000 || var.value.contains('\0') {
-            fields.insert(key, "값이 올바르지 않아요.".to_owned());
+            fields.insert(key, "값이 올바르지 않음.".to_owned());
         } else if !var.secret && looks_secret(name) {
             fields.insert(
                 key,
-                "비밀 값처럼 보여요. '비밀'을 켜시면 설정 파일 대신 자격 증명 관리자에 저장해요."
+                "비밀 값으로 보임. '비밀'을 켜면 설정 파일 대신 자격 증명 관리자에 저장."
                     .to_owned(),
             );
         }
@@ -585,14 +585,14 @@ fn check_body(
     let mut fields = BTreeMap::new();
     let name = body.name.trim();
     if !valid_server_name(name) {
-        fields.insert("name".to_owned(), "이름은 영문, 숫자, - _ 로 1~32자여야 해요.".to_owned());
+        fields.insert("name".to_owned(), "이름은 영문, 숫자, - _ 로 1~32자만 가능.".to_owned());
     } else if name.to_ascii_lowercase().starts_with("windows-") && existing.is_none() {
-        fields.insert("name".to_owned(), "windows- 로 시작하는 이름은 쓸 수 없어요.".to_owned());
+        fields.insert("name".to_owned(), "windows- 로 시작하는 이름은 사용 불가.".to_owned());
     }
     let approval = match parse_approval(&body.approval) {
         Some(approval) => approval,
         None => {
-            fields.insert("approval".to_owned(), "목록에 있는 값을 골라 주세요.".to_owned());
+            fields.insert("approval".to_owned(), "목록에 있는 값 선택 필요.".to_owned());
             McpApproval::ReadOnly
         }
     };
@@ -600,7 +600,7 @@ fn check_body(
         "stdio" => false,
         "http" => true,
         _ => {
-            fields.insert("kind".to_owned(), "연결 방식을 골라 주세요.".to_owned());
+            fields.insert("kind".to_owned(), "연결 방식 선택 필요.".to_owned());
             false
         }
     };
@@ -615,10 +615,10 @@ fn check_body(
     } else {
         let command = body.command.trim();
         if command.is_empty() || command.chars().count() > 500 || command.contains('\0') {
-            fields.insert("command".to_owned(), "실행할 프로그램을 넣어 주세요.".to_owned());
+            fields.insert("command".to_owned(), "실행할 프로그램 입력 필요.".to_owned());
         }
         if body.args.len() > 100 || body.args.iter().any(|a| a.chars().count() > 2000) {
-            fields.insert("args".to_owned(), "인수가 너무 많거나 길어요.".to_owned());
+            fields.insert("args".to_owned(), "인수가 너무 많거나 김.".to_owned());
         }
         check_vars("env", &body.env, false, &mut fields);
     }
@@ -641,10 +641,8 @@ fn check_body(
     let mut store = Vec::new();
     if server.oauth && !client_id.is_empty() {
         if client_id.chars().count() > 300 || client_id.chars().any(char::is_whitespace) {
-            fields.insert(
-                "oauth_client_id".to_owned(),
-                "클라이언트 ID가 올바르지 않아요.".to_owned(),
-            );
+            fields
+                .insert("oauth_client_id".to_owned(), "클라이언트 ID가 올바르지 않음.".to_owned());
         }
         server.oauth_client_id = Some(client_id.to_owned());
         server.oauth_scopes = body
@@ -664,7 +662,7 @@ fn check_body(
         } else if !kept {
             fields.insert(
                 "oauth_client_secret".to_owned(),
-                "클라이언트 보안 비밀을 넣어 주세요.".to_owned(),
+                "클라이언트 보안 비밀 입력 필요.".to_owned(),
             );
         }
     }
@@ -694,7 +692,7 @@ fn check_body(
             } else if var.value.is_empty() {
                 let kept = old_secrets.iter().any(|old| old.eq_ignore_ascii_case(&var_name));
                 if !kept {
-                    fields.insert(format!("{prefix}.{index}"), "값을 넣어 주세요.".to_owned());
+                    fields.insert(format!("{prefix}.{index}"), "값 입력 필요.".to_owned());
                 }
             } else {
                 store.push((key, var.value.clone()));
@@ -706,10 +704,7 @@ fn check_body(
         }
     }
     if !fields.is_empty() {
-        return Err(Failure::Fields {
-            message: "입력하신 내용을 확인해 주세요.".to_owned(),
-            fields,
-        });
+        return Err(Failure::Fields { message: "입력 내용 확인 필요.".to_owned(), fields });
     }
     let new_set: Vec<String> =
         if remote { server.secret_headers.clone() } else { server.secret_env.clone() };
@@ -768,7 +763,7 @@ async fn blocking(
     match tokio::task::spawn_blocking(move || work(&state)).await {
         Ok(Ok(())) => Json(view_of(&done)).into_response(),
         Ok(Err(failure)) => failure.into_response(),
-        Err(_) => error(StatusCode::INTERNAL_SERVER_ERROR, "연결을 바꾸지 못했어요."),
+        Err(_) => error(StatusCode::INTERNAL_SERVER_ERROR, "연결 변경 실패."),
     }
 }
 
@@ -782,7 +777,7 @@ fn store_secrets(connections: &Connections, checked: &Checked) -> Result<(), Fai
             tracing::warn!(error = %why, "cannot store a connection secret");
             return Err(Failure::Status(
                 StatusCode::INTERNAL_SERVER_ERROR,
-                "비밀 값을 자격 증명 관리자에 저장하지 못했어요.".to_owned(),
+                "비밀 값을 자격 증명 관리자에 저장 실패.".to_owned(),
             ));
         }
         written.push(key.as_str());
@@ -805,7 +800,7 @@ pub(crate) async fn add(
                 .iter()
                 .any(|s| s.name.eq_ignore_ascii_case(&checked.server.name))
             {
-                return Err(Failure::field("name", "같은 이름의 연결이 이미 있어요."));
+                return Err(Failure::field("name", "같은 이름의 연결이 이미 있음."));
             }
             store_secrets(connections, &checked)?;
             let saved = config_api::rewrite(current, |text| {
@@ -840,10 +835,7 @@ pub(crate) async fn edit(
                 .find(|s| s.name == name)
                 .ok_or_else(|| Failure::Status(StatusCode::NOT_FOUND, NO_SERVER.to_owned()))?;
             if body.name.trim() != name {
-                return Err(Failure::field(
-                    "name",
-                    "이름은 바꿀 수 없어요. 지우고 새로 추가해 주세요.",
-                ));
+                return Err(Failure::field("name", "이름은 변경 불가. 지우고 새로 추가."));
             }
             let checked = check_body(&body, Some(existing), connections.vault().supported())?;
             store_secrets(connections, &checked)?;
@@ -872,11 +864,11 @@ pub(crate) async fn patch(
             }
             if let Some(approval) = &body.approval {
                 server.approval = parse_approval(approval)
-                    .ok_or_else(|| Failure::field("approval", "목록에 있는 값을 골라 주세요."))?;
+                    .ok_or_else(|| Failure::field("approval", "목록에 있는 값 선택 필요."))?;
             }
             if let Some(list) = &body.disabled_tools {
                 if list.len() > 1000 || list.iter().any(|t| t.chars().count() > 128) {
-                    return Err(Failure::field("disabled_tools", "도구 목록이 올바르지 않아요."));
+                    return Err(Failure::field("disabled_tools", "도구 목록이 올바르지 않음."));
                 }
                 let mut unique: Vec<String> = Vec::new();
                 for tool in list {
@@ -934,7 +926,7 @@ pub(crate) async fn login(State(state): State<AppState>, Path(name): Path<String
     if !connections.vault().supported() {
         return error(
             StatusCode::CONFLICT,
-            "이 PC에는 로그인 정보를 보관할 곳(Windows 자격 증명 관리자)이 없어서 로그인할 수 없어요.",
+            "이 PC에는 로그인 정보를 보관할 곳(Windows 자격 증명 관리자)이 없어 로그인 불가.",
         );
     }
     let server = state
@@ -945,7 +937,7 @@ pub(crate) async fn login(State(state): State<AppState>, Path(name): Path<String
         return error(StatusCode::NOT_FOUND, NO_SERVER);
     };
     if !server.is_remote() {
-        return error(StatusCode::BAD_REQUEST, "원격 서버만 로그인할 수 있어요.");
+        return error(StatusCode::BAD_REQUEST, "원격 서버만 로그인 가능.");
     }
     if !server.oauth {
         // A server that asked for a sign-in is switched to sign-in mode first.
@@ -961,7 +953,7 @@ pub(crate) async fn login(State(state): State<AppState>, Path(name): Path<String
     }
     if let Err(why) = connections.hub().login(&name, state.browser.clone(), LOGIN_TIMEOUT) {
         tracing::warn!(error = %why, "cannot start the sign-in");
-        return error(StatusCode::CONFLICT, "로그인을 시작하지 못했어요.");
+        return error(StatusCode::CONFLICT, "로그인 시작 실패.");
     }
     Json(view_of(&state)).into_response()
 }
@@ -974,7 +966,7 @@ async fn blocking_mutate(
     tokio::task::spawn_blocking(move || mutate(&state, |current, _| change(current)))
         .await
         .map_err(|_| {
-            Failure::Status(StatusCode::INTERNAL_SERVER_ERROR, "연결을 바꾸지 못했어요.".to_owned())
+            Failure::Status(StatusCode::INTERNAL_SERVER_ERROR, "연결 변경 실패.".to_owned())
         })?
 }
 
@@ -998,7 +990,7 @@ pub(crate) async fn logout(State(state): State<AppState>, Path(name): Path<Strin
     }
     if let Err(why) = connections.hub().logout(&name) {
         tracing::warn!(error = %why, "cannot sign out");
-        return error(StatusCode::INTERNAL_SERVER_ERROR, "로그아웃하지 못했어요.");
+        return error(StatusCode::INTERNAL_SERVER_ERROR, "로그아웃 실패.");
     }
     Json(view_of(&state)).into_response()
 }

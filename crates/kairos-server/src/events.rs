@@ -127,7 +127,7 @@ pub enum TaskEvent {
         #[serde(default)]
         #[cfg_attr(test, ts(optional = nullable))]
         expires_at: Option<String>,
-        /// What a recognisable act is about to do (`메일을 보내려고 해요`), and the same as a noun
+        /// What a recognisable act is about to do (`메일 발송 요청`), and the same as a noun
         /// phrase (`메일 보내기`); none when the call is not recognisable.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[cfg_attr(test, ts(optional = nullable))]
@@ -383,7 +383,7 @@ pub enum TaskEvent {
         saved: bool,
         name: String,
     },
-    /// Onboarding: "제가 이해한 대표님", the profile as it stands, each line to confirm or correct,
+    /// Onboarding: "대표님에 대해 이해한 내용", the profile as it stands, each line to confirm or correct,
     /// and what Kairos cannot see yet.
     Review {
         lines: Vec<ReviewLine>,

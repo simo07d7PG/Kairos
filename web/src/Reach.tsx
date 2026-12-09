@@ -78,7 +78,7 @@ export function ReachSection({ onAuthError }: { onAuthError: () => void }) {
               <button type="submit" className={`secondary ${saved ? "is-saved" : ""}`} disabled={saved || quietDraft.trim() === quiet} aria-live="polite">
                 {saved ? (
                   <>
-                    <Icon name="check" size={16} /> {quiet ? "저장했어요" : "껐어요"}
+                    <Icon name="check" size={16} /> {quiet ? "저장됨" : "꺼짐"}
                   </>
                 ) : (
                   "저장"
@@ -88,11 +88,11 @@ export function ReachSection({ onAuthError }: { onAuthError: () => void }) {
           </div>
         </form>
       )}
-      <p className="hint k-group-foot">확인 카드와 약속은 바로 알리고, 자리를 비우신 동안 생긴 일은 오실 때 모아 말씀드려요.</p>
+      <p className="hint k-group-foot">확인 카드와 약속은 바로 알림. 자리를 비운 동안 생긴 일은 돌아왔을 때 모아서 알림.</p>
       <details className="k-more-settings">
         <summary>자세히</summary>
         <p className="hint">
-          PC 앞에 계실 때 확인 카드와 약속한 시간을 Windows 알림으로 바로 알려요. 지켜보던 곳에 새 것이 생겼을 때는 하루 세 번까지만 알려요. 자리를 비우셨을 때 생긴 일과 그 뒤의 같은 소식은 다음에 오실 때 모아서 말씀드려요. 조용한 시간에는 약속도 기다렸다가 끝나면 해요.
+          PC 앞에 있을 때 확인 카드와 약속한 시간을 Windows 알림으로 바로 알림. 지켜보던 곳에 새 것이 생겼을 때는 하루 세 번까지만 알림. 자리를 비운 동안 생긴 일과 그 뒤의 같은 소식은 다음에 돌아왔을 때 모아서 알림. 조용한 시간에는 약속도 기다렸다가 끝나면 진행.
         </p>
       </details>
     </div>

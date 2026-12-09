@@ -1,6 +1,6 @@
 //! Skills drafted after long jobs, as the design's section 5 has it: after a job of more than 15
 //! tool turns the harness asks the model once, on the job's own conversation, for a text-only
-//! skill; the draft is drawn in the thread with [저장] [안 해요], and nothing is kept until he
+//! skill; the draft is drawn in the thread with [저장] [안 함], and nothing is kept until he
 //! presses [저장]. What he keeps goes through the skill store with its history (`origin: owner`);
 //! no model-written script is ever stored.
 
@@ -207,14 +207,12 @@ impl TaskManager {
             return Err(TaskError::NotFound);
         };
         if book.drafts[at].state != "pending" {
-            return Err(TaskError::Conflict("이미 답하신 초안이에요.".to_owned()));
+            return Err(TaskError::Conflict("이미 답한 초안.".to_owned()));
         }
         let draft = book.drafts[at].clone();
         if save {
             if self.toolbox().skills.is_none() {
-                return Err(TaskError::Conflict(
-                    "배운 방법이 꺼져 있어서 저장할 수 없어요.".to_owned(),
-                ));
+                return Err(TaskError::Conflict("배운 방법이 꺼져 있어 저장 불가.".to_owned()));
             }
             let root = self.dirs().skills.clone();
             let mut store = skills::Skills::new(root.clone());
@@ -232,9 +230,9 @@ impl TaskManager {
                 "description": draft.description,
                 "content": draft.content,
             });
-            store.execute(&input).map_err(|why| {
-                TaskError::BadRequest(format!("배운 방법을 저장하지 못했어요: {why}"))
-            })?;
+            store
+                .execute(&input)
+                .map_err(|why| TaskError::BadRequest(format!("배운 방법 저장 실패: {why}")))?;
         }
         book.drafts[at].state = if save { "saved" } else { "dismissed" }.to_owned();
         self.save_drafts(&book);

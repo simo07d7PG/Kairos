@@ -47,10 +47,10 @@ export function presenceOf(input: {
 }): PresenceState {
   if (input.loading) return { mood: "loading", state: "연결하는 중" };
   if (input.offline) return { mood: "offline", state: "연결 끊김" };
-  if (!input.hasKey) return { mood: "nokey", state: "API 키가 필요해요" };
+  if (!input.hasKey) return { mood: "nokey", state: "API 키 필요" };
   if (input.jobs.some((line) => line.view.status === "running")) return { mood: "working", state: "일하는 중" };
-  if (input.needs.some((need) => need.kind !== "question")) return { mood: "approval", state: "허락을 기다려요" };
-  if (input.needs.length > 0) return { mood: "question", state: "답을 기다려요" };
+  if (input.needs.some((need) => need.kind !== "question")) return { mood: "approval", state: "허락 대기" };
+  if (input.needs.length > 0) return { mood: "question", state: "답 대기" };
   if (input.answering) return { mood: "working", state: "답하는 중" };
   return { mood: "idle", state: "기다리는 중" };
 }
@@ -202,7 +202,7 @@ export function DayTimeline({
             {working ? (
               <NowCard line={working} handlers={job} />
             ) : (
-              <p className="k-ev-idle">{answering ? "말씀에 답하고 있어요" : "지금은 쉬는 중이에요"}</p>
+              <p className="k-ev-idle">{answering ? "답하는 중" : "지금은 쉬는 중"}</p>
             )}
           </div>
         </li>
@@ -273,9 +273,9 @@ export function DayTimeline({
 
       {quiet && (
         <div className="k-empty-note">
-          <b>오늘은 아직 비어 있어요.</b>
-          <span>맡긴 일과 약속이 시간 순서대로 여기 쌓여요.</span>
-          <small>“5시에 거래처 회신 확인하라고 알려 줘”처럼 말해 보세요.</small>
+          <b>오늘은 아직 비어 있음.</b>
+          <span>맡긴 일과 약속이 시간 순서대로 여기 쌓임.</span>
+          <small>예: “5시에 거래처 회신 확인하라고 알려 줘”</small>
         </div>
       )}
       {ended.length > 0 && (
@@ -318,7 +318,7 @@ function DoneItem({ entry, onOpen }: { entry: DoneEntry; onOpen: () => void }) {
           <small>
             {outcome !== "done" && <em>{label}</em>}
             {outcome !== "done" && line ? " · " : ""}
-            {line || (outcome === "done" ? "끝났어요" : "")}
+            {line || (outcome === "done" ? "끝남" : "")}
           </small>
         </button>
       </div>
@@ -380,7 +380,7 @@ function NowCard({ line, handlers }: { line: JobLine; handlers: JobHandlers }) {
                   className="k-icon-btn is-small"
                   onClick={() => handlers.onWithdraw(id, message.id)}
                   aria-label="이 말 전하지 않기"
-                  title="아직 전해지지 않았어요. 눌러서 취소해요."
+                  title="아직 전달 전. 누르면 취소."
                 >
                   <Icon name="x" size={16} />
                 </button>
@@ -413,7 +413,7 @@ function OtherJob({ line, handlers }: { line: JobLine; handlers: JobHandlers }) 
           <span className="k-ev-title">{headline(line.view.title, 40)}</span>
           <small>{line.doing}</small>
         </button>
-        {line.view.queued.length > 0 && <small className="k-ev-note">전할 말 {line.view.queued.length}개 · 다시 시작하면 읽어요</small>}
+        {line.view.queued.length > 0 && <small className="k-ev-note">전할 말 {line.view.queued.length}개 · 다시 시작하면 읽음</small>}
         <div className="k-ev-ctl">
           <JobControls line={line} onPause={() => handlers.onPause(id)} onResume={() => handlers.onResume(id)} onMove={(by) => handlers.onMove(id, by)} compact />
           <StopButton onStop={() => handlers.onStop(id)} label={queued ? "빼기" : "중지"} />
@@ -452,9 +452,9 @@ function PromiseItem({ item, time, actions, now }: { item: Appointment; time: st
     }
   };
   const detail = [
-    item.held ? "조용한 시간이 끝나면 할게요" : null,
+    item.held ? "조용한 시간이 끝나면 진행" : null,
     item.every,
-    item.watch ? `${item.watch}을 지켜봐요` : null,
+    item.watch ? `${item.watch} 지켜보는 중` : null,
     item.snoozed ? "미뤄 둔 약속" : null,
   ].filter(Boolean);
   const toolsId = `k-promise-${item.id}`;
@@ -479,7 +479,7 @@ function PromiseItem({ item, time, actions, now }: { item: Appointment; time: st
             <Icon name="chevron" size={16} />
           </small>
         </button>
-        {item.watchError && <small className="k-ev-note is-bad">지켜보지 못하고 있어요: {item.watchError}</small>}
+        {item.watchError && <small className="k-ev-note is-bad">지켜보기 실패: {item.watchError}</small>}
         {open && (
           <div className="k-promise-tools" id={toolsId}>
             {mode === "idle" && (

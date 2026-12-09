@@ -196,8 +196,8 @@ export function SpendChart({ days, rate, mode, series, money }: Props) {
   const tipLeft = active !== null && x(active) < left + plotWidth / 2;
   const summary =
     mode === "total"
-      ? `최근 ${count}일 동안 쓴 돈을 날마다 더해 간 그래프예요. 모두 ${money(tops[count - 1]! / rate || 0)}.`
-      : `최근 ${count}일 동안 날마다 쓴 돈 그래프예요. 가장 많이 쓴 날은 ${money(most / rate)}.`;
+      ? `최근 ${count}일 동안 쓴 돈을 날마다 더해 간 그래프. 모두 ${money(tops[count - 1]! / rate || 0)}.`
+      : `최근 ${count}일 동안 날마다 쓴 돈 그래프. 가장 많이 쓴 날은 ${money(most / rate)}.`;
 
   return (
     <div
@@ -217,7 +217,7 @@ export function SpendChart({ days, rate, mode, series, money }: Props) {
       }}
     >
       <p id={help} className="sr-only">
-        왼쪽·오른쪽 화살표로 날짜를 옮기면 그날의 금액을 읽어 드려요. 같은 내용이 아래 표에도 있어요.
+        왼쪽·오른쪽 화살표로 날짜를 옮기면 그날의 금액을 읽어 줌. 같은 내용이 아래 표에도 있음.
       </p>
       {width > 0 && (
         <svg width={width} height={HEIGHT} aria-hidden="true" className="k-chart-svg">

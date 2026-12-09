@@ -79,12 +79,12 @@ impl UploadError {
     pub fn message(&self) -> String {
         match self {
             Self::TooLarge => {
-                format!("파일은 하나에 {}MB까지 올릴 수 있어요.", MAX_FILE_BYTES / (1024 * 1024))
+                format!("파일은 하나에 {}MB까지 올리기 가능.", MAX_FILE_BYTES / (1024 * 1024))
             }
-            Self::Empty => "빈 파일은 붙일 수 없어요.".to_owned(),
-            Self::TooMany => format!("한 번에 파일 {MAX_FILES}개까지 붙일 수 있어요."),
-            Self::Unknown => "붙이신 파일을 찾을 수 없어요. 파일을 다시 붙여 주세요.".to_owned(),
-            Self::Io(error) => format!("파일을 저장하지 못했어요: {error}"),
+            Self::Empty => "빈 파일은 첨부 불가.".to_owned(),
+            Self::TooMany => format!("한 번에 파일 {MAX_FILES}개까지 첨부 가능."),
+            Self::Unknown => "첨부한 파일을 찾을 수 없음. 파일 다시 첨부 필요.".to_owned(),
+            Self::Io(error) => format!("파일 저장 실패: {error}"),
         }
     }
 }

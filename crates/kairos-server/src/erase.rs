@@ -278,7 +278,7 @@ impl TaskManager {
             let entry = entries
                 .iter()
                 .find(|entry| entry.seq == *seq)
-                .ok_or_else(|| TaskError::BadRequest("그 메시지는 이미 없어요.".to_owned()))?;
+                .ok_or_else(|| TaskError::BadRequest("해당 메시지 이미 없음.".to_owned()))?;
             if protected(entry) {
                 return Err(TaskError::Conflict(STILL_WAITING.to_owned()));
             }
@@ -389,13 +389,13 @@ impl TaskManager {
     pub(crate) fn erase(&self, selection: &Selection, by: &str) -> Result<ErasedView, TaskError> {
         if self.desk().busy() {
             return Err(TaskError::Conflict(
-                "Kairos가 답하는 중이에요. 답이 끝난 뒤에 지워 주세요.".to_owned(),
+                "Kairos가 답하는 중. 답이 끝난 뒤 삭제 가능.".to_owned(),
             ));
         }
         let _one = one_at_a_time();
         let plan = self.erase_plan(selection)?;
         if plan.is_empty() {
-            return Err(TaskError::BadRequest("지울 대화가 없어요.".to_owned()));
+            return Err(TaskError::BadRequest("지울 대화 없음.".to_owned()));
         }
         self.sweep_erased();
         let root = self.erased_dir();
@@ -629,8 +629,8 @@ impl TaskManager {
     }
 }
 
-const STILL_RUNNING: &str = "아직 하고 있는 일은 지울 수 없어요. 먼저 멈춰 주세요.";
-const STILL_WAITING: &str = "답을 기다리는 확인이나 아직 하고 있는 일의 메시지는 지울 수 없어요.";
+const STILL_RUNNING: &str = "아직 하고 있는 일은 삭제 불가. 먼저 멈춤 필요.";
+const STILL_WAITING: &str = "답을 기다리는 확인이나 아직 하고 있는 일의 메시지는 삭제 불가.";
 
 /// A selection from the model's call (`scope` and its fields).
 fn selection_of(input: &Value) -> Result<Selection, String> {
@@ -665,7 +665,7 @@ fn selection_of(input: &Value) -> Result<Selection, String> {
 
 fn io_failure(error: std::io::Error) -> TaskError {
     tracing::warn!(%error, "erase failed");
-    TaskError::Unavailable("대화 기록을 옮기지 못했어요. 잠시 뒤에 다시 해 주세요.".to_owned())
+    TaskError::Unavailable("대화 기록 이동 실패. 잠시 뒤 다시 시도.".to_owned())
 }
 
 /// Moves a file or folder into `dir`, keeping its name; nothing when it is not there.
@@ -741,7 +741,7 @@ pub(crate) async fn erase(State(state): State<AppState>, Json(body): Json<EraseB
             ..Selection::default()
         };
         if selection.messages.is_empty() && selection.jobs.is_empty() && !selection.all {
-            return Err(TaskError::BadRequest("무엇을 지울지 골라 주세요.".to_owned()));
+            return Err(TaskError::BadRequest("지울 항목 선택 필요.".to_owned()));
         }
         manager.erase(&selection, "owner")
     })
@@ -749,7 +749,7 @@ pub(crate) async fn erase(State(state): State<AppState>, Json(body): Json<EraseB
     match erased {
         Ok(Ok(view)) => Json(view).into_response(),
         Ok(Err(failure)) => task_error(failure),
-        Err(_) => task_error(TaskError::Unavailable("대화 기록을 지우지 못했어요.".to_owned())),
+        Err(_) => task_error(TaskError::Unavailable("대화 기록 삭제 실패.".to_owned())),
     }
 }
 
@@ -765,10 +765,10 @@ pub(crate) async fn restore(
     match restored {
         Ok(Ok(view)) => Json(view).into_response(),
         Ok(Err(TaskError::NotFound)) => task_error(TaskError::BadRequest(
-            "되살릴 수 있는 기간이 지났거나 이미 되살렸어요.".to_owned(),
+            "되살릴 수 있는 기간이 지났거나 이미 되살림.".to_owned(),
         )),
         Ok(Err(failure)) => task_error(failure),
-        Err(_) => task_error(TaskError::Unavailable("되살리지 못했어요.".to_owned())),
+        Err(_) => task_error(TaskError::Unavailable("되살리기 실패.".to_owned())),
     }
 }
 
@@ -776,6 +776,6 @@ pub(crate) async fn purge(State(state): State<AppState>, UrlPath(id): UrlPath<St
     match tokio::task::spawn_blocking(move || state.tasks().purge_erased(&id)).await {
         Ok(Ok(())) => StatusCode::NO_CONTENT.into_response(),
         Ok(Err(failure)) => task_error(failure),
-        Err(_) => task_error(TaskError::Unavailable("지우지 못했어요.".to_owned())),
+        Err(_) => task_error(TaskError::Unavailable("삭제 실패.".to_owned())),
     }
 }

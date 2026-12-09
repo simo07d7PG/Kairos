@@ -613,7 +613,7 @@ async fn the_checkpoint_asks_in_won_and_his_no_stops_the_job() {
     fixture.post("큰 일 해줘").await;
     let state =
         fixture.until_state("the checkpoint", |s| s["pending"][0]["kind"] == "checkpoint").await;
-    assert_eq!(state["pending"][0]["text"], "이 일에 1천 원쯤 썼어요. 계속할까요?");
+    assert_eq!(state["pending"][0]["text"], "이 일에 1천 원쯤 사용. 계속 진행?");
     assert_eq!(state["jobs"][0]["status"], "waiting_answer");
     let card = state["pending"][0]["id"].as_u64().expect("id");
     let (status, _) = api(
@@ -952,7 +952,7 @@ async fn a_promise_the_desk_makes_is_shown_and_he_can_snooze_and_cancel_it() {
     let (status, again) =
         api(&fixture.app, "POST", &format!("/api/followups/{id}/cancel"), None).await;
     assert_eq!(status, StatusCode::CONFLICT);
-    assert_eq!(again["error"], "이미 지켰거나 취소한 약속이에요.");
+    assert_eq!(again["error"], "이미 지켰거나 취소한 약속.");
     let actions: Vec<String> = of(&fixture.entries().await, "owner", "promise")
         .iter()
         .filter_map(|e| e["event"]["action"].as_str().map(str::to_owned))

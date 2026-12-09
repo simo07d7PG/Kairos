@@ -193,7 +193,7 @@ pub struct PendingView {
     #[cfg_attr(test, ts(optional = nullable, type = "unknown"))]
     pub input: Option<serde_json::Value>,
     pub reasons: Vec<String>,
-    /// What a recognisable act is about to do (`메일을 보내려고 해요`).
+    /// What a recognisable act is about to do (`메일 발송 요청`).
     #[cfg_attr(test, ts(optional = nullable))]
     pub headline: Option<String>,
     #[cfg_attr(test, ts(optional = nullable))]
@@ -715,14 +715,12 @@ impl TaskManager {
         };
         let resolved = wanted.canonicalize().map_err(|_| {
             TaskError::BadRequest(
-                "해당 파일이나 폴더가 없어요. 지워졌거나 옮겨졌을 수 있어요.".to_owned(),
+                "해당 파일이나 폴더 없음. 지워졌거나 옮겨졌을 수 있음.".to_owned(),
             )
         })?;
         let allowed = [workdir.canonicalize().ok(), own.canonicalize().ok()];
         if !allowed.iter().flatten().any(|root| resolved.starts_with(root)) {
-            return Err(TaskError::Forbidden(
-                "작업 폴더 밖에 있는 파일은 열 수 없어요.".to_owned(),
-            ));
+            return Err(TaskError::Forbidden("작업 폴더 밖의 파일은 열기 불가.".to_owned()));
         }
         Ok(store::strip_verbatim(resolved))
     }
@@ -1232,7 +1230,7 @@ impl TaskManager {
         entry.lock().summary.status = Status::Running;
         let finished = TaskEvent::Finished {
             status: Status::Failed,
-            message: format!("일을 시작하지 못했어요: {message}"),
+            message: format!("일 시작 실패: {message}"),
             answer: None,
             transcript: None,
             report: None,
@@ -1600,20 +1598,19 @@ impl TaskManager {
         let remember = remember.filter(|r| approved && *r == Remember::Task);
         match &card.ask {
             Ask::Question { .. } => {
-                return Err(TaskError::Conflict("질문에는 답을 적어 주세요.".to_owned()));
+                return Err(TaskError::Conflict("질문에는 답 입력 필요.".to_owned()));
             }
             Ask::Action { offer, .. } => {
                 let grantable =
                     offer.as_ref().is_some_and(|o| o.always && grants::grantable(&o.spec));
                 if wants_grant && !grantable {
                     return Err(TaskError::BadRequest(
-                        "이런 일은 앞으로 묻지 않게 할 수 없어요. 이번 한 번만 허용해 주세요."
-                            .to_owned(),
+                        "이런 일은 앞으로 묻지 않게 설정 불가. 이번 한 번만 허용 가능.".to_owned(),
                     ));
                 }
                 if remember.is_some() && offer.is_none() {
                     return Err(TaskError::BadRequest(
-                        "이 확인은 기억해 둘 수 없어요. 이번 한 번만 허용해 주세요.".to_owned(),
+                        "이 확인은 기억해 둘 수 없음. 이번 한 번만 허용 가능.".to_owned(),
                     ));
                 }
             }
@@ -1830,7 +1827,7 @@ impl TaskManager {
     pub fn answer(&self, id: u64, text: &str) -> Result<(), TaskError> {
         let card = self.decisions.get(id).ok_or(TaskError::NotFound)?;
         let Ask::Question { question } = &card.ask else {
-            return Err(TaskError::Conflict("이 확인은 허용이나 거절로 답해 주세요.".to_owned()));
+            return Err(TaskError::Conflict("이 확인은 허용이나 거절로 답 필요.".to_owned()));
         };
         let question = question.clone();
         let text = Some(text.trim().to_owned()).filter(|t| !t.is_empty());
@@ -1880,7 +1877,7 @@ impl TaskManager {
         if stop {
             let finished = TaskEvent::Finished {
                 status: Status::Stopped,
-                message: "더 쓰지 말라고 하셔서 멈췄어요.".to_owned(),
+                message: "더 쓰지 말라는 요청으로 멈춤.".to_owned(),
                 answer: None,
                 transcript: store::transcript_path(&entry.dir),
                 report: None,
@@ -1918,7 +1915,7 @@ impl TaskManager {
         {
             let mut state = entry.lock();
             if state.summary.kind != TaskKind::Job {
-                return Err(TaskError::Conflict("예전 대화는 기록으로만 볼 수 있어요.".to_owned()));
+                return Err(TaskError::Conflict("예전 대화는 기록으로만 보기 가능.".to_owned()));
             }
             if state.summary.status == Status::Running && state.pause {
                 // Not stopped yet: the pause is taken back.
@@ -1929,7 +1926,7 @@ impl TaskManager {
             }
             let paused = state.summary.status == Status::Paused;
             if !paused && !state.summary.status.is_resumable() {
-                return Err(TaskError::Conflict("이어서 할 수 없는 일이에요.".to_owned()));
+                return Err(TaskError::Conflict("이어서 할 수 없는 일.".to_owned()));
             }
             state.summary.status = Status::Queued;
             state.job.queued_at = Some(if paused {
@@ -1947,7 +1944,7 @@ impl TaskManager {
 
     /// Stops a job: the one at work is killed, a waiting or queued one is ended.
     pub fn stop(&self, id: &str) -> Result<(), TaskError> {
-        self.halt(id, Status::Stopped, "말씀대로 멈췄어요.")?;
+        self.halt(id, Status::Stopped, "요청대로 멈춤.")?;
         tracing::info!(%id, "job stopped");
         Ok(())
     }
@@ -1957,7 +1954,7 @@ impl TaskManager {
         {
             let mut state = entry.lock();
             if !state.summary.status.is_active() {
-                return Err(TaskError::Conflict("이미 끝난 일이에요.".to_owned()));
+                return Err(TaskError::Conflict("이미 끝난 일.".to_owned()));
             }
             if let Some(abort) = state.abort.take() {
                 abort.abort();
@@ -2011,7 +2008,7 @@ impl TaskManager {
             Status::Queued => self.set_paused(&entry),
             _ => {
                 return Err(TaskError::Conflict(
-                    "하고 있거나 차례를 기다리는 일만 쉬게 할 수 있어요.".to_owned(),
+                    "하고 있거나 차례를 기다리는 일만 쉬기 가능.".to_owned(),
                 ));
             }
         }
@@ -2032,7 +2029,7 @@ impl TaskManager {
         line.sort_by(|a, b| a.0.cmp(&b.0));
         let at =
             line.iter().position(|(_, entry)| entry.lock().summary.id == id).ok_or_else(|| {
-                TaskError::Conflict("차례를 기다리는 일만 순서를 바꿀 수 있어요.".to_owned())
+                TaskError::Conflict("차례를 기다리는 일만 순서 변경 가능.".to_owned())
             })?;
         let to = if by < 0 { at.checked_sub(1) } else { Some(at + 1).filter(|n| *n < line.len()) };
         let Some(to) = to else { return Ok(()) };
@@ -2056,7 +2053,7 @@ impl TaskManager {
             let before = state.queued.len();
             state.queued.retain(|m| m.id != message);
             if state.queued.len() == before {
-                return Err(TaskError::Conflict("이미 전해졌거나 없는 말이에요.".to_owned()));
+                return Err(TaskError::Conflict("이미 전달됐거나 없는 말.".to_owned()));
             }
             state.queued.clone()
         };
@@ -2065,11 +2062,11 @@ impl TaskManager {
         Ok(())
     }
 
-    /// He has seen a report: it leaves 확인이 필요해요.
+    /// He has seen a report: it leaves 확인 필요.
     pub fn review(&self, job: &str) -> Result<(), TaskError> {
         let entry = self.find(job)?;
         if entry.lock().summary.status.is_active() {
-            return Err(TaskError::Conflict("아직 끝나지 않은 일이에요.".to_owned()));
+            return Err(TaskError::Conflict("아직 끝나지 않은 일.".to_owned()));
         }
         self.thread.append(Speaker::Owner, Some(job), TaskEvent::Reviewed { job: job.to_owned() });
         self.state_changed();
@@ -2103,7 +2100,7 @@ impl TaskManager {
         let job = self.find(key).ok();
         if job.as_ref().is_some_and(|entry| entry.lock().summary.status.is_active()) {
             return Err(TaskError::Conflict(
-                "아직 하고 있는 일이에요. 끝나거나 멈춘 뒤에 되돌릴 수 있어요.".to_owned(),
+                "아직 하고 있는 일. 끝나거나 멈춘 뒤에 되돌리기 가능.".to_owned(),
             ));
         }
         let report = undo::undo(&path, &self.held, "owner")
@@ -2159,8 +2156,8 @@ pub const THREAD_ID: &str = "thread";
 /// The prompt of a fresh job: its opener says what to do.
 const JOB_START: &str = "[Kairos] Begin the job described above.";
 
-const SHUTDOWN_MESSAGE: &str = "앱이 닫혀서 하던 일을 멈췄어요. 다시 열면 이어서 할 수 있어요.";
-const RESTART_MESSAGE: &str = "앱이 다시 시작되어 하던 일이 끊겼어요. 이어서 할 수 있어요.";
+const SHUTDOWN_MESSAGE: &str = "앱이 닫혀 하던 일 멈춤. 다시 열면 이어서 진행 가능.";
+const RESTART_MESSAGE: &str = "앱이 다시 시작되어 하던 일 끊김. 이어서 진행 가능.";
 
 /// The card's job, when it is not the desk's.
 fn owner_job(card: &Record) -> Option<String> {
@@ -2219,9 +2216,9 @@ fn clip_lines(text: &str, max: usize) -> String {
     out
 }
 
-/// "이 일에 7천 원쯤 썼어요. 계속할까요?"
+/// "이 일에 7천 원쯤 사용. 계속 진행?"
 pub(crate) fn checkpoint_sentence(won: u64) -> String {
-    format!("이 일에 {}쯤 썼어요. 계속할까요?", spoken_won(won))
+    format!("이 일에 {}쯤 사용. 계속 진행?", spoken_won(won))
 }
 
 /// An amount as it is said: 7천 원, 1만 2천 원, 300원.
@@ -2322,7 +2319,7 @@ fn acquire_lock(dir: &Path) -> Result<TaskLock, TaskError> {
     match TaskLock::try_acquire(dir) {
         Ok(Some(lock)) => Ok(lock),
         Ok(None) => Err(TaskError::Conflict(
-            "이 일은 다른 곳(예: 터미널의 kairos resume)에서 이미 하고 있어요.".to_owned(),
+            "이 일은 다른 곳(예: 터미널의 kairos resume)에서 이미 진행 중.".to_owned(),
         )),
         Err(error) => Err(TaskError::Unavailable(format!("cannot lock the job folder: {error}"))),
     }
@@ -2350,36 +2347,36 @@ pub(crate) fn finished_event(
     let transcript = store::transcript_path(&report.task_dir);
     let mut reason = None;
     let (status, message, answer) = match report.outcome {
-        Outcome::Completed { answer } => (Status::Completed, "다 했어요.".to_owned(), Some(answer)),
+        Outcome::Completed { answer } => (Status::Completed, "완료.".to_owned(), Some(answer)),
         Outcome::Partial { answer } => (
             Status::Partial,
-            "일부만 했어요. 남은 일은 보고를 봐 주세요.".to_owned(),
+            "일부만 완료. 남은 일은 보고 확인.".to_owned(),
             Some(answer).filter(|a| !a.trim().is_empty()),
         ),
         Outcome::Blocked { answer } => (
             Status::Blocked,
-            "더 하지 못하고 막혔어요.".to_owned(),
+            "막혀서 더 진행 못 함.".to_owned(),
             Some(answer).filter(|a| !a.trim().is_empty()),
         ),
         Outcome::NeedsConfirmation { answer, reason: why } => {
             reason = Some(why.code().to_owned());
             let message = match why {
                 agent::ConfirmReason::NoReport => {
-                    "일을 했지만 결과 보고가 없어서, 끝났는지 확인이 필요해요.".to_owned()
+                    "일을 했지만 결과 보고가 없어 완료 여부 확인 필요.".to_owned()
                 }
                 agent::ConfirmReason::Mismatch => {
-                    "보고한 내용이 실제 파일과 맞지 않아 확인이 필요해요.".to_owned()
+                    "보고한 내용이 실제 파일과 맞지 않아 확인 필요.".to_owned()
                 }
-                agent::ConfirmReason::Question => "질문을 남겼어요. 답을 기다려요.".to_owned(),
+                agent::ConfirmReason::Question => "질문 남김. 답 대기.".to_owned(),
                 agent::ConfirmReason::ContextWindow => {
-                    "대화가 너무 길어져 멈췄어요. 끝났는지 확인이 필요해요.".to_owned()
+                    "대화가 너무 길어져 멈춤. 완료 여부 확인 필요.".to_owned()
                 }
-                agent::ConfirmReason::EarlyStop { stop_reason } => format!(
-                    "예상과 다르게 멈췄어요(사유: {stop_reason}). 끝났는지 확인이 필요해요."
-                ),
-                agent::ConfirmReason::Empty => "아무 말 없이 끝났어요. 확인이 필요해요.".to_owned(),
+                agent::ConfirmReason::EarlyStop { stop_reason } => {
+                    format!("예상과 다르게 멈춤(사유: {stop_reason}). 완료 여부 확인 필요.")
+                }
+                agent::ConfirmReason::Empty => "아무 말 없이 끝남. 확인 필요.".to_owned(),
                 agent::ConfirmReason::DeskLimit => {
-                    "여기서 할 수 있는 만큼만 했어요. 일로 넘겨서 이어서 할게요.".to_owned()
+                    "여기서 할 수 있는 만큼만 완료. 일로 넘겨 이어서 진행.".to_owned()
                 }
             };
             (Status::NeedsConfirmation, message, Some(answer).filter(|a| !a.trim().is_empty()))
@@ -2387,7 +2384,7 @@ pub(crate) fn finished_event(
         Outcome::Refused { category, answer } => (
             Status::Refused,
             format!(
-                "이 일은 하지 않았어요{}.",
+                "이 일은 하지 않음{}.",
                 category.map(|c| format!(" (분류: {c})")).unwrap_or_default()
             ),
             Some(answer).filter(|a| !a.is_empty()),
@@ -2400,7 +2397,7 @@ pub(crate) fn finished_event(
             (
                 Status::BudgetExceeded,
                 format!(
-                    "{which} 한도 {}에 닿아 멈췄어요 (쓴 돈 {}).",
+                    "{which} 한도 {}에 닿아 멈춤 (쓴 돈 {}).",
                     limit_won(limit_usd * won_per_usd),
                     spent_won(spent_usd * won_per_usd)
                 ),
@@ -2409,16 +2406,16 @@ pub(crate) fn finished_event(
         }
         Outcome::Checkpoint { spent_usd } => (
             Status::NeedsConfirmation,
-            format!("확인할 지점에 닿았어요 (쓴 돈 {}).", spent_won(spent_usd * won_per_usd)),
+            format!("확인 지점 도달 (쓴 돈 {}).", spent_won(spent_usd * won_per_usd)),
             None,
         ),
         Outcome::TurnLimit { turns } => {
-            (Status::TurnLimit, format!("한 번에 할 수 있는 만큼({turns}번) 했어요."), None)
+            (Status::TurnLimit, format!("한 번에 할 수 있는 만큼({turns}번) 진행함."), None)
         }
-        Outcome::Paused => (Status::Paused, "말씀대로 잠시 멈췄어요.".to_owned(), None),
+        Outcome::Paused => (Status::Paused, "요청대로 잠시 멈춤.".to_owned(), None),
         Outcome::Stopped { reason } => {
             let message = if reason.contains("Ctrl+Alt+Esc") {
-                "비상 정지 단축키(Ctrl+Alt+Esc)로 멈췄어요.".to_owned()
+                "비상 정지 단축키(Ctrl+Alt+Esc)로 멈춤.".to_owned()
             } else {
                 reason
             };
@@ -2440,10 +2437,10 @@ pub(crate) fn upload_error(error: UploadError) -> TaskError {
 fn checked_message(text: &str) -> Result<String, TaskError> {
     let text = text.trim();
     if text.is_empty() {
-        return Err(TaskError::BadRequest("메시지를 입력하세요.".to_owned()));
+        return Err(TaskError::BadRequest("메시지 입력 필요.".to_owned()));
     }
     if text.chars().count() > MAX_MESSAGE_CHARS {
-        return Err(TaskError::BadRequest(format!("메시지가 {MAX_MESSAGE_CHARS}자를 넘어요.")));
+        return Err(TaskError::BadRequest(format!("메시지가 {MAX_MESSAGE_CHARS}자 초과.")));
     }
     Ok(text.to_owned())
 }
@@ -2471,7 +2468,7 @@ mod tests {
         assert_eq!(spoken_won(300), "300원");
         assert_eq!(round_won(5.0 * 1400.0), 7000);
         assert_eq!(round_won(0.2), 1000);
-        assert_eq!(checkpoint_sentence(7000), "이 일에 7천 원쯤 썼어요. 계속할까요?");
+        assert_eq!(checkpoint_sentence(7000), "이 일에 7천 원쯤 사용. 계속 진행?");
         assert_eq!(group_won(1_234_000), "1,234,000");
         assert_eq!(limit_won(20.0 * 1400.0), "28,000원");
         assert_eq!(spent_won(3.21 * 1400.0), "약 4,500원");

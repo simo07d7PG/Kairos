@@ -20,23 +20,23 @@ type Place = "allow" | "ask" | "granted";
 export function grantSentence(rule: RuleSpec): string {
   switch (rule.kind) {
     case "mcp":
-      return `연결된 서비스 ‘${rule.server}’의 ‘${rule.tool}’는 묻지 않고 해요.`;
+      return `연결된 서비스 ‘${rule.server}’의 ‘${rule.tool}’는 묻지 않고 실행.`;
     case "shell":
-      return `‘${rule.words.join(" ")}’(으)로 시작하는 한 줄짜리 명령은 묻지 않고 실행해요.`;
+      return `‘${rule.words.join(" ")}’(으)로 시작하는 한 줄짜리 명령은 묻지 않고 실행.`;
     case "wsl_shell":
-      return `WSL bash에서 ‘${rule.words.join(" ")}’(으)로 시작하는 한 줄짜리 명령은 묻지 않고 실행해요.`;
+      return `WSL bash에서 ‘${rule.words.join(" ")}’(으)로 시작하는 한 줄짜리 명령은 묻지 않고 실행.`;
     default:
-      return "이 일은 묻지 않고 해요.";
+      return "이 일은 묻지 않고 실행.";
   }
 }
 
 const SECTIONS: { place: Place; title: string; lead: string }[] = [
-  { place: "allow", title: "묻지 않기", lead: "카드 없이 바로 해요." },
-  { place: "ask", title: "묻기", lead: "할 때마다 카드로 먼저 여쭤봐요." },
+  { place: "allow", title: "묻지 않기", lead: "카드 없이 바로 실행." },
+  { place: "ask", title: "묻기", lead: "할 때마다 카드로 먼저 물어봄." },
   {
     place: "granted",
     title: "허락한 것",
-    lead: "카드에서 ‘이런 건 앞으로 묻지 말고’를 고르셨거나 여기서 허락하신 일이에요. 기한이 있고, 웹 페이지나 문서를 읽은 뒤에는 허락이 있어도 다시 여쭤봐요.",
+    lead: "카드에서 ‘이런 건 앞으로 묻지 말고’를 골랐거나 여기서 허락한 일. 기한 있음. 웹 페이지나 문서를 읽은 뒤에는 허락이 있어도 다시 물어봄.",
   },
 ];
 
@@ -63,12 +63,12 @@ const MODE_NAME: Record<string, Record<string, string>> = {
 
 /** Why a kind cannot go somewhere, as the menu says it. */
 const BLOCKED: Record<string, string> = {
-  irreversible: "되돌릴 수 없는 일이라 늘 여쭤봐요.",
-  reversible: "결과 보고의 ‘되돌리기’로 돌릴 수 있어서 묻지 않아요.",
-  narrow: "허락은 한 가지 일만 덮어요. 늘 묻지 않으려면 그 서비스 전체를 옮겨 주세요.",
-  on_card: "명령은 그 명령을 여쭙는 카드에서 허락하실 수 있어요.",
-  job_only: "카드에서 그 일을 하는 동안만 허락하실 수 있어요.",
-  pick_tool: "허락할 도구를 골라요.",
+  irreversible: "되돌릴 수 없는 일이라 항상 물어봄.",
+  reversible: "결과 보고의 ‘되돌리기’로 되돌릴 수 있어 묻지 않음.",
+  narrow: "허락은 한 가지 일에만 적용. 항상 묻지 않으려면 그 서비스 전체를 옮기기.",
+  on_card: "명령은 그 명령을 묻는 카드에서 허락 가능.",
+  job_only: "카드에서 그 일을 하는 동안만 허락 가능.",
+  pick_tool: "허락할 도구 선택.",
 };
 
 const GRANT_ACTION: Record<string, string> = {
@@ -89,12 +89,12 @@ function grantWords(rule: RuleSpec): Words {
     case "mcp":
       return {
         name: `‘${rule.server}’의 ${rule.tool}`,
-        what: rule.recipients.length > 0 ? `${rule.recipients.join(", ")}에게 할 때만 묻지 않고 해요.` : "누구에게 하든 묻지 않고 해요.",
+        what: rule.recipients.length > 0 ? `${rule.recipients.join(", ")}에게 할 때만 묻지 않고 실행.` : "누구에게 하든 묻지 않고 실행.",
       };
     case "shell":
-      return { name: `‘${rule.words.join(" ")}’로 시작하는 명령`, what: "한 줄짜리 명령만 묻지 않고 실행해요." };
+      return { name: `‘${rule.words.join(" ")}’로 시작하는 명령`, what: "한 줄짜리 명령만 묻지 않고 실행." };
     case "wsl_shell":
-      return { name: `WSL ‘${rule.words.join(" ")}’로 시작하는 명령`, what: "WSL bash의 한 줄짜리 명령만 묻지 않고 실행해요." };
+      return { name: `WSL ‘${rule.words.join(" ")}’로 시작하는 명령`, what: "WSL bash의 한 줄짜리 명령만 묻지 않고 실행." };
     default:
       return { name: "허락", what: grantSentence(rule) };
   }
@@ -107,10 +107,10 @@ function kindWords(flag: FlagView, address: string): Words {
       const service = flag.service ?? "";
       const what =
         flag.place === "allow"
-          ? "이 서비스의 도구는 바꾸는 것까지 모두 묻지 않고 써요."
+          ? "이 서비스의 도구는 바꾸는 것까지 모두 묻지 않고 사용."
           : flag.mode === "ask"
-            ? "읽기만 하는 도구까지 쓸 때마다 여쭤봐요."
-            : "읽기만 하는 도구는 바로 쓰고, 무언가 바꾸는 도구는 여쭤봐요.";
+            ? "읽기만 하는 도구까지 쓸 때마다 물어봄."
+            : "읽기만 하는 도구는 바로 사용. 무언가 바꾸는 도구는 물어봄.";
       return { name: `‘${service}’ 서비스`, what };
     }
     case "grant":
@@ -120,28 +120,28 @@ function kindWords(flag: FlagView, address: string): Words {
   }
   switch (flag.id) {
     case "files":
-      return { name: "파일 정리와 고치기", what: "옮기기, 이름 바꾸기, 복사, 폴더 만들기, 글 파일 고치기예요. 지울 때는 보관함에 넣어요." };
+      return { name: "파일 정리와 고치기", what: "옮기기, 이름 바꾸기, 복사, 폴더 만들기, 글 파일 고치기. 지울 때는 보관함에 넣음." };
     case "shell":
       return {
         name: "그 밖의 명령 실행",
-        what: asks ? "모든 명령을 실행하기 전에 여쭤봐요." : "보내기·게시·결제·설정 바꾸기로 보이지 않는 명령은 바로 실행해요.",
+        what: asks ? "모든 명령을 실행하기 전에 물어봄." : "보내기·게시·결제·설정 바꾸기로 보이지 않는 명령은 바로 실행.",
       };
     case "send":
-      return { name: "밖으로 보내는 명령", what: "git push, 업로드, 메일 보내기처럼 컴퓨터 밖으로 나가는 명령이에요." };
+      return { name: "밖으로 보내는 명령", what: "git push, 업로드, 메일 보내기처럼 컴퓨터 밖으로 나가는 명령." };
     case "publish":
-      return { name: "게시·배포하는 명령", what: "npm publish, 릴리스나 PR 만들기처럼 공개하는 명령이에요." };
+      return { name: "게시·배포하는 명령", what: "npm publish, 릴리스나 PR 만들기처럼 공개하는 명령." };
     case "desktop":
-      return { name: "화면 조작", what: "마우스와 키보드로 앱을 다뤄요. 비밀번호·결제 창에서는 늘 여쭤봐요." };
+      return { name: "화면 조작", what: "마우스와 키보드로 앱 조작. 비밀번호·결제 창에서는 항상 물어봄." };
     case "memory":
-      return { name: "기억·스킬·약속 저장", what: "알게 된 것, 일하는 방법, 나중에 할 일을 적어 둬요. 바뀐 기록이 남아요." };
+      return { name: "기억·스킬·약속 저장", what: "알게 된 것, 일하는 방법, 나중에 할 일을 적어 둠. 바뀐 기록 남음." };
     case "payment":
-      return { name: "결제", what: "결제하는 명령은 여쭤보고, 화면의 결제 버튼은 누르지 않아요." };
+      return { name: "결제", what: "결제하는 명령은 물어봄. 화면의 결제 버튼은 누르지 않음." };
     case "system_settings":
-      return { name: "컴퓨터 설정 바꾸기", what: "프로그램 설치, 서비스·레지스트리·전원 같은 설정이에요." };
+      return { name: "컴퓨터 설정 바꾸기", what: "프로그램 설치, 서비스·레지스트리·전원 같은 설정." };
     case "delete":
-      return { name: "영영 지우기", what: `명령으로 지우지 않고 보관함에 넣어요. 보관함을 비우는 건 ${address}만 할 수 있어요.` };
+      return { name: "영영 지우기", what: `명령으로 지우지 않고 보관함에 넣음. 보관함 비우기는 ${address}만 가능.` };
     case "erase_history":
-      return { name: "대화 기록 지우기", what: "부탁하시면 카드로 한 번 더 여쭤봐요. 지운 기록은 하루 동안 되살릴 수 있어요." };
+      return { name: "대화 기록 지우기", what: "요청하면 카드로 한 번 더 물어봄. 지운 기록은 하루 동안 되살리기 가능." };
     default:
       return { name: flag.id, what: "" };
   }
@@ -292,17 +292,17 @@ function confirmText(pending: Pending, address: string): { text: string; yes: st
   if (pending.kind === "grant") {
     const { server, tool } = pending.tool;
     return {
-      text: `‘${server}’의 ${tool}${particle(tool, "을/를")} 허락할까요? 30일 동안 누구에게 하든 묻지 않고 해요. 웹 페이지나 문서를 읽은 뒤에는 다시 여쭤봐요.`,
+      text: `‘${server}’의 ${tool} 허락? 30일 동안 누구에게 하든 묻지 않고 실행. 웹 페이지나 문서를 읽은 뒤에는 다시 물어봄.`,
       yes: "허락하기",
       armed: false,
     };
   }
   const { name } = kindWords(pending.flag, address);
   if (pending.to === "ask") {
-    return { text: `${name} 허락을 거둘까요? 다음부터 다시 여쭤봐요.`, yes: "거두기", armed: true };
+    return { text: `${name} 허락 거두기? 다음부터 다시 물어봄.`, yes: "거두기", armed: true };
   }
   return {
-    text: `${name}${particle(name, "을/를")} 묻지 않기로 옮길까요? 앞으로 카드 없이 바로 해요. 웹 페이지나 문서를 읽은 뒤에도 여쭙지 않아요.`,
+    text: `${name}${particle(name, "을/를")} 묻지 않기로 옮기기? 앞으로 카드 없이 바로 실행. 웹 페이지나 문서를 읽은 뒤에도 묻지 않음.`,
     yes: "묻지 않기로 옮기기",
     armed: false,
   };
@@ -351,13 +351,13 @@ function Row({
         {grant && (
           <p className="k-grant-meta">
             <span>{grant.expires_at ? `${formatDateTime(grant.expires_at)}까지` : "기한 없음 (예전 규칙에서 옮김)"}</span>
-            <span>{grant.uses > 0 ? `${grant.uses}번 썼어요${grant.last_used_at ? ` · 마지막 ${formatDateTime(grant.last_used_at)}` : ""}` : "아직 쓰지 않았어요"}</span>
+            <span>{grant.uses > 0 ? `${grant.uses}번 사용${grant.last_used_at ? ` · 마지막 ${formatDateTime(grant.last_used_at)}` : ""}` : "아직 사용 안 함"}</span>
             {grant.decision !== null && <span>D-{grant.decision} 카드에서</span>}
           </p>
         )}
         {flag.place === "ask" && flag.modes.length > 1 && (
           <p className="k-perm-mode">
-            <label htmlFor={modeId}>언제 여쭐지</label>
+            <label htmlFor={modeId}>묻는 때</label>
             <select id={modeId} value={flag.mode ?? flag.modes[0]} disabled={busy} onChange={(event) => onMode(event.target.value)}>
               {flag.modes.map((mode) => (
                 <option key={mode} value={mode}>
@@ -397,7 +397,7 @@ function Row({
               key={move.to}
               role="menuitem"
               title={moveLabel(flag, to)}
-              note={blocked && !picks ? BLOCKED[blocked] : to === "allow" ? "옮기기 전에 한 번 더 여쭤봐요." : undefined}
+              note={blocked && !picks ? BLOCKED[blocked] : to === "allow" ? "옮기기 전에 한 번 더 확인." : undefined}
               disabled={blocked !== null && !picks}
               onChoose={() => {
                 onMenu(false);
@@ -457,7 +457,7 @@ function flagChangeText(line: FlagChange, address: string): string {
   const { name } = kindWords(fake, address);
   const to = PLACE_NAME[line.to as Place] ?? line.to;
   const mode = line.mode ? modeNames(fake)[line.mode] : undefined;
-  if (line.from === line.to) return `${name}: 여쭙는 때를 ‘${mode ?? line.mode ?? ""}’${particle(mode ?? "", "으로/로")} 바꿈`;
+  if (line.from === line.to) return `${name}: 묻는 때를 ‘${mode ?? line.mode ?? ""}’${particle(mode ?? "", "으로/로")} 바꿈`;
   return `${name}: ${PLACE_NAME[line.from as Place] ?? line.from} → ${to}${mode ? ` (${mode})` : ""}`;
 }
 
@@ -504,10 +504,10 @@ export function Permissions({ onAuthError }: { onAuthError: () => void }) {
     const name = kindWords(flag, address).name;
     const said =
       to === "ask" && flag.kind === "grant"
-        ? `${name} 허락을 거뒀어요.`
+        ? `${name} 허락 거둠.`
         : mode && to === flag.place
-          ? `${name}: ${modeNames(flag)[mode] ?? mode} 여쭤봐요.`
-          : `${name}${particle(name, "을/를")} ${PLACE_NAME[to]}${particle(PLACE_NAME[to], "으로/로")} 옮겼어요.`;
+          ? `${name}: ${modeNames(flag)[mode] ?? mode} 물어봄.`
+          : `${name}${particle(name, "을/를")} ${PLACE_NAME[to]}${particle(PLACE_NAME[to], "으로/로")} 옮김.`;
     void run(flag.id, () => api.movePermission(flag.id, to, mode), said);
   }
 
@@ -519,7 +519,7 @@ export function Permissions({ onAuthError }: { onAuthError: () => void }) {
   }
 
   function grant(tool: ToolChoice) {
-    void run(`tool:${tool.server}/${tool.tool}`, () => api.grantTool(tool.server, tool.tool), `‘${tool.server}’의 ${tool.tool}${particle(tool.tool, "을/를")} 허락했어요.`);
+    void run(`tool:${tool.server}/${tool.tool}`, () => api.grantTool(tool.server, tool.tool), `‘${tool.server}’의 ${tool.tool} 허락함.`);
   }
 
   const flags = view?.flags ?? [];
@@ -546,7 +546,7 @@ export function Permissions({ onAuthError }: { onAuthError: () => void }) {
         <>
           <p className="k-fly-head">{toolFor ? `‘${toolFor}’ 서비스에서 허락할 도구` : "연결된 서비스에서 허락할 도구"}</p>
           {shown.length === 0 ? (
-            <p className="k-fly-empty">무언가 바꾸는 연결된 도구가 없어요. 명령은 그 명령을 여쭙는 카드에서 허락하실 수 있어요.</p>
+            <p className="k-fly-empty">무언가 바꾸는 연결된 도구 없음. 명령은 그 명령을 묻는 카드에서 허락 가능.</p>
           ) : (
             shown.map((tool) => (
               <Choice
@@ -557,7 +557,7 @@ export function Permissions({ onAuthError }: { onAuthError: () => void }) {
                     ‘{tool.server}’ › {tool.tool}
                   </>
                 }
-                note={tool.granted ? "이미 허락했어요." : tool.allowed ? "이 서비스는 이미 묻지 않아요." : tool.description || undefined}
+                note={tool.granted ? "이미 허락함." : tool.allowed ? "이 서비스는 이미 묻지 않음." : tool.description || undefined}
                 disabled={tool.granted || tool.allowed}
                 onChoose={() => {
                   setMenu(null);
@@ -567,7 +567,7 @@ export function Permissions({ onAuthError }: { onAuthError: () => void }) {
               />
             ))
           )}
-          <p className="k-fly-foot">{view?.grant_days ?? 30}일 동안 허락돼요. 명령은 카드에서만 허락할 수 있어요.</p>
+          <p className="k-fly-foot">{view?.grant_days ?? 30}일 동안 허락. 명령은 카드에서만 허락 가능.</p>
         </>
       );
     }
@@ -614,7 +614,7 @@ export function Permissions({ onAuthError }: { onAuthError: () => void }) {
         <LinesSkeleton rows={4} />
       ) : (
         <>
-          {!view.editable && <p className="banner">이렇게 실행할 때는 설정을 바꿀 수 없어요. 허락을 거두는 것만 할 수 있어요.</p>}
+          {!view.editable && <p className="banner">이렇게 실행할 때는 설정 변경 불가. 허락 거두기만 가능.</p>}
           {SECTIONS.map((section) => {
             const rows = flags.filter((flag) => flag.place === section.place);
             const addKey = `add:${section.place}`;
@@ -651,7 +651,7 @@ export function Permissions({ onAuthError }: { onAuthError: () => void }) {
                 {pending && pending.where === section.place && <div className="k-perm-pending">{pendingConfirm(pending)}</div>}
                 {rows.length === 0 ? (
                   <p className="k-group k-group-empty">
-                    {section.place === "granted" ? "아직 허락해 두신 게 없어요. 밖으로 나가는 일은 모두 그때그때 여쭤봐요." : "여기 있는 일이 없어요."}
+                    {section.place === "granted" ? "아직 허락해 둔 것 없음. 밖으로 나가는 일은 모두 그때그때 물어봄." : "여기 있는 일 없음."}
                   </p>
                 ) : (
                   <ul className="k-perm-list k-group">

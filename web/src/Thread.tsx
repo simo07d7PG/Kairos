@@ -68,7 +68,7 @@ export interface ThreadActions {
   openScreen: (taskId: string, file: string, all: string[]) => void;
   /** He takes a promise back. */
   cancelPromise: (id: number) => void;
-  /** He takes back what Kairos just kept (취소 on "기억해 둘게요"). */
+  /** He takes back what Kairos just kept (취소 on "기억해 둠"). */
   cancelRemembered: (id: string) => void;
   /** His word on a line the daily consolidation proposed. */
   answerProposal: (id: number, accept: boolean) => void;
@@ -405,7 +405,7 @@ export function Thread({
         </div>
         <p className="k-owner-note">
           <Icon name={words.failed ? "x" : "clock"} size={16} />
-          <span>{words.failed ? `보내지 못했어요: ${words.failed}` : "연결되면 바로 보낼게요"}</span>
+          <span>{words.failed ? `전송 실패: ${words.failed}` : "연결되면 바로 보냄"}</span>
           {words.failed && onRetryQueued && (
             <button type="button" className="k-link" onClick={() => onRetryQueued(words.id)}>
               다시 보내기
@@ -504,7 +504,7 @@ export function promiseWhen(next: number | null, every: string | null, watch: st
   const parts: string[] = [];
   if (every) parts.push(every);
   else if (next !== null) parts.push(`${dayKey(next) === dayKey(now) ? "오늘" : dayLabel(next, now)} ${clock(next)}`);
-  if (watch) parts.push(`${watch}을 지켜봐요`);
+  if (watch) parts.push(`${watch} 지켜보는 중`);
   return parts.join(" · ");
 }
 
@@ -515,7 +515,7 @@ function PromiseMessage({ message, kept, onCancel }: { message: PromiseItem; kep
   if (message.action === "made") {
     return (
       <div className={`k-card k-promise ${kept ? "" : "is-past"}`} aria-label="약속">
-        <CardHead chip="약속했어요" title={message.what} at={message.at} />
+        <CardHead chip="약속함" title={message.what} at={message.at} />
         {when && <p className="k-card-body num">{when}</p>}
         <div className="k-acts">
           {kept ? (
@@ -534,7 +534,7 @@ function PromiseMessage({ message, kept, onCancel }: { message: PromiseItem; kep
               </button>
             )
           ) : (
-            <span className="k-meta">끝난 약속이에요</span>
+            <span className="k-meta">끝난 약속</span>
           )}
         </div>
       </div>
@@ -543,10 +543,10 @@ function PromiseMessage({ message, kept, onCancel }: { message: PromiseItem; kep
   if (message.action === "due" || message.action === "changed") {
     const head =
       message.action === "changed"
-        ? "지켜보던 곳에 새 것이 있어요"
+        ? "지켜보던 곳에 새 것 있음"
         : message.missed && message.setFor !== null
-          ? `${dayLabel(message.setFor)} ${clock(message.setFor)} 약속이었는데, 그때 앱이 꺼져 있었어요`
-          : `약속한 시간이에요${message.setFor !== null ? ` · ${clock(message.setFor)}` : ""}`;
+          ? `${dayLabel(message.setFor)} ${clock(message.setFor)} 약속 · 그때 앱이 꺼져 있었음`
+          : `약속 시간${message.setFor !== null ? ` · ${clock(message.setFor)}` : ""}`;
     return (
       <div className="k-card k-note is-promise" role="note">
         <CardHead chip="약속" tone="brand" title={head} at={message.at} />
@@ -557,16 +557,16 @@ function PromiseMessage({ message, kept, onCancel }: { message: PromiseItem; kep
     );
   }
   const line: Record<string, string> = {
-    edited: "약속을 고치셨어요",
-    snoozed: "약속을 미루셨어요",
-    cancelled: "약속을 취소하셨어요",
-    kept: "약속한 기간이 끝났어요",
+    edited: "약속 수정",
+    snoozed: "약속 미룸",
+    cancelled: "약속 취소",
+    kept: "약속 기간 끝남",
   };
   return (
     <p className="k-jobline">
       <Icon name="clock" size={16} />
       <span>
-        {line[message.action] ?? "약속이 바뀌었어요"}: ‘{message.what}’
+        {line[message.action] ?? "약속 바뀜"}: ‘{message.what}’
         {message.action !== "cancelled" && message.action !== "kept" && when ? ` · ${when}` : ""}
       </span>
       <time className="num">{clock(message.at)}</time>
@@ -588,7 +588,7 @@ function ReturnedLine({ message }: { message: Extract<Message, { kind: "returned
     <p className="k-returned" role="note">
       <Icon name="today" size={16} />
       <span>
-        다시 오셨어요 · <span className="num">{causes.join(" · ")}</span>
+        다시 접속 · <span className="num">{causes.join(" · ")}</span>
       </span>
       <time className="num">{clock(message.at)}</time>
     </p>
@@ -608,17 +608,17 @@ const SECTION_WORD: Record<string, string> = {
 
 type Remembered = Extract<Message, { kind: "remembered" }>;
 
-/** "기억해 둘게요": a line Kairos kept, with 취소 while it stands; his own changes in one line. */
+/** "기억해 둠": a line Kairos kept, with 취소 while it stands; his own changes in one line. */
 function RememberedMessage({ message, onCancel }: { message: Remembered; onCancel: () => void }) {
   const [confirm, setConfirm] = useState(false);
   const where = message.id.startsWith("P") ? `프로필 · ${SECTION_WORD[message.section ?? ""] ?? "하시는 일"}` : `메모 · ${message.topic ?? "그 밖의 메모"}`;
   if (message.by === "owner") {
-    const line: Record<string, string> = { cancelled: "기억을 취소하셨어요", edited: "기억을 고치셨어요", forgotten: "기억에서 지우셨어요" };
+    const line: Record<string, string> = { cancelled: "기억 취소", edited: "기억 수정", forgotten: "기억에서 삭제" };
     return (
       <p className="k-jobline">
         <Icon name="bookmark" size={16} />
         <span>
-          {line[message.action] ?? "기억이 바뀌었어요"}: ‘{message.text}’
+          {line[message.action] ?? "기억 바뀜"}: ‘{message.text}’
         </span>
         <time className="num">{clock(message.at)}</time>
       </p>
@@ -627,12 +627,12 @@ function RememberedMessage({ message, onCancel }: { message: Remembered; onCance
   const replaced = message.action === "replaced";
   return (
     <div className={`k-card k-promise is-memory ${message.cancelled ? "is-past" : ""}`} aria-label="기억">
-      <CardHead chip="기억" title={replaced ? "고쳐 적어 둘게요" : "기억해 둘게요"} sub={where} at={message.at} />
+      <CardHead chip="기억" title={replaced ? "고쳐 적어 둠" : "기억해 둠"} sub={where} at={message.at} />
       <p className="k-card-body">{message.text}</p>
       {replaced && message.before && <p className="k-meta">전에는: {message.before}</p>}
       <div className="k-acts">
         {message.cancelled ? (
-          <span className="k-meta">취소하셨어요</span>
+          <span className="k-meta">취소됨</span>
         ) : confirm ? (
           <span className="k-promise-acts">
             <button type="button" className="k-btn is-small is-armed" onClick={onCancel}>
@@ -659,8 +659,8 @@ function ModelLine({ message }: { message: Extract<Message, { kind: "model" }> }
       <Icon name="cpu" size={16} />
       <span>
         {message.chosen
-          ? `이 대화의 모델을 ${message.name}${particle(message.name, "으로/로")} 바꾸셨어요`
-          : `설정한 모델(${message.name})${particle(message.name, "으로/로")} 되돌리셨어요`}
+          ? `이 대화의 모델을 ${message.name}${particle(message.name, "으로/로")} 변경`
+          : `설정한 모델(${message.name})${particle(message.name, "으로/로")} 되돌림`}
       </span>
       <time className="num">{clock(message.at)}</time>
     </p>
@@ -675,19 +675,19 @@ function AddressedLine({ message }: { message: Addressed }) {
     <p className="k-jobline">
       <Icon name="talk" size={16} />
       <span>
-        부르는 말을 ‘{message.after}’{particle(message.after, "으로/로")} 바꾸셨어요
+        부르는 말을 ‘{message.after}’{particle(message.after, "으로/로")} 변경
       </span>
       <time className="num">{clock(message.at)}</time>
     </p>
   );
 }
 
-/** "앞으로 ‘호영님’이라고 부를게요": a change Kairos made when he asked, with 되돌리기 while it is the latest. */
+/** "앞으로 ‘호영님’이라고 부름": a change Kairos made when he asked, with 되돌리기 while it is the latest. */
 function AddressedCard({ message, onUndo }: { message: Addressed; onUndo: () => void }) {
   const [confirm, setConfirm] = useState(false);
   return (
     <div className={`k-card k-promise is-memory ${message.current ? "" : "is-past"}`} aria-label="부르는 말">
-      <CardHead chip="부르는 말" title={`앞으로 ‘${message.after}’${particle(message.after, "이라고/라고")} 부를게요`} sub="앱과 알림 › 부르는 말" at={message.at} />
+      <CardHead chip="부르는 말" title={`앞으로 ‘${message.after}’${particle(message.after, "이라고/라고")} 부름`} sub="앱과 알림 › 부르는 말" at={message.at} />
       <p className="k-meta">전에는 ‘{message.before}’</p>
       {message.current && (
         <div className="k-acts">
@@ -718,23 +718,23 @@ function ProposalCard({ message, onAnswer }: { message: Extract<Message, { kind:
       <p className="k-jobline">
         <Icon name="bookmark" size={16} />
         <span>
-          {message.answer.accepted ? "맞다고 하셔서 적어 뒀어요" : "틀렸다고 하셔서 적지 않았어요"}: ‘{message.text}’
+          {message.answer.accepted ? "맞음 · 적어 둠" : "틀림 · 적지 않음"}: ‘{message.text}’
         </span>
         <time className="num">{clock(message.at)}</time>
       </p>
     );
   }
   return (
-    <div id={wordAnchor("proposal", message.id)} className="k-card k-ask is-proposal" role="group" aria-label="맞는지 봐 주세요">
-      <CardHead chip="제안" title="이렇게 이해했는데 맞나요?" sub={SECTION_WORD[message.section] ?? message.section} at={message.at} />
+    <div id={wordAnchor("proposal", message.id)} className="k-card k-ask is-proposal" role="group" aria-label="맞는지 확인">
+      <CardHead chip="제안" title="이해한 내용 확인" sub={SECTION_WORD[message.section] ?? message.section} at={message.at} />
       <p className="k-ask-text">{message.text}</p>
       {message.why && <p className="k-meta">{message.why}</p>}
       <div className="k-acts">
         <button type="button" className="k-btn is-primary" onClick={() => onAnswer(true)}>
-          맞아요
+          맞음
         </button>
         <button type="button" className="k-btn" onClick={() => onAnswer(false)}>
-          틀렸어
+          틀림
         </button>
       </div>
     </div>
@@ -749,7 +749,7 @@ function SkillDraftCard({ message, onAnswer }: { message: Extract<Message, { kin
       <p className="k-jobline">
         <Icon name="bookmark" size={16} />
         <span>
-          {message.answer ? "배운 방법으로 저장했어요" : "저장하지 않았어요"}: ‘{message.description}’
+          {message.answer ? "배운 방법으로 저장함" : "저장 안 함"}: ‘{message.description}’
         </span>
         <time className="num">{clock(message.at)}</time>
       </p>
@@ -757,11 +757,11 @@ function SkillDraftCard({ message, onAnswer }: { message: Extract<Message, { kin
   }
   return (
     <div id={wordAnchor("skill", message.id)} className="k-card k-ask is-proposal" role="group" aria-label="배운 방법 저장">
-      <CardHead chip="제안" title="이 방법을 배워 둘까요?" sub={message.jobTitle && headline(message.jobTitle, 28)} at={message.at} />
+      <CardHead chip="제안" title="이 방법 배워 두기" sub={message.jobTitle && headline(message.jobTitle, 28)} at={message.at} />
       <p className="k-ask-text">{message.description}</p>
       <p className="k-meta">
-        이 일은 {message.turns}단계가 걸렸어요. 저장하시면 다음에 비슷한 일을 할 때 이 순서대로 해요.
-        {message.replaces && " 같은 이름의 배운 방법을 고쳐 써요(예전 내용은 이력에 남아요)."}
+        이 일에 {message.turns}단계 걸림. 저장하면 다음 비슷한 일에 이 순서 사용.
+        {message.replaces && " 같은 이름의 배운 방법을 덮어씀. 예전 내용은 이력에 남음."}
       </p>
       <button type="button" className="k-link k-raw-toggle" aria-expanded={open} onClick={() => setOpen((value) => !value)}>
         {open ? "접기" : "내용 보기"}
@@ -772,23 +772,23 @@ function SkillDraftCard({ message, onAnswer }: { message: Extract<Message, { kin
           저장
         </button>
         <button type="button" className="k-btn" onClick={() => onAnswer(false)}>
-          안 해요
+          안 함
         </button>
       </div>
     </div>
   );
 }
 
-/** Onboarding: "제가 이해한 대표님" (his form of address), each line to confirm, and what Kairos
+/** Onboarding: "대표님에 대해 이해한 내용" (his form of address), each line to confirm, and what Kairos
  *  cannot see yet. */
 function ReviewCard({ message, onCorrect }: { message: Extract<Message, { kind: "review" }>; onCorrect: () => void }) {
   const [right, setRight] = useState<ReadonlySet<string>>(new Set());
-  const title = `제가 이해한 ${useAddress()}`;
+  const title = `${useAddress()}에 대해 이해한 내용`;
   return (
     <div className="k-card k-ask is-review" role="group" aria-label={title}>
       <CardHead chip="기억" title={title} at={message.at} />
       {message.lines.length === 0 ? (
-        <p className="k-ask-q">아직 적어 둔 게 없어요.</p>
+        <p className="k-ask-q">아직 적어 둔 내용 없음.</p>
       ) : (
         <ul className="k-review">
           {message.lines.map((line) => (
@@ -824,7 +824,7 @@ function ReviewCard({ message, onCorrect }: { message: Extract<Message, { kind: 
 const OFFER_TEXT: Record<string, { title: string; body: string }> = {
   mail: {
     title: "메일과 일정",
-    body: "메일과 일정을 연결하면 그 내용도 보면서 일할 수 있어요. 보내거나 바꾸는 일은 늘 먼저 여쭤봐요.",
+    body: "메일과 일정을 연결하면 그 내용도 참고 가능. 보내거나 바꾸는 일은 항상 먼저 확인 요청.",
   },
 };
 
@@ -836,7 +836,7 @@ function OfferCard({ message, onConnect }: { message: Extract<Message, { kind: "
     return (
       <p className="k-jobline">
         <Icon name="plug" size={16} />
-        <span>{text.title} 연결은 나중에 설정 › 연결에서 할 수 있어요.</span>
+        <span>{text.title} 연결은 나중에 설정 › 연결에서 가능.</span>
       </p>
     );
   }
@@ -1066,14 +1066,14 @@ function JobCard({
   const chip: { label: string; tone: Tone } = !line
     ? report
       ? { label: outcomeLabel(report.status), tone: OUTCOME_TONE[outcomeOf(report.status)] === "bad" ? "bad" : "neutral" }
-      : { label: "일을 맡았어요", tone: "neutral" }
+      : { label: "일 맡음", tone: "neutral" }
     : status === "running" && !line.view.pausing
       ? { label: "하는 중", tone: "brand" }
       : line.waiting
-        ? { label: line.waiting === "approval" ? "허락을 기다려요" : "답을 기다려요", tone: "turn" }
+        ? { label: line.waiting === "approval" ? "허락 대기" : "답 대기", tone: "turn" }
         : status === "queued"
-          ? { label: "차례를 기다려요", tone: "neutral" }
-          : { label: line.paused ? "쉬는 중" : "곧 쉬어요", tone: "neutral" };
+          ? { label: "차례 대기", tone: "neutral" }
+          : { label: line.paused ? "쉬는 중" : "곧 쉼", tone: "neutral" };
   // The state line only says what the head does not: the step at work when there is no
   // checklist, or what pausing means. Waiting, queued and ended are said once, in the head.
   const showState = !!line && !line.waiting && status !== "queued" && (status !== "running" || plan.length === 0 || line.view.pausing);
@@ -1180,7 +1180,7 @@ export function JobControls({
     return control("play", status === "paused" ? "이어서 하기" : "쉬지 않기", onResume);
   }
   if (status === "running") {
-    return control("pause", "쉬기", onPause, "지금 단계가 끝나면 쉬어요. 자리는 그대로예요.");
+    return control("pause", "쉬기", onPause, "지금 단계가 끝나면 쉼. 자리는 그대로 유지.");
   }
   if (status === "queued") {
     return (
@@ -1191,7 +1191,7 @@ export function JobControls({
         <button type="button" className="k-icon-btn is-small" onClick={() => onMove(1)} aria-label="뒤로" title="차례를 뒤로">
           <Icon name="arrowDown" size={16} />
         </button>
-        {control("pause", "쉬기", onPause, "차례에서 잠시 빼 둬요")}
+        {control("pause", "쉬기", onPause, "차례에서 잠시 빼 둠")}
       </>
     );
   }
@@ -1199,11 +1199,11 @@ export function JobControls({
 }
 
 const JOBLINE_WORDS: Record<string, (title: string) => string> = {
-  started: (title) => `‘${title}’ 일을 시작했어요`,
-  resumed: (title) => `‘${title}’ 일을 이어서 해요`,
-  told: (title) => `말씀을 ‘${title}’ 일에 그대로 전했어요`,
-  pausing: (title) => `‘${title}’ 일은 지금 단계가 끝나면 쉬어요`,
-  paused: (title) => `‘${title}’ 일을 쉬게 했어요. 자리는 그대로예요`,
+  started: (title) => `‘${title}’ 일 시작`,
+  resumed: (title) => `‘${title}’ 일 이어서 진행`,
+  told: (title) => `보낸 말을 ‘${title}’ 일에 그대로 전달`,
+  pausing: (title) => `‘${title}’ 일은 지금 단계가 끝나면 쉼`,
+  paused: (title) => `‘${title}’ 일 쉬는 중 · 자리 그대로 유지`,
 };
 
 function JobLineView({ message }: { message: Extract<Message, { kind: "jobline" }> }) {
@@ -1238,7 +1238,7 @@ export function StopButton({ onStop, label = "멈추기", compact = false }: { o
       }}
     >
       <Icon name="stop" size={16} />
-      {armed ? "한 번 더 누르면 멈춰요" : compact ? null : label}
+      {armed ? "한 번 더 누르면 멈춤" : compact ? null : label}
     </button>
   );
 }
@@ -1265,7 +1265,7 @@ function QuestionMessage({
         <div className="k-verdict">
           <Seal label={resolved?.answer ? "결정" : "넘김"} muted={!resolved?.answer} />
           <span>
-            {resolved?.answer ? <>답하셨어요: {resolved.answer}</> : resolved ? "답하지 않고 넘어갔어요" : "답을 받기 전에 끝났어요"}
+            {resolved?.answer ? <>답함: {resolved.answer}</> : resolved ? "답 없이 넘어감" : "답 받기 전에 끝남"}
             {resolved && resolved.at > 0 ? ` (${clock(resolved.at)})` : ""}
           </span>
         </div>
@@ -1274,13 +1274,13 @@ function QuestionMessage({
   }
   return (
     <div id={anchor} className={`k-card k-ask is-turn ${replying ? "is-replying" : ""}`} role="group" aria-label="질문">
-      <CardHead chip="물어볼 게 있어요" tone="turn" title={message.jobTitle} at={message.at} />
+      <CardHead chip="질문" tone="turn" title={message.jobTitle} at={message.at} />
       <p className="k-ask-text">{message.question}</p>
       <div className="k-acts">
         {replying ? (
           <span className="k-hint-inline">
             <Icon name="arrowDown" size={16} />
-            아래 입력창에 쓰시면 답이 돼요
+            아래 입력창에 쓰면 답이 됨
           </span>
         ) : (
           <button type="button" className="k-btn is-primary" onClick={onReply}>
@@ -1303,15 +1303,15 @@ function ChangeMessage({ message }: { message: Extract<Message, { kind: "tamper"
       <div className="k-ask is-resolved">
         <div className="k-verdict">
           <Seal label="확인" />
-          <span>{resolved === "restored" ? "바뀐 보호 파일을 이전 내용으로 되돌렸어요." : "바뀐 보호 파일을 그대로 두셨어요."}</span>
+          <span>{resolved === "restored" ? "바뀐 보호 파일을 이전 내용으로 되돌림." : "바뀐 보호 파일을 그대로 둠."}</span>
         </div>
       </div>
     );
   }
   return (
     <div className="k-card k-ask is-turn" role="group" aria-label="보호된 파일이 바뀜">
-      <CardHead chip="확인해 주세요" tone="turn" title="보호된 파일이 바뀌었어요" sub={message.jobTitle} at={message.at} />
-      <p className="k-ask-text">제가 실행한 명령이 보호된 파일을 직접 바꿨어요. 바뀐 내용을 보시고 정해 주세요.</p>
+      <CardHead chip="확인 필요" tone="turn" title="보호된 파일 변경됨" sub={message.jobTitle} at={message.at} />
+      <p className="k-ask-text">실행한 명령이 보호된 파일을 직접 바꿈. 바뀐 내용 확인 후 선택 필요.</p>
       {message.files.length > 0 && <p className="k-quiet">{message.files.slice(0, 6).join(", ")}</p>}
       <ChangeActions id={message.id} canRestore={message.canRestore} onResolved={setOutcome} />
     </div>
@@ -1355,18 +1355,18 @@ export const OUTCOME_TONE: Record<Outcome, Tone> = { done: "ok", partial: "turn"
 export function endWords(status: Status): string {
   switch (status) {
     case "stopped":
-      return "말씀대로 멈췄어요.";
+      return "요청대로 멈춤.";
     case "interrupted":
-      return "도중에 끊겼어요. 이어서 할 수 있어요.";
+      return "도중에 끊김. 이어서 진행 가능.";
     case "budget_exceeded":
     case "turn_limit":
-      return "정해 둔 한도에 닿아 멈췄어요.";
+      return "정해 둔 한도에 닿아 멈춤.";
     case "refused":
-      return "이 일은 하지 않았어요.";
+      return "이 일은 하지 않음.";
     case "blocked":
-      return "막혀서 더 하지 못했어요.";
+      return "막혀서 더 진행 못 함.";
     default:
-      return "끝내지 못했어요.";
+      return "끝내지 못함.";
   }
 }
 
@@ -1474,12 +1474,12 @@ function useLastPlan(job: string, known: PlanStep[] | null, wanted: boolean): Pl
   return plan;
 }
 
-/** "4단계 중 2단계까지 했어요 · ‘금액을 표로 옮기기’에서 멈췄어요" */
+/** "4단계 중 2단계까지 완료 · ‘금액을 표로 옮기기’에서 멈춤" */
 function howFar(steps: PlanStep[]): string | null {
   const progress = planProgress(steps);
   if (progress.total === 0 || progress.complete) return null;
-  const where = progress.current ? ` · ‘${headline(progress.current, 32)}’에서 멈췄어요` : "";
-  return `${progress.total}단계 중 ${progress.finished}단계까지 했어요${where}`;
+  const where = progress.current ? ` · ‘${headline(progress.current, 32)}’에서 멈춤` : "";
+  return `${progress.total}단계 중 ${progress.finished}단계까지 완료${where}`;
 }
 
 function ReportMessage({
@@ -1527,7 +1527,7 @@ function ReportMessage({
         {canReview && (
           <button type="button" className="k-btn is-small" onClick={onReviewed}>
             <Icon name="check" size={16} />
-            확인했어요
+            확인 완료
           </button>
         )}
         <button type="button" className="k-btn is-small" onClick={onOpen}>

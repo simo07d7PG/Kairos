@@ -49,7 +49,7 @@ export function clock(ms: number): string {
 /** The first line of a text, short enough for a card title. */
 export function headline(text: string, max = 44): string {
   const line = text.split("\n").find((part) => part.trim() !== "")?.trim() ?? "";
-  if (!line) return "말씀하신 일";
+  if (!line) return "맡긴 일";
   return line.length > max ? `${line.slice(0, max - 1).trimEnd()}…` : line;
 }
 
@@ -488,7 +488,7 @@ export function reportLine(report: ReportView | null, status: Status): string {
 }
 
 // ---------------------------------------------------------------------------------------
-// 확인이 필요해요: the server's open cards, each pointing at the message that raised it.
+// 확인 필요: the server's open cards, each pointing at the message that raised it.
 
 export interface Need {
   /** The card's number; for a report, its entry's number; for a proposal or a skill draft, its own. */
@@ -532,10 +532,10 @@ export function needsOf(state: ThreadState | null, messages: readonly Message[],
   const now = Date.now();
   const words: Need[] = messages.flatMap((message): Need[] => {
     if (message.kind === "proposal" && !message.answer && now - message.at < PROPOSAL_DAYS * 86_400_000) {
-      return [{ id: message.id, label: "", kind: "proposal", title: `맞는지 봐 주세요: ${headline(message.text, 40)}`, job: null, jobTitle: null, at: message.at }];
+      return [{ id: message.id, label: "", kind: "proposal", title: `맞는지 확인: ${headline(message.text, 40)}`, job: null, jobTitle: null, at: message.at }];
     }
     if (message.kind === "skill" && message.answer === null) {
-      return [{ id: message.id, label: "", kind: "skill", title: `배운 방법으로 저장할까요: ${headline(message.description, 36)}`, job: message.job, jobTitle: message.jobTitle, at: message.at }];
+      return [{ id: message.id, label: "", kind: "skill", title: `배운 방법 저장 제안: ${headline(message.description, 36)}`, job: message.job, jobTitle: message.jobTitle, at: message.at }];
     }
     return [];
   });
@@ -564,26 +564,26 @@ export function reportAnchor(seq: number): string {
 // 지금 하는 일.
 
 const DOING: Record<string, string> = {
-  shell: "명령을 실행하고 있어요",
-  read_file: "문서를 읽고 있어요",
-  computer: "화면을 보며 일하고 있어요",
-  ui_elements: "화면을 살펴보고 있어요",
-  memory: "기억을 정리하고 있어요",
-  skill: "배운 방법을 찾아보고 있어요",
-  report: "한 일을 정리하고 있어요",
-  update_plan: "순서를 정하고 있어요",
-  start_job: "일을 맡기고 있어요",
-  tell_job: "하는 일에 말씀을 전하고 있어요",
-  "웹 검색": "웹에서 찾아보고 있어요",
-  "웹 페이지 읽기": "웹 페이지를 읽고 있어요",
+  shell: "명령 실행 중",
+  read_file: "문서 읽는 중",
+  computer: "화면 보며 작업 중",
+  ui_elements: "화면 살펴보는 중",
+  memory: "기억 정리 중",
+  skill: "배운 방법 찾는 중",
+  report: "한 일 정리 중",
+  update_plan: "순서 정하는 중",
+  start_job: "일 맡기는 중",
+  tell_job: "하는 일에 보낸 말 전달 중",
+  "웹 검색": "웹 검색 중",
+  "웹 페이지 읽기": "웹 페이지 읽는 중",
 };
 
 /** What a tool step is, in words. */
 export function doingOf(step: { name: string; summary: string } | null | undefined): string {
-  if (!step) return "생각하고 있어요";
-  if (step.name === "str_replace_based_edit_tool") return step.summary.startsWith("view ") ? "파일을 읽고 있어요" : "파일을 고치고 있어요";
-  if (step.name.startsWith("mcp__") || step.name === "mcp") return "연결된 서비스를 쓰고 있어요";
-  return DOING[step.name] ?? "도구를 쓰고 있어요";
+  if (!step) return "생각 중";
+  if (step.name === "str_replace_based_edit_tool") return step.summary.startsWith("view ") ? "파일 읽는 중" : "파일 고치는 중";
+  if (step.name.startsWith("mcp__") || step.name === "mcp") return "연결된 서비스 사용 중";
+  return DOING[step.name] ?? "도구 사용 중";
 }
 
 /** What a step is on, short: the file it reads, the words it searches. None for commands and
@@ -621,12 +621,12 @@ export function jobLines(state: ThreadState | null): JobLine[] {
     const progress = view.plan.length > 0 ? planProgress(view.plan) : null;
     const waiting = view.status === "waiting_approval" ? "approval" : view.status === "waiting_answer" ? "question" : null;
     let doing: string;
-    if (view.status === "queued") doing = "차례를 기다려요";
-    else if (view.status === "paused") doing = "쉬고 있어요. 이어서 하기를 누르면 다시 해요";
-    else if (waiting === "approval") doing = "허락을 기다리고 있어요";
-    else if (waiting === "question") doing = "답을 기다리고 있어요";
-    else if (view.pausing) doing = "이 단계가 끝나면 쉬어요";
-    else doing = progress?.current ? `‘${headline(progress.current, 40)}’ 단계예요` : doingOf(view.step);
+    if (view.status === "queued") doing = "차례 대기";
+    else if (view.status === "paused") doing = "쉬는 중 · 이어서 하기로 다시 시작";
+    else if (waiting === "approval") doing = "허락 대기 중";
+    else if (waiting === "question") doing = "답 대기 중";
+    else if (view.pausing) doing = "이 단계가 끝나면 쉼";
+    else doing = progress?.current ? `‘${headline(progress.current, 40)}’ 단계` : doingOf(view.step);
     return { view, doing, progress, waiting, paused: view.status === "paused" };
   });
 }
@@ -676,7 +676,7 @@ export function dueToday(messages: readonly Message[], now = Date.now()): DueEnt
     if (message.kind !== "promise" || dayKey(message.at) !== today) continue;
     if (message.action !== "due" && message.action !== "changed") continue;
     const line =
-      message.action === "changed" ? "지켜보던 곳에 새 것이 있었어요" : message.missed ? "앱이 꺼져 있어 늦게 알렸어요" : "약속한 시간이었어요";
+      message.action === "changed" ? "지켜보던 곳에 새 것 있었음" : message.missed ? "앱이 꺼져 있어 늦게 알림" : "약속 시간";
     due.push({ key: message.key, what: message.what, line, at: message.at });
   }
   return due;

@@ -55,8 +55,8 @@ pub(crate) enum ModelError {
 impl ModelError {
     fn korean(&self) -> &'static str {
         match self {
-            Self::NotOffered => "목록에 있는 모델을 골라 주세요.",
-            Self::Save => "모델을 바꾸지 못했어요. 잠시 뒤에 다시 해 주세요.",
+            Self::NotOffered => "목록에 있는 모델 선택 필요.",
+            Self::Save => "모델 변경 실패. 잠시 뒤 다시 시도.",
         }
     }
 }

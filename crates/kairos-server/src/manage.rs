@@ -157,7 +157,7 @@ fn not_found(message: &str) -> Response {
 
 fn io_failure(failure: &str) -> Response {
     tracing::warn!(error = failure, "managing memory or skills failed");
-    error(StatusCode::INTERNAL_SERVER_ERROR, "저장하지 못했어요. 로그를 확인해 주세요.")
+    error(StatusCode::INTERNAL_SERVER_ERROR, "저장 실패. 로그 확인 필요.")
 }
 
 // ----- shared by the skill pages -----
@@ -223,21 +223,21 @@ pub struct DeletedSkills {
 fn skill_failure(error_text: &str) -> Response {
     if error_text.contains("invalid skill name") || error_text.contains("not a valid skill") {
         bad(format!(
-            "배운 방법의 이름은 영문 소문자, 숫자, 하이픈(-)으로 {}자까지 쓸 수 있고 하이픈으로 시작하거나 끝날 수 없어요.",
+            "배운 방법의 이름은 영문 소문자, 숫자, 하이픈(-)으로 {}자까지 가능. 하이픈으로 시작하거나 끝날 수 없음.",
             skills::MAX_NAME_CHARS
         ))
     } else if error_text.contains("no skill named") {
-        not_found("그런 배운 방법이 없어요.")
+        not_found("해당 배운 방법 없음.")
     } else if error_text.contains("`description` must not be empty") {
-        bad("설명을 넣어 주세요.")
+        bad("설명 입력 필요.")
     } else if error_text.contains("single line") {
-        bad("설명은 줄 바꿈 없이 한 줄로 써 주세요.")
+        bad("설명은 줄 바꿈 없이 한 줄로 입력.")
     } else if error_text.contains("`description` is limited") {
-        bad(format!("설명은 {}자까지 쓸 수 있어요.", skills::MAX_DESCRIPTION_CHARS))
+        bad(format!("설명은 {}자까지 입력 가능.", skills::MAX_DESCRIPTION_CHARS))
     } else if error_text.contains("`content` must not be empty") {
-        bad("절차 내용을 넣어 주세요.")
+        bad("절차 내용 입력 필요.")
     } else if error_text.contains("limited to") {
-        bad(format!("배운 방법의 내용은 {}KB까지 저장할 수 있어요.", skills::MAX_BODY_BYTES / 1024))
+        bad(format!("배운 방법의 내용은 {}KB까지 저장 가능.", skills::MAX_BODY_BYTES / 1024))
     } else {
         io_failure(error_text)
     }
@@ -270,11 +270,9 @@ pub async fn skill_file(
     match skill_store(&state).read_support(&name, &query.path) {
         Ok(text) => Json(FileText { path: query.path, text }).into_response(),
         Err(failure) if failure.contains("has no file") || failure.contains("not a file") => {
-            not_found("그런 파일이 없어요.")
+            not_found("해당 파일 없음.")
         }
-        Err(failure) if failure.contains("invalid file path") => {
-            bad("파일 경로가 올바르지 않아요.")
-        }
+        Err(failure) if failure.contains("invalid file path") => bad("파일 경로가 올바르지 않음."),
         Err(failure) => skill_failure(&failure),
     }
 }
@@ -308,7 +306,7 @@ pub async fn skill_write(
     Json(body): Json<SkillBody>,
 ) -> Response {
     if body.create && skill_store(&state).list().iter().any(|skill| skill.name == name) {
-        return error(StatusCode::CONFLICT, "같은 이름의 배운 방법이 이미 있어요.");
+        return error(StatusCode::CONFLICT, "같은 이름의 배운 방법이 이미 있음.");
     }
     match save_skill(&state, &name, &body.description, &body.content) {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
@@ -343,7 +341,7 @@ pub async fn skill_rename(
         return skill_failure(&failure);
     }
     if store.list().iter().any(|skill| skill.name == to) {
-        return error(StatusCode::CONFLICT, "같은 이름의 배운 방법이 이미 있어요.");
+        return error(StatusCode::CONFLICT, "같은 이름의 배운 방법이 이미 있음.");
     }
     let (description, content) = match store.read(&name) {
         Ok(found) => found,
@@ -381,7 +379,7 @@ pub async fn skill_version(
     let (dir, entries) = log_of(skills::history_dir(&state.tasks().dirs().skills));
     match kept_version(&entries, &dir, &name, &query.version) {
         Some(text) => Json(VersionText { text }).into_response(),
-        None => not_found("그런 버전이 없어요."),
+        None => not_found("해당 버전 없음."),
     }
 }
 
@@ -397,10 +395,10 @@ pub async fn skill_restore(
 ) -> Response {
     let (dir, entries) = log_of(skills::history_dir(&state.tasks().dirs().skills));
     let Some(text) = kept_version(&entries, &dir, &name, &body.version) else {
-        return not_found("그런 버전이 없어요.");
+        return not_found("해당 버전 없음.");
     };
     let Some((_, description, content)) = skills::parse(&text) else {
-        return bad("이 버전은 읽을 수 없는 형식이라 되돌릴 수 없어요.");
+        return bad("이 버전은 읽을 수 없는 형식이라 되돌리기 불가.");
     };
     match save_skill(&state, &name, &description, &content) {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),

@@ -96,7 +96,7 @@ pub(crate) fn announce_event(activity: &Activity, id: &str, title: &str, event: 
             let text = if reasons.iter().any(|r| r == "checkpoint") {
                 action.clone()
             } else {
-                format!("허락해 주실 게 있어요: {}", headline.as_deref().unwrap_or(action))
+                format!("허락 필요: {}", headline.as_deref().unwrap_or(action))
             };
             activity.emit(id, title, NoticeKind::Approval, &text);
         }
@@ -105,7 +105,7 @@ pub(crate) fn announce_event(activity: &Activity, id: &str, title: &str, event: 
         }
         TaskEvent::Tamper { kind, .. } => {
             let text = format!(
-                "명령이 Kairos의 보호된 파일({})을 바꿨어요. 확인하기 전까지 그 파일은 믿지 않아요.",
+                "명령이 Kairos의 보호된 파일({})을 바꿈. 확인 전까지 그 파일은 신뢰하지 않음.",
                 crate::security_api::kind_label(kind)
             );
             activity.emit(id, title, NoticeKind::Security, &text);
@@ -124,7 +124,7 @@ pub(crate) fn announce_event(activity: &Activity, id: &str, title: &str, event: 
             match status {
                 Status::Completed => activity.emit(id, title, NoticeKind::Finished, &did),
                 Status::Partial => {
-                    activity.emit(id, title, NoticeKind::Finished, &format!("일부만 했어요. {did}"))
+                    activity.emit(id, title, NoticeKind::Finished, &format!("일부만 완료. {did}"))
                 }
                 Status::NeedsConfirmation => {
                     activity.emit(id, title, NoticeKind::Question, message)

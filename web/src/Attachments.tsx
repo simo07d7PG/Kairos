@@ -64,7 +64,7 @@ export function useAttachments(): Attachments {
       const room = Math.max(MAX_FILES - current.current.length, 0);
       const accepted = files.slice(0, room);
       setNotice(
-        accepted.length < files.length ? `한 번에 파일 ${MAX_FILES}개까지 첨부할 수 있어요. 나머지는 빼 두었어요.` : null,
+        accepted.length < files.length ? `한 번에 파일 ${MAX_FILES}개까지 첨부 가능. 나머지는 뺌.` : null,
       );
       const added: Staged[] = accepted.map((file) => {
         const key = `file-${++counter.current}`;
@@ -78,9 +78,9 @@ export function useAttachments(): Attachments {
           progress: 0,
           preview: isImage ? URL.createObjectURL(file) : undefined,
         };
-        if (file.size === 0) return { ...base, status: "error", error: "빈 파일은 첨부할 수 없어요." };
+        if (file.size === 0) return { ...base, status: "error", error: "빈 파일은 첨부 불가." };
         if (file.size > MAX_BYTES) {
-          return { ...base, status: "error", error: `${MAX_BYTES / (1024 * 1024)}MB를 넘는 파일은 첨부할 수 없어요.` };
+          return { ...base, status: "error", error: `${MAX_BYTES / (1024 * 1024)}MB를 넘는 파일은 첨부 불가.` };
         }
         const handle = uploadFile(file, (progress) => patch(key, { progress }));
         handle.result.then(
@@ -237,7 +237,7 @@ export function AttachButton({
         }}
         disabled={disabled}
         aria-label="파일 첨부"
-        title="파일 첨부 (끌어다 놓거나 이미지를 붙여넣을 수도 있어요)"
+        title="파일 첨부 (끌어다 놓기·이미지 붙여넣기 가능)"
       >
         <Icon name="paperclip" size={18} />
       </button>
@@ -295,15 +295,15 @@ export function StagedChips({ attachments }: { attachments: Attachments }) {
         </ul>
       )}
       {notice && <p className="staged-note">{notice}</p>}
-      {attachments.failed && <p className="staged-note bad">올리지 못한 파일을 ✕로 빼면 나머지를 보낼 수 있어요.</p>}
+      {attachments.failed && <p className="staged-note bad">올리지 못한 파일을 ✕로 빼면 나머지 전송 가능.</p>}
     </div>
   );
 }
 
 /** What the "보내기" button should say when it cannot send yet because of attachments. */
 export function blockedReason(attachments: Attachments): string | null {
-  if (attachments.uploading) return "파일을 올리는 중이에요. 끝나면 보낼 수 있어요";
-  if (attachments.failed) return "올리지 못한 파일을 먼저 빼 주세요";
+  if (attachments.uploading) return "파일 올리는 중. 끝나면 전송 가능";
+  if (attachments.failed) return "올리지 못한 파일을 먼저 빼기";
   return null;
 }
 

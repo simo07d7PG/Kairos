@@ -1,7 +1,7 @@
 //! The first run on a fresh data directory, as the design's section 8 lays it out: the API key
 //! (asked in the thread; one real request confirms it), three questions one at a time while the
 //! harness looks at the PC read-only, authority in plain words, one real job from that look,
-//! "제가 이해한 대표님" with each line to confirm, the connections Kairos cannot see yet, and a
+//! "대표님에 대해 이해한 내용" with each line to confirm, the connections Kairos cannot see yet, and a
 //! first promise so the next day starts with Kairos speaking.
 //!
 //! It is a conversation in the thread, not a form: the desk asks and keeps what he says with
@@ -167,7 +167,7 @@ impl TaskManager {
     pub async fn start_onboarding(self: &Arc<Self>) -> Result<OnboardingView, TaskError> {
         let mut record = self.onboarding_record();
         if record.step != Step::NotStarted {
-            return Err(TaskError::Conflict("이미 시작했어요.".to_owned()));
+            return Err(TaskError::Conflict("이미 시작됨.".to_owned()));
         }
         let client = (self.client_factory())().map_err(TaskError::Unavailable)?;
         let settings = self.settings_for(kairos_core::agent::Lane::Desk);
@@ -176,9 +176,7 @@ impl TaskManager {
             MessageRequest::new(&settings.model, 16, vec![Message::user_text("Reply with: ok")]);
         model.shape_small(&mut request, 16);
         let response = client.stream(&request, &mut |_| {}).await.map_err(|error| {
-            TaskError::BadRequest(format!(
-                "키로 Claude API에 물어봤지만 답이 오지 않았어요: {error}"
-            ))
+            TaskError::BadRequest(format!("키로 Claude API에 요청했지만 응답 없음: {error}"))
         })?;
         let parts = kairos_llm::pricing::estimate_parts(&settings.model, &response.usage);
         if let Err(error) = kairos_core::usage::Ledger::new(self.dirs().usage.clone())

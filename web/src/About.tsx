@@ -2,7 +2,6 @@
 // knows.
 
 import { useEffect, useState } from "react";
-import { josa } from "./address";
 import { ApiError, AuthError, api } from "./api";
 import { formatDateTime } from "./format";
 import type { Info, UpdateState, UpdateStatus } from "./types";
@@ -21,22 +20,22 @@ export function buildLine(info: Pick<Info, "commit" | "build_date">): { commit: 
 export function updateLine(status: UpdateStatus): string {
   switch (status.state) {
     case "idle":
-      return "아직 확인하지 않았어요.";
+      return "아직 확인 안 함.";
     case "checking":
-      return "새 버전을 확인하고 있어요.";
+      return "새 버전 확인 중.";
     case "up_to_date": {
       const when = status.checked_at ? formatDateTime(status.checked_at) : "";
-      return when ? `최신 버전이에요. (${when} 확인)` : "최신 버전이에요.";
+      return when ? `최신 버전. (${when} 확인)` : "최신 버전.";
     }
     case "available":
-      return `새 버전 ${josa(status.latest ?? "", "을/를")} 설치할 수 있어요. 지금은 ${josa(status.current, "이에요/예요")}.`;
+      return `새 버전 ${status.latest ?? ""} 설치 가능. 현재 ${status.current}.`;
     case "downloading":
-      return status.progress === null ? "내려받고 있어요." : `내려받고 있어요. ${status.progress}%`;
+      return status.progress === null ? "내려받는 중." : `내려받는 중. ${status.progress}%`;
     case "installing":
-      return "설치를 시작해요. 잠시 뒤 Kairos가 다시 열려요.";
+      return "설치 시작. 잠시 뒤 Kairos 다시 열림.";
     case "error": {
-      const reason = status.error ?? "업데이트를 확인하지 못했어요.";
-      return status.auto_check ? `${reason} 3시간 뒤에 다시 확인해요.` : reason;
+      const reason = status.error ?? "업데이트 확인 실패.";
+      return status.auto_check ? `${reason} 3시간 뒤 다시 확인.` : reason;
     }
   }
 }
@@ -69,7 +68,7 @@ export function About({ info, onChanged, onAuthError }: Props) {
             <dd>{info.data_dir}</dd>
           </div>
         </dl>
-        <p className="hint">대화, 기록, 기억, 배운 방법이 여기 있어요. 프로그램을 지워도 남아요.</p>
+        <p className="hint">대화, 기록, 기억, 배운 방법 저장 위치. 프로그램을 지워도 남음.</p>
       </section>
       <Updates initial={info.update} desktop={info.app.host === "desktop"} onChanged={onChanged} onAuthError={onAuthError} />
       <section>
@@ -160,11 +159,11 @@ function Updates({ initial, desktop, onChanged, onAuthError }: { initial: Update
       <section aria-labelledby="about-update">
         <h3 id="about-update">업데이트</h3>
         <p className="k-group k-group-empty">
-          {desktop ? "이 빌드는 앱 안에서 업데이트할 수 없어요." : "브라우저로 열었을 때는 앱 안에서 업데이트할 수 없어요."}{" "}
+          {desktop ? "이 빌드는 앱 안에서 업데이트 불가." : "브라우저로 열면 앱 안에서 업데이트 불가."}{" "}
           <a href={RELEASES} target="_blank" rel="noreferrer">
             릴리스 페이지
           </a>
-          에서 새 버전을 받아 주세요.
+          에서 새 버전 받기.
         </p>
       </section>
     );
@@ -183,7 +182,7 @@ function Updates({ initial, desktop, onChanged, onAuthError }: { initial: Update
           </p>
           {aside && <p className="hint">{aside}</p>}
           {available && status.notes && <p className="k-update-notes">{status.notes}</p>}
-          {available && <p className="hint">설치하는 동안 Kairos가 잠시 닫혔다가 다시 열려요. 맡기신 일은 그대로 남아요.</p>}
+          {available && <p className="hint">설치 중 Kairos가 잠시 닫혔다가 다시 열림. 맡긴 일은 그대로 유지.</p>}
           <div className="button-row k-update-actions">
             {(available || status.state === "downloading" || status.state === "installing") && (
               <button type="button" className="primary" disabled={!available || sending} onClick={() => void send(api.installUpdate)}>
@@ -211,7 +210,7 @@ function Updates({ initial, desktop, onChanged, onAuthError }: { initial: Update
             />
             <span className="switch-name">자동으로 확인</span>
           </label>
-          <p className="hint">켜 두면 시작하고 1분 뒤, 그 뒤로 하루에 한 번 확인해요. 설치는 누르실 때만 해요.</p>
+          <p className="hint">켜 두면 시작 1분 뒤, 이후 하루 한 번 확인. 설치는 누를 때만 진행.</p>
         </div>
       </div>
     </section>

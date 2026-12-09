@@ -52,11 +52,11 @@ pub fn describe(counts: Counts) -> (String, String) {
             (format!("진행 중 {running}개"), format!("Kairos — 업무 {running}개 진행 중"))
         }
         (0, waiting) => {
-            (format!("확인 필요 {waiting}개"), format!("Kairos — 확인이 필요한 업무 {waiting}개"))
+            (format!("확인 필요 {waiting}개"), format!("Kairos — 확인 필요한 업무 {waiting}개"))
         }
         (running, waiting) => (
             format!("진행 중 {running}개 · 확인 필요 {waiting}개"),
-            format!("Kairos — 확인이 필요한 업무 {waiting}개, 진행 중 {running}개"),
+            format!("Kairos — 확인 필요한 업무 {waiting}개, 진행 중 {running}개"),
         ),
     }
 }
@@ -185,7 +185,7 @@ mod tests {
         assert_eq!(describe(Counts { running: 2, waiting: 0 }).0, "진행 중 2개");
         assert_eq!(describe(Counts { running: 0, waiting: 3 }).0, "확인 필요 3개");
         assert_eq!(describe(Counts { running: 1, waiting: 1 }).0, "진행 중 1개 · 확인 필요 1개");
-        assert!(describe(Counts { running: 1, waiting: 1 }).1.contains("확인이 필요한"));
+        assert!(describe(Counts { running: 1, waiting: 1 }).1.contains("확인 필요한"));
     }
 
     #[test]

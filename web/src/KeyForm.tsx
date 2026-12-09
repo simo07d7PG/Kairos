@@ -17,15 +17,15 @@ interface Props {
 
 export const CONSOLE_URL = "https://console.anthropic.com/settings/keys";
 
-/** How long a save button reads "저장했어요". */
+/** How long a save button reads "저장됨". */
 export const SAVED_MS = 1500;
 
 /** A quiet word when the pasted text does not look like a Claude key; it is still sent. */
 function shapeNote(key: string): string | null {
   const trimmed = key.trim();
   if (!trimmed) return null;
-  if (/\s/.test(trimmed)) return "키 가운데에 공백이 있어요. 콘솔에서 복사한 키만 그대로 붙여 넣어 주세요.";
-  if (!trimmed.startsWith("sk-ant-")) return "Claude API 키는 보통 sk-ant-로 시작해요. 맞는 키인지 한 번 봐 주세요.";
+  if (/\s/.test(trimmed)) return "키 가운데에 공백 있음. 콘솔에서 복사한 키만 그대로 붙여 넣기.";
+  if (!trimmed.startsWith("sk-ant-")) return "Claude API 키는 보통 sk-ant-로 시작. 맞는 키인지 확인 필요.";
   return null;
 }
 
@@ -33,7 +33,7 @@ function shapeNote(key: string): string | null {
 export function EnvKeyNote() {
   return (
     <p className="banner warn" role="alert">
-      이 PC에서는 앱에 키를 저장할 수 없어요. <code>ANTHROPIC_API_KEY</code> 환경 변수를 설정한 뒤 Kairos를 다시 시작해 주세요.
+      이 PC에서는 앱에 키 저장 불가. <code>ANTHROPIC_API_KEY</code> 환경 변수를 설정한 뒤 Kairos 다시 시작 필요.
     </p>
   );
 }
@@ -69,7 +69,7 @@ export function KeyForm({ info, onChanged, variant = "page" }: Props) {
   }
 
   async function remove() {
-    if (busy || !window.confirm("저장된 API 키를 삭제할까요?")) return;
+    if (busy || !window.confirm("저장된 API 키 삭제?")) return;
     setBusy(true);
     setError(null);
     setSaved(false);
@@ -132,7 +132,7 @@ export function KeyForm({ info, onChanged, variant = "page" }: Props) {
     <form className="key-form k-key-page" onSubmit={save}>
       {envWins && (
         <p className="banner warn">
-          환경 변수 <code>ANTHROPIC_API_KEY</code>의 키를 먼저 써요. 여기 저장한 키는 환경 변수를 지운 뒤에 쓰여요.
+          환경 변수 <code>ANTHROPIC_API_KEY</code>의 키를 먼저 사용. 여기 저장한 키는 환경 변수를 지운 뒤에 사용.
         </p>
       )}
       <section>
@@ -145,7 +145,7 @@ export function KeyForm({ info, onChanged, variant = "page" }: Props) {
           </div>
         </div>
         {problem}
-        <p className="hint">Windows 자격 증명 관리자에만 저장하고 파일에는 쓰지 않아요.</p>
+        <p className="hint">Windows 자격 증명 관리자에만 저장. 파일에는 쓰지 않음.</p>
       </section>
       <div className="actions">
         <span className="button-row">
@@ -159,7 +159,7 @@ export function KeyForm({ info, onChanged, variant = "page" }: Props) {
               "저장하는 중…"
             ) : saved ? (
               <>
-                <Icon name="check" size={16} /> 저장했어요
+                <Icon name="check" size={16} /> 저장됨
               </>
             ) : info.api_key ? (
               "키 바꾸기"

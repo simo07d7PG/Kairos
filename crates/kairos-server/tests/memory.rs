@@ -427,7 +427,7 @@ async fn he_corrects_restores_and_forgets_lines_and_the_desk_takes_note() {
     assert_eq!(status, StatusCode::NO_CONTENT);
     let (status, missing) = api(&fixture.app, "DELETE", "/api/memory/lines/P1", None).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
-    assert_eq!(missing["error"], "그 기억이 없어요.");
+    assert_eq!(missing["error"], "해당 기억 없음.");
     let (_, view) = api(&fixture.app, "GET", "/api/memory", None).await;
     assert_eq!(
         (view["on"].as_bool(), view["profile"].as_array().map(Vec::len)),
