@@ -510,8 +510,19 @@ fn line_diff(before: &str, after: &str) -> String {
 mod tests {
     use super::*;
 
-    fn guard() -> CallGuard {
-        call_started().0
+    /// Tests that hold a call share this lock; a test that needs no call in flight takes it
+    /// alone, so a parallel test cannot start one between its check and its scan.
+    static CALLS: std::sync::RwLock<()> = std::sync::RwLock::new(());
+
+    // Fields drop in order: the call ends before the lock is released.
+    struct TestCall {
+        _call: CallGuard,
+        _lock: std::sync::RwLockReadGuard<'static, ()>,
+    }
+
+    fn guard() -> TestCall {
+        let lock = CALLS.read().unwrap_or_else(std::sync::PoisonError::into_inner);
+        TestCall { _call: call_started().0, _lock: lock }
     }
 
     #[test]
@@ -596,7 +607,7 @@ mod tests {
         let file = dir.path().join("config.toml");
         fs::write(&file, "a").expect("write");
         watch(Kind::Config, &file);
-        // Other tests may have tasks running; this only holds without one.
+        let _alone = CALLS.write().unwrap_or_else(std::sync::PoisonError::into_inner);
         if call_running() {
             return;
         }
