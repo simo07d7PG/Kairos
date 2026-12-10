@@ -383,6 +383,39 @@ pub enum TaskEvent {
         saved: bool,
         name: String,
     },
+    /// Next steps Kairos proposes on a card: at a plan review (`review`), as the day's plan at
+    /// his first return (`today`), or because he asked (`asked`). Drawn from the stored items;
+    /// he answers each with 하기, 나중에 or 그만.
+    Suggestions {
+        /// The card's number.
+        #[cfg_attr(test, ts(type = "number"))]
+        id: u64,
+        kind: String,
+        items: Vec<SuggestionView>,
+    },
+    /// He answered one item of a card: `do`, `later` or `stop`.
+    SuggestionAnswered {
+        /// The item.
+        #[cfg_attr(test, ts(type = "number"))]
+        id: u64,
+        #[cfg_attr(test, ts(type = "number"))]
+        card: u64,
+        answer: String,
+    },
+    /// A goal of his: `added`, `updated`, `done` or `dropped` by Kairos (an added one is shown
+    /// with a way to take it back), `cancelled` or `closed` by him, or `ended` (its week is over).
+    Goal {
+        #[cfg_attr(test, ts(type = "number"))]
+        id: u64,
+        action: String,
+        text: String,
+        /// `week` or `ongoing`.
+        horizon: String,
+        /// A week goal's last day, `YYYY-MM-DD`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(test, ts(optional = nullable))]
+        until: Option<String>,
+    },
     /// Onboarding: "대표님에 대해 이해한 내용", the profile as it stands, each line to confirm or correct,
     /// and what Kairos cannot see yet.
     Review {
@@ -417,6 +450,33 @@ pub enum TaskEvent {
         #[cfg_attr(test, ts(optional = nullable))]
         undo: Option<UndoRef>,
     },
+}
+
+/// One proposed next step, as its card shows it.
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SuggestionView {
+    #[cfg_attr(test, ts(type = "number"))]
+    pub id: u64,
+    pub title: String,
+    pub why: String,
+    /// What Kairos does on 하기.
+    pub action: String,
+    /// Offered once more after he said 나중에.
+    #[serde(default)]
+    pub again: bool,
+}
+
+impl From<&kairos_core::proactive::suggestions::Suggestion> for SuggestionView {
+    fn from(item: &kairos_core::proactive::suggestions::Suggestion) -> Self {
+        Self {
+            id: item.id,
+            title: item.title.clone(),
+            why: item.why.clone(),
+            action: item.action.clone(),
+            again: item.again_of.is_some(),
+        }
+    }
 }
 
 /// A profile line as the onboarding review shows it.

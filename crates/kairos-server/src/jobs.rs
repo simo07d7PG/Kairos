@@ -237,6 +237,8 @@ pub struct TaskManager {
     scheduler: tokio::sync::Mutex<()>,
     /// What may interrupt the owner, and how often it did today.
     reach: Reach,
+    /// Plan reviews: their settings and what they did today.
+    pub(crate) initiative: crate::initiative::Initiative,
     /// One job is started at a time.
     lane: Mutex<()>,
     /// One consolidation at a time.
@@ -275,6 +277,7 @@ impl TaskManager {
         let promises = kairos_core::proactive::followups::FollowUpStore::new(&dirs.root);
         promises.migrate(toolbox.clock.now_utc(), &toolbox.clock.zone());
         let reach = Reach::new(&dirs.root);
+        let initiative = crate::initiative::Initiative::new(&dirs.root);
         let toolbox = Toolbox { jobs: true, followups: true, ..toolbox };
         let manager = Self {
             settings: RwLock::new(Arc::new(settings)),
@@ -298,6 +301,7 @@ impl TaskManager {
             closing: watch::channel(false).0,
             scheduler: tokio::sync::Mutex::new(()),
             reach,
+            initiative,
             lane: Mutex::new(()),
             consolidation: tokio::sync::Mutex::new(()),
             onboarding: Mutex::new(()),
@@ -518,6 +522,7 @@ impl TaskManager {
     #[must_use]
     pub fn with_config(self, config: Config, path: PathBuf) -> Self {
         security::register(&self.dirs, Some(&path));
+        self.initiative.set_config(config.initiative.clone());
         *self.config.lock().unwrap_or_else(PoisonError::into_inner) =
             Some(ConfigState { path, saved: config.clone(), running: config });
         self
@@ -591,6 +596,7 @@ impl TaskManager {
             Arc::new(Settings::from_config(&running));
         self.rebuild_toolbox(&running);
         self.activity.set_settings(running.notifications.clone());
+        self.initiative.set_config(running.initiative.clone());
         state.saved = saved;
         state.running = running;
         if model_changed {
@@ -977,6 +983,7 @@ impl TaskManager {
                 clip(&card.text, 200)
             ));
         }
+        lines.extend(self.goal_lines());
         let now = self.toolbox().clock.now_utc();
         for item in self.followups().active() {
             let what = clip(&item.what, 160);

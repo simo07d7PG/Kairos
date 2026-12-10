@@ -1,8 +1,10 @@
 //! What wakes the desk: `wake.jsonl` in the data directory, one consumer.
 //!
 //! An owner's message, a job's report, an answered card, a promise that came due, a change a
-//! promise's probe saw, his first presence of the day, a step of the first run, a note. Each is written before anything acts on it and marked done only after
-//! the desk has handled it, so a wake survives a restart and is handled once.
+//! promise's probe saw, his first presence of the day, a step of the first run, a note, a plan
+//! review at his set hours, a proposed step he accepted. Each is written before anything acts on
+//! it and marked done only after the desk has handled it, so a wake survives a restart and is
+//! handled once.
 
 use std::{
     collections::VecDeque,
@@ -56,6 +58,23 @@ pub enum WakeKind {
     Onboarding { text: String },
     /// Something the desk should know, without a turn (his change on the 기억 screen).
     Noted { text: String },
+    /// A plan review at one of his set hours (`slot`, `YYYY-MM-DD HH:MM`), or the day's plan at
+    /// his first return (`today`).
+    Review {
+        slot: String,
+        #[serde(default)]
+        today: bool,
+    },
+    /// He pressed 하기 on a proposed step: the desk does it, on his word.
+    Accepted {
+        /// `S-4`.
+        suggestion: String,
+        title: String,
+        action: String,
+        /// Proposed after the session read outside content.
+        #[serde(default)]
+        outside: bool,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

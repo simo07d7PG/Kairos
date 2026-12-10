@@ -259,6 +259,7 @@ impl TaskManager {
         self.expire_due();
         self.sweep_erased();
         if !self.followups_trusted() {
+            self.review_tick(now);
             return;
         }
         let quiet = self.quiet_at(now);
@@ -294,6 +295,7 @@ impl TaskManager {
                 self.run_probe(&store, &item, now).await;
             }
         }
+        self.review_tick(now);
     }
 
     /// A promise's time came: recorded as handled first, then drawn with the time it was set

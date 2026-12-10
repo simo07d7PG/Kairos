@@ -4,7 +4,7 @@
 
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { particle, useAddress } from "./address";
-import { AuthError, api } from "./api";
+import { AuthError, api, type SuggestionAnswer } from "./api";
 import { SentAttachments } from "./Attachments";
 import { AutoApprovedLine, CardHead, type Tone } from "./Cards";
 import { ChangeActions } from "./ChangeActions";
@@ -47,7 +47,7 @@ import { UndoBar } from "./Undo";
 export const THREAD = "thread";
 
 /** Tools that have their own message, so they are not listed as steps. */
-const CARD_TOOLS: ReadonlySet<string> = new Set(["ask_user", "update_plan", "report"]);
+const CARD_TOOLS: ReadonlySet<string> = new Set(["ask_user", "update_plan", "report", "propose"]);
 
 export interface ThreadActions {
   approve: (id: number, approved: boolean, choice?: { grant?: boolean; remember?: Remember }) => void;
@@ -74,6 +74,10 @@ export interface ThreadActions {
   answerProposal: (id: number, accept: boolean) => void;
   /** [저장] or not on a skill drafted after a long job. */
   answerSkillDraft: (id: number, save: boolean) => void;
+  /** 하기, 나중에 or 그만 on one proposed step. */
+  answerSuggestion: (id: number, answer: SuggestionAnswer) => void;
+  /** He takes back a goal Kairos kept (취소 on "목표로 둠"). */
+  cancelGoal: (id: number) => void;
   /** Opens the 기억 tab, to correct a line. */
   openMemory: () => void;
   /** Opens 설정 › 연결. */
@@ -345,6 +349,20 @@ export function Thread({
         nodes.push(
           <Slot key={message.key}>
             <ProposalCard message={message} onAnswer={(accept) => actions.answerProposal(message.id, accept)} />
+          </Slot>,
+        );
+        break;
+      case "suggestions":
+        nodes.push(
+          <Slot key={message.key}>
+            <SuggestionsCard message={message} onAnswer={actions.answerSuggestion} />
+          </Slot>,
+        );
+        break;
+      case "goal":
+        nodes.push(
+          <Slot key={message.key}>
+            <GoalMessage message={message} onCancel={() => actions.cancelGoal(message.id)} />
           </Slot>,
         );
         break;
@@ -741,6 +759,131 @@ function ProposalCard({ message, onAnswer }: { message: Extract<Message, { kind:
   );
 }
 
+const SUGGESTION_ANSWER: Record<string, string> = {
+  do: "진행함",
+  later: "다음 검토 때 다시",
+  stop: "다시 제안 안 함",
+};
+
+const SUGGESTION_SHORT: Record<string, string> = { do: "하기", later: "나중에", stop: "그만" };
+
+/** Next steps Kairos proposes (at a plan review, or the day's plan at his first return): each
+ *  with 하기, 나중에 or 그만. Answered in full, it folds into one line. */
+function SuggestionsCard({ message, onAnswer }: { message: Extract<Message, { kind: "suggestions" }>; onAnswer: (id: number, answer: SuggestionAnswer) => void }) {
+  const [shown, setShown] = useState<number | null>(null);
+  const head = message.plan ? "오늘 계획" : "다음 할 일 제안";
+  const open = message.items.filter((item) => item.answer === null).length;
+  if (open === 0) {
+    return (
+      <p className="k-jobline">
+        <Icon name="list" size={16} />
+        <span>
+          {head}: {message.items.map((item) => `‘${headline(item.title, 24)}’ ${SUGGESTION_SHORT[item.answer ?? ""] ?? ""}`).join(" · ")}
+        </span>
+        <time className="num">{clock(message.at)}</time>
+      </p>
+    );
+  }
+  return (
+    <div className="k-card k-ask is-proposal k-suggest" role="group" aria-label={head}>
+      <CardHead chip="제안" tone="turn" title={head} sub={`${message.items.length}건`} at={message.at} />
+      <ol className="k-suggest-list">
+        {message.items.map((item) => (
+          <li key={item.id} className={`k-suggest-item ${item.answer ? "is-answered" : ""}`}>
+            <p className="k-suggest-title">
+              {item.title}
+              {item.again && <span className="k-suggest-again">다시 제안</span>}
+            </p>
+            {item.why && <p className="k-meta">{item.why}</p>}
+            {item.answer ? (
+              <p className="k-suggest-answer">{SUGGESTION_ANSWER[item.answer] ?? item.answer}</p>
+            ) : (
+              <>
+                {shown === item.id && <p className="k-suggest-action">{item.action}</p>}
+                <div className="k-acts">
+                  <button type="button" className="k-btn is-small is-primary" onClick={() => onAnswer(item.id, "do")}>
+                    하기
+                  </button>
+                  <button type="button" className="k-btn is-small" onClick={() => onAnswer(item.id, "later")}>
+                    나중에
+                  </button>
+                  <button type="button" className="k-btn is-small" onClick={() => onAnswer(item.id, "stop")} title="이런 제안은 다시 하지 않음">
+                    그만
+                  </button>
+                  <button
+                    type="button"
+                    className="k-link"
+                    aria-expanded={shown === item.id}
+                    onClick={() => setShown((current) => (current === item.id ? null : item.id))}
+                  >
+                    {shown === item.id ? "접기" : "할 일 보기"}
+                  </button>
+                </div>
+              </>
+            )}
+          </li>
+        ))}
+      </ol>
+    </div>
+  );
+}
+
+/** When a goal is for: "이번 주 · 11월 29일까지" or "계속". */
+function goalSpan(horizon: string, until: string | null): string {
+  if (horizon !== "week") return "계속";
+  const day = until ? /^\d{4}-(\d{2})-(\d{2})$/.exec(until) : null;
+  return day ? `이번 주 · ${Number(day[1])}월 ${Number(day[2])}일까지` : "이번 주";
+}
+
+/** "목표로 둠": a goal Kairos kept, with 취소 while it stands; every other change in one line. */
+function GoalMessage({ message, onCancel }: { message: Extract<Message, { kind: "goal" }>; onCancel: () => void }) {
+  const [confirm, setConfirm] = useState(false);
+  if (message.action === "added" && message.by === "kairos") {
+    return (
+      <div className={`k-card k-promise is-memory ${message.closed ? "is-past" : ""}`} aria-label="목표">
+        <CardHead chip="목표" title={message.text} sub={goalSpan(message.horizon, message.until)} at={message.at} />
+        <p className="k-meta">정해 둔 시간에 이 목표에 맞는 다음 할 일 제안.</p>
+        <div className="k-acts">
+          {message.closed ? (
+            <span className="k-meta">끝난 목표</span>
+          ) : confirm ? (
+            <span className="k-promise-acts">
+              <button type="button" className="k-btn is-small is-armed" onClick={onCancel}>
+                목표에서 빼기
+              </button>
+              <button type="button" className="k-link" onClick={() => setConfirm(false)}>
+                두기
+              </button>
+            </span>
+          ) : (
+            <button type="button" className="k-link" onClick={() => setConfirm(true)}>
+              취소
+            </button>
+          )}
+        </div>
+      </div>
+    );
+  }
+  const line: Record<string, string> = {
+    added: "목표 추가",
+    updated: "목표 수정",
+    done: "목표 달성",
+    dropped: "목표 접음",
+    cancelled: "목표 취소",
+    closed: "목표 끝냄",
+    ended: "목표 기간 끝남",
+  };
+  return (
+    <p className="k-jobline">
+      <Icon name="star" size={16} />
+      <span>
+        {line[message.action] ?? "목표 바뀜"}: ‘{message.text}’
+      </span>
+      <time className="num">{clock(message.at)}</time>
+    </p>
+  );
+}
+
 /** A skill drafted after a long job: nothing is kept until he presses 저장. */
 function SkillDraftCard({ message, onAnswer }: { message: Extract<Message, { kind: "skill" }>; onAnswer: (save: boolean) => void }) {
   const [open, setOpen] = useState(false);
@@ -988,7 +1131,7 @@ function DeskMessage({
     (item) =>
       (item.kind === "text" && item.text.trim()) ||
       item.kind === "files" ||
-      item.kind === "tool" ||
+      (item.kind === "tool" && !CARD_TOOLS.has(item.name)) ||
       (item.kind === "result" && item.status !== "completed" && item.status !== "needs_confirmation"),
   );
   if (!said && !live) return null;

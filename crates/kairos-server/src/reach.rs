@@ -4,10 +4,10 @@
 //! `now` (a toast while he is at the PC), `digest` (held for his next return) or `log` (the
 //! thread only). Cards and due promises are `now`; a probe's message is `now` at most three
 //! times a day, and never while an earlier one of the same promise waits for his reply; what
-//! Kairos says when he returns is `log`. The notification settings and quiet hours (`notify.rs`)
-//! hold the rest back, and promises and probes wait out quiet hours before they wake the model
-//! at all. Nothing reaches him while he is away, so a `now` message then waits for his return
-//! like a `digest`.
+//! Kairos says when he returns is `log`. A plan review's card is `now` within the same share.
+//! The notification settings and quiet hours (`notify.rs`) hold the rest back, and promises and
+//! probes wait out quiet hours before they wake the model at all. Nothing reaches him while he
+//! is away, so a `now` message then waits for his return like a `digest`.
 
 use std::{
     fs,
@@ -40,6 +40,8 @@ pub enum Cause {
     Promise,
     /// A promise's probe saw a change: `now` within the day's share.
     Probe { id: u64 },
+    /// A plan review put a card out: `now` within the day's share.
+    Review,
 }
 
 /// A message held for his return.
@@ -114,6 +116,16 @@ impl Reach {
             ledger.unsolicited += 1;
             true
         })
+    }
+
+    /// Whether the day's share of unsolicited messages has room left on `day`.
+    pub fn unsolicited_left(&self, day: &str) -> bool {
+        let _held = self.lock.lock().unwrap_or_else(PoisonError::into_inner);
+        let ledger: Ledger = fs::read_to_string(&self.path)
+            .ok()
+            .and_then(|text| serde_json::from_str(&text).ok())
+            .unwrap_or_default();
+        ledger.day != day || ledger.unsolicited < MAX_UNSOLICITED
     }
 
     /// Keeps a message for his return.
@@ -200,6 +212,16 @@ impl TaskManager {
                     return;
                 }
                 let _ = store.spoke(id, mark);
+                self.interrupt(text);
+            }
+            Cause::Review => {
+                let day = now.with_timezone(&self.toolbox().clock.zone()).format("%Y-%m-%d");
+                if self.owner_away() || !self.reach().take_unsolicited(&day.to_string()) {
+                    // The card is in the thread; it waits for his return instead of interrupting.
+                    self.reach().hold(&now.to_rfc3339(), text);
+                    tracing::info!("a plan review's card is held for the owner's return");
+                    return;
+                }
                 self.interrupt(text);
             }
         }

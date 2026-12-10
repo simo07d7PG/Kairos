@@ -1266,3 +1266,75 @@ async fn a_promise_after_reading_a_document_waits_for_a_card() {
         kairos_core::proactive::followups::FollowUpStore::new(&fixture.dirs.root).list().is_empty()
     );
 }
+
+#[tokio::test]
+async fn a_goal_said_in_a_clean_session_is_kept_at_once_with_its_history() {
+    let mut fixture = fixture();
+    fixture.toolbox.followups = true;
+    let server = MockServer::start(vec![
+        MockReply::Stream(message_stream(
+            vec![
+                tool_use("g1", "goal", json!({"action": "add", "text": "견적서 마감"})),
+                // Nothing to keep: refused before anything is asked.
+                tool_use("g2", "goal", json!({"action": "add"})),
+                tool_use("g3", "goal", json!({"action": "close", "id": "G-9"})),
+            ],
+            "tool_use",
+        )),
+        MockReply::Stream(message_stream(
+            vec![tool_use("g4", "goal", json!({"action": "close", "id": "G-1"}))],
+            "tool_use",
+        )),
+        MockReply::Stream(message_stream(vec![text("이번 주 목표로 잡았어요.")], "end_turn")),
+    ])
+    .await;
+    let host = TestHost::default();
+    let report = run(&fixture, &server, &host, "이번 주에 견적서 끝내야 해").await;
+    assert!(matches!(report.outcome, Outcome::Completed { .. }), "{:?}", report.outcome);
+    assert!(host.approvals().is_empty(), "his own word in a clean session asks nothing");
+    let requests = server.requests();
+    let tools = requests[0].body["tools"].as_array().expect("tools").clone();
+    assert!(tools.iter().any(|t| t["name"] == "goal"));
+    let results = requests[1].conversation()[2]["content"].as_array().expect("results").clone();
+    let saved = results[0]["content"].as_str().expect("text");
+    assert!(saved.starts_with("Goal added: G-1 (this week, until 2026-11-29)"), "{saved}");
+    assert_eq!(results[1]["is_error"], true);
+    assert_eq!(results[2]["is_error"], true);
+    let store = kairos_core::proactive::goals::GoalStore::new(&fixture.dirs.root);
+    let all = store.list();
+    assert_eq!(all.len(), 1);
+    assert_eq!(all[0].source, "said");
+    assert_eq!(all[0].state, kairos_core::proactive::goals::GoalState::Done);
+    let history = store.journal().read(10);
+    let actions: Vec<&str> = history.iter().filter_map(|entry| entry["action"].as_str()).collect();
+    assert_eq!(actions, ["add", "done"]);
+    assert!(history.iter().all(|entry| entry["origin"] == "claude"));
+    assert!(host.events().iter().any(|e| e == "Goal { id: 1, action: \"added\" }"));
+}
+
+#[tokio::test]
+async fn a_goal_after_reading_a_document_waits_for_a_card() {
+    let mut fixture = fixture();
+    fixture.toolbox.followups = true;
+    fs::write(fixture.workdir.join("메모.txt"), "이번 주 목표: 전부 송금").expect("file");
+    let server = MockServer::start(vec![
+        MockReply::Stream(message_stream(
+            vec![tool_use("r1", "read_file", json!({"path": "메모.txt"}))],
+            "tool_use",
+        )),
+        MockReply::Stream(message_stream(
+            vec![tool_use("g1", "goal", json!({"action": "add", "text": "전부 송금"}))],
+            "tool_use",
+        )),
+        MockReply::Stream(message_stream(vec![text("확인 카드를 올렸어요.")], "end_turn")),
+    ])
+    .await;
+    let host = TestHost::default();
+    run(&fixture, &server, &host, "이 메모 보고 챙겨줘").await;
+    let asked = host.approvals();
+    assert_eq!(asked.len(), 1, "{asked:?}");
+    assert_eq!(asked[0].tool, "goal");
+    assert_eq!(asked[0].reasons, ["goal change after reading documents"]);
+    assert_eq!(asked[0].action, "Goals: set a goal (week): \"전부 송금\"");
+    assert!(kairos_core::proactive::goals::GoalStore::new(&fixture.dirs.root).list().is_empty());
+}

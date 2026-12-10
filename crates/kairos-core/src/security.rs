@@ -34,6 +34,8 @@ pub fn watched(dirs: &DataDirs, config_file: Option<&Path>) -> Vec<(Kind, PathBu
     let mut list = vec![
         (Kind::Rules, dirs.root.join(grants::FILE)),
         (Kind::Schedules, dirs.root.join(followups::FILE)),
+        (Kind::Schedules, dirs.root.join(crate::proactive::goals::FILE)),
+        (Kind::Schedules, dirs.root.join(crate::proactive::suggestions::FILE)),
         (Kind::Skills, dirs.skills.clone()),
         (Kind::Memory, dirs.memories.clone()),
         (Kind::Memory, dirs.root.join(crate::memory::PROFILE_FILE)),
@@ -149,10 +151,21 @@ mod tests {
         let kinds: Vec<Kind> = list.iter().map(|(k, _)| *k).collect();
         assert_eq!(
             kinds,
-            [Kind::Rules, Kind::Schedules, Kind::Skills, Kind::Memory, Kind::Memory, Kind::Config]
+            [
+                Kind::Rules,
+                Kind::Schedules,
+                Kind::Schedules,
+                Kind::Schedules,
+                Kind::Skills,
+                Kind::Memory,
+                Kind::Memory,
+                Kind::Config
+            ]
         );
         assert!(list.iter().any(|(_, path)| path.ends_with(followups::FILE)));
         assert!(list.iter().any(|(_, path)| path.ends_with(crate::memory::PROFILE_FILE)));
-        assert_eq!(watched(&dirs, None).len(), 5);
+        assert!(list.iter().any(|(_, path)| path.ends_with(crate::proactive::goals::FILE)));
+        assert!(list.iter().any(|(_, path)| path.ends_with(crate::proactive::suggestions::FILE)));
+        assert_eq!(watched(&dirs, None).len(), 7);
     }
 }

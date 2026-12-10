@@ -17,10 +17,12 @@ import type {
   FollowUpPatch,
   FollowUpsView,
   FollowUpView,
+  GoalView,
   GrantsView,
   HeldView,
   HistoryItem,
   Info,
+  InitiativeView,
   JournalEntryView,
   LineView,
   MemoryView,
@@ -66,6 +68,9 @@ import type {
 // local storage: that lives on disk, where a command run on this computer could read it.
 const TOKEN_KEY = "kairos.token";
 const GUARD_KEY = "kairos.guard";
+
+/** His answer to one proposed step: 하기, 나중에, 그만. */
+export type SuggestionAnswer = "do" | "later" | "stop";
 
 export class AuthError extends Error {}
 
@@ -265,6 +270,12 @@ export const api = {
     request<LineView>("POST", `/api/memory/lines/${encodeURIComponent(id)}/restore`, { version }),
   answerProposal: (id: number, accept: boolean) => request<void>("POST", `/api/memory/proposals/${id}`, { accept }),
   answerSkillDraft: (id: number, save: boolean) => request<void>("POST", `/api/skill-drafts/${id}`, { save }),
+  /** 하기, 나중에 or 그만 on one item of a card of proposed steps. */
+  answerSuggestion: (id: number, answer: SuggestionAnswer) => request<void>("POST", `/api/suggestions/${id}`, { answer }),
+  /** His goals and what plan reviews did today. */
+  initiative: () => request<InitiativeView>("GET", "/api/initiative"),
+  /** Takes back a goal Kairos kept (`cancelled`), or ends one (`done`, `dropped`). */
+  closeGoal: (id: number, outcome: "cancelled" | "done" | "dropped") => request<GoalView>("POST", `/api/goals/${id}/close`, { outcome }),
   journal: (day: string) => request<JournalEntryView[]>("GET", `/api/journal?day=${encodeURIComponent(day)}`),
   /** The first run on a fresh data directory. */
   onboarding: () => request<OnboardingView>("GET", "/api/onboarding"),

@@ -272,6 +272,12 @@ pub enum AgentEvent<'a> {
     Promise {
         id: u64,
     },
+    /// A goal was set (`added`, shown with a way to take it back), `updated` or closed (`done`,
+    /// `dropped`) with `goal`.
+    Goal {
+        id: u64,
+        action: &'a str,
+    },
     /// A line was kept with `remember` (`added` or `replaced`): the owner is shown it with a way
     /// to take it back.
     Remembered {
@@ -354,6 +360,17 @@ pub trait Host: Sync {
     fn erase_plan(&self, _input: &Value) -> Result<(String, Value), String> {
         Err("Not available here: only the desk of the Kairos app erases conversation history."
             .to_owned())
+    }
+
+    /// `propose`: keeps a card of next steps (checked) and draws it for the owner. `outside`
+    /// says the session read content he did not write. Returns what the model is told. Only
+    /// the desk's host can.
+    fn propose(
+        &self,
+        _items: &[crate::proactive::suggestions::NewSuggestion],
+        _outside: bool,
+    ) -> Result<String, String> {
+        Err("Not available here: only the desk proposes next steps to the owner.".to_owned())
     }
 
     /// An outward act that grant `grant` covered has run; the host keeps a record of it.

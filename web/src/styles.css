@@ -4728,6 +4728,72 @@ table {
   gap: 8px;
 }
 
+/* Proposed next steps: one item a row, a hairline between, the answer in place of the buttons */
+.k-suggest-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.k-suggest-item {
+  padding: 12px 0;
+  border-top: 1px solid var(--line);
+}
+
+.k-suggest-item:first-child {
+  padding-top: 0;
+  border-top: 0;
+}
+
+.k-suggest-item:last-child {
+  padding-bottom: 0;
+}
+
+.k-suggest-title {
+  margin: 0;
+  font: var(--text-callout);
+  font-weight: 600;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
+.k-suggest .k-suggest-item .k-meta {
+  margin-top: 2px;
+}
+
+.k-suggest-item.is-answered .k-suggest-title {
+  color: var(--ink-2);
+  font-weight: 400;
+}
+
+.k-suggest-again {
+  margin-left: 8px;
+  font: var(--text-footnote);
+  font-weight: 400;
+  color: var(--ink-3);
+}
+
+.k-suggest-action {
+  margin: 8px 0 0;
+  padding: 8px 12px;
+  border-radius: var(--r-s);
+  background: var(--code-bg);
+  font: var(--text-footnote);
+  color: var(--ink-2);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.k-suggest-item .k-acts {
+  margin-top: 8px;
+}
+
+.k-suggest-answer {
+  margin: 4px 0 0;
+  font: var(--text-footnote);
+  color: var(--ink-3);
+}
+
 /* Onboarding in the thread: what Kairos understood, and connections it offers */
 .k-review,
 .k-review-blind {
@@ -6482,4 +6548,31 @@ button.is-saved .icon {
   .k-composer:focus-within {
     outline-color: Highlight;
   }
+}
+
+/* 먼저 제안: review hours in a row, goals with their two ends */
+.k-times .k-time {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.k-goalrow-main {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.k-goalrow-main .setting-label {
+  overflow-wrap: anywhere;
+}
+
+.k-goalrow-main small {
+  font: var(--text-footnote);
+  color: var(--ink-3);
+}
+
+.k-goalrow-acts {
+  display: inline-flex;
+  gap: 8px;
 }

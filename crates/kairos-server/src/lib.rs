@@ -30,6 +30,7 @@ mod events;
 mod followups;
 mod hands_api;
 mod host;
+mod initiative;
 mod jobs;
 mod keys;
 mod manage;
@@ -299,6 +300,9 @@ pub fn router(state: AppState) -> Router {
         .route("/memory/lines/{id}/restore", post(memory_api::restore_line))
         .route("/memory/proposals/{id}", post(consolidate::answer))
         .route("/skill-drafts/{id}", post(skill_drafts::answer))
+        .route("/suggestions/{id}", post(initiative::answer))
+        .route("/initiative", get(initiative::view))
+        .route("/goals/{id}/close", post(initiative::close_goal))
         .route("/journal", get(memory_api::journal_day))
         .route("/onboarding", get(onboarding::view))
         .route("/onboarding/start", post(onboarding::start))

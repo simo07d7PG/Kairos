@@ -66,6 +66,16 @@ export type ReportView = { status: ReportState, did: string, evidence: Array<str
 
 export type ReviewLine = { id: string, section: string, text: string, source: string, };
 
+export type SuggestionView = { id: number, title: string, why: string, 
+/**
+ * What Kairos does on 하기.
+ */
+action: string, 
+/**
+ * Offered once more after he said 나중에.
+ */
+again: boolean, };
+
 export type TaskEvent = { "type": "turn_started", turn: number, } | { "type": "block_started", kind: string, } | { "type": "text", text: string, } | { "type": "thinking", text: string, } | { "type": "retrying", attempt: number, } | { "type": "tool_started", name: string, summary: string, } | { "type": "tool_finished", ok: boolean, output: string, } | { "type": "turn_finished", cost_usd: number, } | { "type": "server_tool", name: string, } | { "type": "waiting", reason: string, } | { "type": "approval_requested", id: number, action: string, 
 /**
  * Why it asks; `checkpoint` for the question whether to go on spending.
@@ -211,7 +221,23 @@ turns: number,
 /**
  * A skill of that name exists and would be replaced (its history keeps it).
  */
-replaces: boolean, } | { "type": "skill_draft_resolved", id: number, saved: boolean, name: string, } | { "type": "review", lines: Array<ReviewLine>, cannot_see: Array<string>, } | { "type": "offer", kind: string, } | { "type": "job", job: string, title: string, state: string, } | { "type": "finished", status: Status, message: string, answer: string | null, transcript: string | null, 
+replaces: boolean, } | { "type": "skill_draft_resolved", id: number, saved: boolean, name: string, } | { "type": "suggestions", 
+/**
+ * The card's number.
+ */
+id: number, kind: string, items: Array<SuggestionView>, } | { "type": "suggestion_answered", 
+/**
+ * The item.
+ */
+id: number, card: number, answer: string, } | { "type": "goal", id: number, action: string, text: string, 
+/**
+ * `week` or `ongoing`.
+ */
+horizon: string, 
+/**
+ * A week goal's last day, `YYYY-MM-DD`.
+ */
+until?: string | null, } | { "type": "review", lines: Array<ReviewLine>, cannot_see: Array<string>, } | { "type": "offer", kind: string, } | { "type": "job", job: string, title: string, state: string, } | { "type": "finished", status: Status, message: string, answer: string | null, transcript: string | null, 
 /**
  * What the run reported about its work, with what the checks found.
  */
@@ -999,11 +1025,13 @@ export type ConfigField = {
  */
 key: string, 
 /**
- * `model`, `budget`, `tools`, `policy`, `security`, `advanced`, `app`, `voice` or `notifications`.
+ * `model`, `budget`, `tools`, `policy`, `security`, `advanced`, `app`, `voice`,
+ * `notifications` or `initiative`.
  */
 group: string, 
 /**
- * `text`, `model`, `choice`, `int`, `float`, `bool`, `multi`, `list`, `path`, `shortcut`, `hours` or `url`.
+ * `text`, `model`, `choice`, `int`, `float`, `bool`, `multi`, `list`, `path`, `shortcut`,
+ * `hours`, `times` or `url`.
  */
 kind: string, 
 /**
@@ -1418,3 +1446,41 @@ export type ResolveBody = {
  * `keep` or `restore`.
  */
 action: string, };
+
+export type SuggestionBody = { 
+/**
+ * `do`, `later` or `stop`.
+ */
+answer: string, };
+
+export type GoalCloseBody = { 
+/**
+ * `cancelled` (take back), `done` or `dropped`.
+ */
+outcome: string, };
+
+export type GoalView = { id: number, text: string, 
+/**
+ * `week` or `ongoing`.
+ */
+horizon: string, until?: string | null, created_at: string, };
+
+export type SkipView = { at: string, slot: string, 
+/**
+ * `quiet`, `cap`, `share` or `recent`.
+ */
+reason: string, };
+
+export type InitiativeView = { 
+/**
+ * His active goals, oldest first.
+ */
+goals: Array<GoalView>, 
+/**
+ * What reviews cost today (USD).
+ */
+spent_usd: number, 
+/**
+ * The newest skips, newest first.
+ */
+skipped: Array<SkipView>, last_review?: string | null, };

@@ -49,7 +49,9 @@ pub(crate) fn task_event(event: AgentEvent<'_>) -> Option<TaskEvent> {
         AgentEvent::Screenshot { .. } => return None,
         AgentEvent::Plan { steps } => TaskEvent::Plan { steps: plan_of(steps) },
         // Drawn by the host from the stored promise or line.
-        AgentEvent::Promise { .. } | AgentEvent::Remembered { .. } => return None,
+        AgentEvent::Promise { .. } | AgentEvent::Remembered { .. } | AgentEvent::Goal { .. } => {
+            return None;
+        }
         AgentEvent::Tamper { id, kind, files, can_restore } => {
             TaskEvent::Tamper { id, kind: kind.to_owned(), files: files.to_vec(), can_restore }
         }
@@ -270,6 +272,10 @@ impl Host for JobHost {
             self.manager.draw_remembered(Speaker::Job, Some(&self.job_id()), id, action, None);
             return;
         }
+        if let AgentEvent::Goal { id, action } = event {
+            self.manager.draw_goal(Speaker::Job, Some(&self.job_id()), id, action);
+            return;
+        }
         if let AgentEvent::Screenshot { file, dropped, .. } = event {
             self.record(TaskEvent::Screenshot { file: file.to_owned() });
             if dropped > 0 {
@@ -438,6 +444,10 @@ impl Host for DeskHost {
             self.manager.draw_remembered(Speaker::Desk, None, id, action, None);
             return;
         }
+        if let AgentEvent::Goal { id, action } = event {
+            self.manager.draw_goal(Speaker::Desk, None, id, action);
+            return;
+        }
         // What this request carried is what the conversation holds now (the context line).
         let request = match &event {
             AgentEvent::TurnFinished { usage, .. } => Some(
@@ -551,6 +561,14 @@ impl Host for DeskHost {
 
     fn erase_plan(&self, input: &Value) -> Result<(String, Value), String> {
         self.manager.erase_plan_for_card(input)
+    }
+
+    fn propose(
+        &self,
+        items: &[kairos_core::proactive::suggestions::NewSuggestion],
+        outside: bool,
+    ) -> Result<String, String> {
+        self.manager.propose_card(items, outside)
     }
 
     fn tell_job(&self) -> Result<String, String> {

@@ -34,6 +34,8 @@ enum Kind {
     Shortcut,
     /// Quiet hours as `22:00-08:00`; empty means none.
     Hours,
+    /// Times of day as `09:00`, at most a few; an empty list turns the feature off.
+    Times,
 }
 
 struct Field {
@@ -109,6 +111,9 @@ const FIELDS: &[Field] = &[
     field("notifications.quiet_hours", "notifications", Kind::Hours, false),
     field("notifications.quiet_allow_asks", "notifications", Kind::Bool, false),
     field("notifications.proactive", "notifications", Kind::Bool, false),
+    field("initiative.enabled", "initiative", Kind::Bool, false),
+    field("initiative.review_times", "initiative", Kind::Times, false),
+    field("initiative.daily_usd", "initiative", Kind::Float, false),
 ];
 
 /// A setting as the UI shows it.
@@ -117,9 +122,11 @@ const FIELDS: &[Field] = &[
 pub struct ConfigField {
     /// `section.name`, as in the config file.
     pub key: String,
-    /// `model`, `budget`, `tools`, `policy`, `security`, `advanced`, `app`, `voice` or `notifications`.
+    /// `model`, `budget`, `tools`, `policy`, `security`, `advanced`, `app`, `voice`,
+    /// `notifications` or `initiative`.
     pub group: String,
-    /// `text`, `model`, `choice`, `int`, `float`, `bool`, `multi`, `list`, `path`, `shortcut`, `hours` or `url`.
+    /// `text`, `model`, `choice`, `int`, `float`, `bool`, `multi`, `list`, `path`, `shortcut`,
+    /// `hours`, `times` or `url`.
     pub kind: String,
     /// The allowed values of a `choice` or `multi`.
     pub options: Vec<String>,
@@ -251,6 +258,7 @@ pub fn view(state: &ConfigState) -> ConfigView {
                 Kind::Path => ("path", Vec::new(), None, None),
                 Kind::Shortcut => ("shortcut", Vec::new(), None, None),
                 Kind::Hours => ("hours", Vec::new(), None, None),
+                Kind::Times => ("times", Vec::new(), None, None),
             };
             ConfigField {
                 key: def.key.to_owned(),
@@ -447,11 +455,37 @@ fn check(def: &Field, value: &Value) -> Result<Option<Value>, String> {
                 Err(_) => bad(HOURS_HELP),
             }
         }
+        Kind::Times => {
+            let Some(items) = value.as_array() else { return bad("목록 형식 필요.") };
+            let mut times = Vec::new();
+            for item in items {
+                let text = item.as_str().map(str::trim).unwrap_or_default();
+                if text.is_empty() {
+                    continue;
+                }
+                let Some(time) = kairos_core::config::parse_review_time(text) else {
+                    return bad(TIMES_HELP);
+                };
+                times.push(time);
+            }
+            times.sort();
+            times.dedup();
+            if times.len() > kairos_core::config::MAX_REVIEW_TIMES {
+                return Err(format!(
+                    "시간은 {}개까지 입력 가능.",
+                    kairos_core::config::MAX_REVIEW_TIMES
+                ));
+            }
+            // Empty is kept as empty: it turns the reviews off, which is not the default.
+            let times: Vec<String> = times.iter().map(|t| t.format("%H:%M").to_string()).collect();
+            Ok(Some(json!(times)))
+        }
     }
 }
 
 const SHORTCUT_HELP: &str = "단축키 형식이 올바르지 않음. Ctrl, Alt, Shift, Win 중 하나 이상과 키 하나를 함께 입력 (예: Ctrl+Alt+Space). Esc는 사용 불가.";
 const HOURS_HELP: &str = "시간은 시작-끝 형식으로 입력 (예: 22:00-08:00). 시작과 끝은 달라야 함.";
+const TIMES_HELP: &str = "시간은 시:분 형식으로 입력 (예: 09:00).";
 
 /// Korean message for a problem `Config::issues` found.
 fn issue_message(key: &str, english: &str) -> String {
@@ -469,7 +503,10 @@ fn issue_message(key: &str, english: &str) -> String {
         "budget.per_task_usd" if english.contains("must not exceed") => {
             "한 일 한도는 하루 한도보다 클 수 없음.".to_owned()
         }
-        "budget.daily_usd" | "budget.per_task_usd" => "0보다 큰 숫자 입력 필요.".to_owned(),
+        "budget.daily_usd" | "budget.per_task_usd" | "initiative.daily_usd" => {
+            "0보다 큰 숫자 입력 필요.".to_owned()
+        }
+        "initiative.review_times" => TIMES_HELP.to_owned(),
         _ => "값이 올바르지 않음.".to_owned(),
     }
 }
@@ -564,6 +601,23 @@ mod tests {
 
     fn option<'a>(options: &'a [ModelOption], id: &str) -> &'a ModelOption {
         options.iter().find(|option| option.id == id).unwrap_or_else(|| panic!("no {id}"))
+    }
+
+    #[test]
+    fn review_times_are_tidied_and_an_empty_list_turns_reviews_off() {
+        let def = FIELDS.iter().find(|def| def.key == "initiative.review_times").expect("field");
+        assert_eq!(
+            check(def, &json!(["14:00", "9:05", " ", "09:05"])),
+            Ok(Some(json!(["09:05", "14:00"])))
+        );
+        assert_eq!(check(def, &json!([])), Ok(Some(json!([]))), "kept as off, not the default");
+        assert_eq!(check(def, &Value::Null), Ok(None));
+        assert!(check(def, &json!(["25:00"])).is_err());
+        assert!(check(def, &json!("09:00")).is_err());
+        let many: Vec<String> = (8..16).map(|h| format!("{h:02}:00")).collect();
+        assert!(check(def, &json!(many)).is_err());
+        let cap = FIELDS.iter().find(|def| def.key == "initiative.daily_usd").expect("field");
+        assert!(check(cap, &json!(0)).is_err());
     }
 
     #[test]

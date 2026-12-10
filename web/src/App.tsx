@@ -421,6 +421,8 @@ function Shell({ onAuthError }: { onAuthError: () => void }) {
     cancelRemembered: (id) => run(() => api.cancelLine(id)),
     answerProposal: (id, accept) => run(() => api.answerProposal(id, accept)),
     answerSkillDraft: (id, save) => run(() => api.answerSkillDraft(id, save)),
+    answerSuggestion: (id, answer) => run(() => api.answerSuggestion(id, answer)),
+    cancelGoal: (id) => run(() => api.closeGoal(id, "cancelled")),
     openMemory: () => {
       setOpen(null);
       setView("memory");

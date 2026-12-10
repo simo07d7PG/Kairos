@@ -33,6 +33,7 @@ pub struct Config {
     pub notifications: NotificationsConfig,
     pub voice: VoiceConfig,
     pub owner: OwnerConfig,
+    pub initiative: InitiativeConfig,
     /// Telegram of earlier versions; removed.
     #[serde(skip_serializing)]
     pub telegram: Retired,
@@ -137,6 +138,58 @@ impl Default for AppConfig {
             update_url: Retired,
         }
     }
+}
+
+/// Most plan reviews a day.
+pub const MAX_REVIEW_TIMES: usize = 6;
+
+/// Initiative: at set local times the main model looks over his goals and what is open, and
+/// may propose at most three next steps on a card; his first presence of a day brings a plan for
+/// the day the same way. Nothing of it runs without an active goal.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct InitiativeConfig {
+    /// Plan reviews and the day's plan.
+    pub enabled: bool,
+    /// Local times of the plan reviews, `HH:MM`; an empty list turns the reviews off (the day's
+    /// plan at his first presence stays).
+    pub review_times: Vec<String>,
+    /// The most unattended initiative may spend in a day, in US dollars. Reached, the reviews
+    /// of that day are skipped.
+    pub daily_usd: f64,
+}
+
+impl Default for InitiativeConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            review_times: vec!["09:00".to_owned(), "14:00".to_owned()],
+            daily_usd: 1.5,
+        }
+    }
+}
+
+impl InitiativeConfig {
+    /// The review times that parse, earliest first and without repeats.
+    pub fn times(&self) -> Vec<chrono::NaiveTime> {
+        let mut times: Vec<chrono::NaiveTime> =
+            self.review_times.iter().filter_map(|text| parse_review_time(text)).collect();
+        times.sort();
+        times.dedup();
+        times
+    }
+}
+
+/// A review time, `HH:MM` (`9:00` is read as `09:00`).
+pub fn parse_review_time(text: &str) -> Option<chrono::NaiveTime> {
+    let text = text.trim();
+    let (hours, minutes) = text.split_once(':')?;
+    if hours.is_empty() || hours.len() > 2 || minutes.len() != 2 {
+        return None;
+    }
+    let hours: u32 = hours.parse().ok()?;
+    let minutes: u32 = minutes.parse().ok()?;
+    chrono::NaiveTime::from_hms_opt(hours, minutes, 0)
 }
 
 /// When Kairos tells the user something with a toast (or a browser
@@ -824,10 +877,28 @@ impl Config {
         if let Err(message) = crate::notify::QuietHours::parse(&self.notifications.quiet_hours) {
             add("notifications.quiet_hours", format!("notifications.quiet_hours: {message}"));
         }
+        let times = &self.initiative.review_times;
+        if let Some(bad) = times.iter().find(|text| parse_review_time(text).is_none()) {
+            add(
+                "initiative.review_times",
+                format!("initiative.review_times: {bad:?} is not a time like 09:00"),
+            );
+        } else if times.len() > MAX_REVIEW_TIMES {
+            add(
+                "initiative.review_times",
+                format!("initiative.review_times: at most {MAX_REVIEW_TIMES} times"),
+            );
+        } else if self.initiative.times().len() != times.len() {
+            add(
+                "initiative.review_times",
+                "initiative.review_times: a time is listed twice".to_owned(),
+            );
+        }
         for (name, value) in [
             ("budget.daily_usd", self.budget.daily_usd),
             ("budget.per_task_usd", self.budget.per_task_usd),
             ("budget.won_per_usd", self.budget.won_per_usd),
+            ("initiative.daily_usd", self.initiative.daily_usd),
         ] {
             if !value.is_finite() || value <= 0.0 {
                 add(name, format!("{name} must be a positive number, got {value}"));
@@ -1222,6 +1293,32 @@ hosts = ["pc.tailnet.example"]
         );
         assert_eq!(notes.quiet_hours, "");
         assert!(notes.quiet_allow_asks);
+    }
+
+    #[test]
+    fn initiative_is_on_twice_a_day_and_old_files_load_without_it() {
+        let config = Config::default();
+        assert!(config.initiative.enabled);
+        assert_eq!(config.initiative.review_times, ["09:00", "14:00"]);
+        assert_eq!(config.initiative.daily_usd, 1.5);
+        let old = parse("[llm]\nmodel = \"claude-opus-5-5\"\n").expect("old file");
+        assert_eq!(old.initiative, InitiativeConfig::default());
+        let off = parse("[initiative]\nenabled = false\nreview_times = []\n").expect("off");
+        assert!(!off.initiative.enabled && off.initiative.times().is_empty());
+        let late = parse("[initiative]\nreview_times = [\"18:30\", \"9:05\"]\n").expect("times");
+        let times: Vec<String> =
+            late.initiative.times().iter().map(|t| t.format("%H:%M").to_string()).collect();
+        assert_eq!(times, ["09:05", "18:30"], "earliest first");
+        for bad in [
+            "[initiative]\nreview_times = [\"25:00\"]",
+            "[initiative]\nreview_times = [\"nine\"]",
+            "[initiative]\nreview_times = [\"09:00\", \"9:00\"]",
+            "[initiative]\ndaily_usd = 0",
+        ] {
+            assert!(matches!(parse(bad), Err(ConfigTextError::Invalid(_))), "{bad}");
+        }
+        let issues = Config::issues_in_toml_str("[initiative]\nreview_times = [\"x\"]");
+        assert_eq!(issues[0].key, "initiative.review_times");
     }
 
     #[test]

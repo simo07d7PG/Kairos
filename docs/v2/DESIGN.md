@@ -111,14 +111,15 @@ Every tool declares one effect in a single registry, replacing three hand-kept l
 
 ## 7. Initiative
 
-It speaks first for four causes, each a visible record:
+It speaks first for five causes, each a visible record:
 
 1. **A promise is due.** `follow_up(what, when|every, until, probe?)` replaces schedules, watchers, backlog and `notify`, reusing `proactive/schedule.rs`. Stated by him in a clean session it is saved at once with [취소]; in a tainted session it asks. One missed while the PC slept fires at wake and states its original time.
 2. **A probe changed.** A follow-up may carry one read-only call (a file glob or a read-only connector tool). The harness runs it on a timer without the model and wakes it only when the result differs. A standing instruction ("영수증은 세무 폴더로") is a follow-up with a file probe.
 3. **Work finished, is blocked, or needs a yes.**
 4. **First presence of the day:** what was done since he left, what waits, what is due, and the names of new files in Downloads and Desktop, from which it may propose one action. With none of these, nothing.
+5. **A plan review.** While he has goals (`goal`, kept like a promise: said in a clean session it is saved at once with [취소], in a tainted one it asks) or a step he put off, the main model is woken at the hours he set (default 09:00 and 14:00; an empty list leaves only the day's plan) and once at his first presence of a day ("오늘 계획"). It sees his goals, promises, open cards, what he put off, left unanswered or stopped, and new file names, and may put at most three next steps on one card (`propose`), or say nothing. Each item takes [하기] (a normal turn on his word; outward acts still ask), [나중에] (offered once more at the next review) or [그만] (never again; a `quiet` profile line).
 
-Nothing wakes the model to look for work; the hourly heartbeat is deleted.
+Only a scheduled plan review wakes the model to look for work, and only under these bounds: none in quiet hours, none while he is away (it waits for his return that day), at least three hours apart, each card one of the three unsolicited `now` messages, and none once the day's review spend reaches `initiative.daily_usd`; each skip is logged. The hourly heartbeat stays deleted.
 
 Against nagging: each message is `now`, `digest` (held for next presence) or `log`; at most three unsolicited `now` messages a day beyond due promises and cards; quiet hours from `notify.rs`; no repeats of an unanswered message; "이런 건 알리지 마" writes a profile line.
 

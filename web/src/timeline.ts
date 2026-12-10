@@ -230,7 +230,7 @@ export type Block =
   | Extract<Item, { kind: "approval" | "auto" | "question" | "notice" | "tamper" | "note" | "files" | "plan" | "result" }>;
 
 /** Tools that already have their own card, so they are not shown as steps. */
-const CARD_TOOLS: ReadonlySet<string> = new Set(["ask_user", "update_plan", "report"]);
+const CARD_TOOLS: ReadonlySet<string> = new Set(["ask_user", "update_plan", "report", "propose"]);
 
 /**
  * Folds consecutive steps into one group. Empty text and thinking are

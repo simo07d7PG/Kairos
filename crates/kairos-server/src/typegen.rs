@@ -24,13 +24,15 @@ use crate::{
     erase::{EraseBody, ErasedView},
     events::{
         MismatchView, PlanStatus, PlanStep, QueuedMessage, ReportState, ReportView, ReviewLine,
-        Status, TaskEvent, TaskKind, TaskSnapshot, TaskSummary, UndoItem, UndoRef, UndoView,
+        Status, SuggestionView, TaskEvent, TaskKind, TaskSnapshot, TaskSummary, UndoItem, UndoRef,
+        UndoView,
     },
     followups::{FollowUpView, FollowUpsView, PatchBody as FollowUpPatch, SnoozeBody},
     hands_api::{
         GrantChange, GrantView, GrantsView, HeldItemView, HeldView, RestoredView, UndoEntries,
         UndoEntryView,
     },
+    initiative::{GoalCloseBody, GoalView, InitiativeView, SkipView, SuggestionBody},
     jobs::{ContextView, DeskModelView, DeskView, JobView, PendingView, StepView, ThreadState},
     manage::{
         DeletedItem, DeletedSkills, FileText, HistoryItem, ModelCost, SkillDetail, SkillFile,
@@ -75,6 +77,7 @@ fn render() -> String {
         MismatchView::decl(&cfg),
         ReportView::decl(&cfg),
         ReviewLine::decl(&cfg),
+        SuggestionView::decl(&cfg),
         TaskEvent::decl(&cfg),
         TaskSnapshot::decl(&cfg),
         Speaker::decl(&cfg),
@@ -187,6 +190,11 @@ fn render() -> String {
         OpenChange::decl(&cfg),
         SecurityView::decl(&cfg),
         ResolveBody::decl(&cfg),
+        SuggestionBody::decl(&cfg),
+        GoalCloseBody::decl(&cfg),
+        GoalView::decl(&cfg),
+        SkipView::decl(&cfg),
+        InitiativeView::decl(&cfg),
     ];
     let mut out = String::from(HEADER);
     for decl in decls {

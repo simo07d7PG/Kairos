@@ -15,6 +15,7 @@ import type {
   ReviewLine,
   RuleOffer,
   Status,
+  SuggestionView,
   TaskEvent,
   ThreadEntry,
   ThreadState,
@@ -74,6 +75,11 @@ export interface DecisionState {
   state: string;
   result: string | null;
   at: number;
+}
+
+/** One proposed step, with his answer once he gave it (`do`, `later`, `stop`). */
+export interface SuggestionItem extends SuggestionView {
+  answer: string | null;
 }
 
 /** A report's undo: what it recorded, and how 되돌리기 went once pressed. */
@@ -165,6 +171,21 @@ export type Message =
         cancelled: boolean;
       })
   | (Base & { kind: "proposal"; id: number; section: string; text: string; why: string; answer: { accepted: boolean; line: string | null } | null })
+  /** Next steps Kairos proposes; `plan` is the day's plan at his first return. */
+  | (Base & { kind: "suggestions"; id: number; plan: boolean; items: SuggestionItem[] })
+  | (Base &
+      FromJob & {
+        kind: "goal";
+        id: number;
+        /** `added`, `updated`, `done`, `dropped` by Kairos; `cancelled`, `closed` by him; `ended`. */
+        action: string;
+        by: "owner" | "kairos";
+        text: string;
+        horizon: string;
+        until: string | null;
+        /** He took it back or closed it afterwards. */
+        closed: boolean;
+      })
   | (Base & FromJob & { kind: "skill"; id: number; name: string; description: string; content: string; turns: number; replaces: boolean; answer: boolean | null })
   | (Base & { kind: "review"; lines: ReviewLine[]; cannotSee: string[] })
   | (Base & { kind: "offer"; offer: string })
@@ -209,6 +230,10 @@ export function messagesOf(entries: readonly ThreadEntry[]): Message[] {
   const reviewed = new Set<string>();
   const proposals = new Map<number, { accepted: boolean; line: string | null }>();
   const drafts = new Map<number, boolean>();
+  // His answer to each proposed step, by the step.
+  const suggested = new Map<number, string>();
+  // The newest change he made to a goal, by its seq: Kairos's card for it then reads as past.
+  const goalClosedAfter = new Map<number, number>();
   // The newest change he made to a line, by its seq: a 취소 after Kairos kept it takes it back.
   const cancelledAfter = new Map<string, number>();
   let lastAddressed = -1;
@@ -233,6 +258,8 @@ export function messagesOf(entries: readonly ThreadEntry[]): Message[] {
     else if (event.type === "reviewed") reviewed.add(event.job);
     else if (event.type === "proposal_resolved") proposals.set(event.id, { accepted: event.accepted, line: event.line ?? null });
     else if (event.type === "skill_draft_resolved") drafts.set(event.id, event.saved);
+    else if (event.type === "suggestion_answered") suggested.set(event.id, event.answer);
+    else if (event.type === "goal" && entry.from === "owner") goalClosedAfter.set(event.id, entry.seq);
     else if (event.type === "remembered" && entry.from === "owner" && event.action === "cancelled") cancelledAfter.set(event.id, entry.seq);
     else if (event.type === "addressed") lastAddressed = entry.seq;
   }
@@ -360,6 +387,30 @@ export function messagesOf(entries: readonly ThreadEntry[]): Message[] {
         break;
       case "proposal":
         out.push({ ...base, kind: "proposal", id: event.id, section: event.section, text: event.text, why: event.why, answer: proposals.get(event.id) ?? null });
+        break;
+      case "suggestions":
+        out.push({
+          ...base,
+          kind: "suggestions",
+          id: event.id,
+          plan: event.kind === "today",
+          items: event.items.map((item) => ({ ...item, answer: suggested.get(item.id) ?? null })),
+        });
+        break;
+      case "goal":
+        out.push({
+          ...base,
+          kind: "goal",
+          job,
+          jobTitle,
+          id: event.id,
+          action: event.action,
+          by: entry.from === "owner" ? "owner" : "kairos",
+          text: event.text,
+          horizon: event.horizon,
+          until: event.until ?? null,
+          closed: (goalClosedAfter.get(event.id) ?? 0) > entry.seq,
+        });
         break;
       case "skill_draft":
         out.push({

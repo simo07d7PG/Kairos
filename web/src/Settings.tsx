@@ -10,6 +10,7 @@ import { HistoryControls } from "./Erase";
 import { DATE_GROUPS, dateGroup, displayTitle, formatDateTime } from "./format";
 import { Held } from "./Held";
 import { Icon, type IconName } from "./icons";
+import { Initiative } from "./Initiative";
 import { KeyForm } from "./KeyForm";
 import { ModelBudget, type LimitField } from "./ModelBudget";
 import { Permissions } from "./Permissions";
@@ -19,7 +20,18 @@ import { Spend } from "./Spend";
 import { outcomeLabel } from "./threadView";
 import type { Info, TaskSummary } from "./types";
 
-export type SettingsPage = "permissions" | "connections" | "budget" | "key" | "usage" | "records" | "held" | "app" | "security" | "about";
+export type SettingsPage =
+  | "permissions"
+  | "connections"
+  | "budget"
+  | "initiative"
+  | "key"
+  | "usage"
+  | "records"
+  | "held"
+  | "app"
+  | "security"
+  | "about";
 
 interface Entry {
   id: SettingsPage;
@@ -34,6 +46,7 @@ const GROUPS: { label: string; pages: Entry[] }[] = [
       { id: "permissions", label: "권한", icon: "shield" },
       { id: "connections", label: "연결", icon: "plug" },
       { id: "budget", label: "모델과 예산", icon: "cpu" },
+      { id: "initiative", label: "먼저 제안", icon: "today" },
     ],
   },
   {
@@ -72,6 +85,8 @@ function subOf(page: SettingsPage, info: Info | null): string {
       return "Kairos가 쓸 수 있게 연결해 둔 서비스. 연결은 여기서만 변경 가능.";
     case "budget":
       return "대화와 맡긴 일 모두 이 모델 사용.";
+    case "initiative":
+      return "정해 둔 시간에 목표를 보고 다음 할 일 제안.";
     case "key":
       return info?.api_key ? "키 있음. 바꾸거나 지우기 가능." : "키 없음. 넣으면 바로 사용 가능.";
     case "usage":
@@ -208,6 +223,8 @@ export function Settings({ info, records, initial, focusLimit = null, phone, onC
         focusLimit={initial === "budget" ? focusLimit : null}
       />
     );
+  } else if (page === "initiative") {
+    body = <Initiative onChanged={onChanged} onAuthError={onAuthError} />;
   } else if (page && !info) {
     body = <PageSkeleton />;
   } else if (info && page === "security") {
