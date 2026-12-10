@@ -93,6 +93,7 @@ const NEED_LABEL: Record<Need["kind"], string> = {
   report: "결과 확인",
   proposal: "맞는지",
   skill: "배운 방법",
+  extension: "확장",
 };
 
 /** Ended items above the line beyond this fold behind "모두 보기". */

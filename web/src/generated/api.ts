@@ -76,6 +76,60 @@ action: string,
  */
 again: boolean, };
 
+export type ListItem = { text: string, meta?: string | null, };
+
+export type StatItem = { label: string, value: string, };
+
+export type ChartPoint = { x: string, y: number, };
+
+export type ButtonView = { label: string, send?: string | null, open?: string | null, };
+
+export type PanelBlock = { "type": "heading", text: string, } | { "type": "text", text: string, } | { "type": "list", items: Array<ListItem>, 
+/**
+ * Shown when there is nothing.
+ */
+empty: string, 
+/**
+ * Rows past the limit.
+ */
+more: number, } | { "type": "table", columns: Array<string>, rows: Array<Array<string>>, empty: string, more: number, } | { "type": "stats", items: Array<StatItem>, } | { "type": "progress", label: string, value: number, max: number, 
+/**
+ * `3 / 5`.
+ */
+text: string, } | { "type": "chart", 
+/**
+ * `bar` or `line`.
+ */
+kind: string, unit: string, points: Array<ChartPoint>, empty: string, } | { "type": "buttons", items: Array<ButtonView>, };
+
+export type PanelView = { blocks: Array<PanelBlock>, 
+/**
+ * What could not be read (a folder that is gone), in Korean.
+ */
+notes: Array<string>, 
+/**
+ * It has rows the model gives on 새로 고침.
+ */
+refreshable: boolean, 
+/**
+ * When 새로 고침 last filled them (RFC 3339).
+ */
+refreshed_at?: string | null, };
+
+export type AutomationView = { instruction: string, 
+/**
+ * When it runs: `매주 월 09:00`, `다운로드의 ‘*.pdf’ 파일이 바뀌면`.
+ */
+triggers: Array<string>, };
+
+export type SkillView = { name: string, description: string, content: string, 
+/**
+ * A skill of that name exists and would be replaced (its history keeps it).
+ */
+replaces: boolean, };
+
+export type ExtensionPreview = { panel?: PanelView | null, automation?: AutomationView | null, skill?: SkillView | null, };
+
 export type TaskEvent = { "type": "turn_started", turn: number, } | { "type": "block_started", kind: string, } | { "type": "text", text: string, } | { "type": "thinking", text: string, } | { "type": "retrying", attempt: number, } | { "type": "tool_started", name: string, summary: string, } | { "type": "tool_finished", ok: boolean, output: string, } | { "type": "turn_finished", cost_usd: number, } | { "type": "server_tool", name: string, } | { "type": "waiting", reason: string, } | { "type": "approval_requested", id: number, action: string, 
 /**
  * Why it asks; `checkpoint` for the question whether to go on spending.
@@ -127,7 +181,7 @@ key: string, report: UndoView, } | { "type": "reviewed", job: string, } | { "typ
  */
 steered: boolean, } | { "type": "queue", messages: Array<QueuedMessage>, } | { "type": "summary", task: TaskSummary, } | { "type": "tamper", id: number, 
 /**
- * `rules`, `schedules`, `config`, `skills` or `memory`.
+ * `rules`, `schedules`, `config`, `skills`, `memory` or `extensions`.
  */
 kind: string, files: Array<string>, 
 /**
@@ -229,7 +283,35 @@ id: number, kind: string, items: Array<SuggestionView>, } | { "type": "suggestio
 /**
  * The item.
  */
-id: number, card: number, answer: string, } | { "type": "goal", id: number, action: string, text: string, 
+id: number, card: number, answer: string, } | { "type": "extension_draft", 
+/**
+ * The draft's number (`XD-3`).
+ */
+id: number, 
+/**
+ * `panel`, `automation` or `skill`.
+ */
+kind: string, name: string, 
+/**
+ * What need of his it serves.
+ */
+why: string, 
+/**
+ * Drafted in a session that had read outside content.
+ */
+outside: boolean, 
+/**
+ * The extension it would change, and its name.
+ */
+replaces?: number, replaces_name?: string | null, 
+/**
+ * What it would add: a panel drawn with the data of the moment, or the rest in words.
+ */
+preview: ExtensionPreview, } | { "type": "extension_draft_resolved", id: number, answer: string, name: string, 
+/**
+ * The extension it became.
+ */
+extension?: number, } | { "type": "goal", id: number, action: string, text: string, 
 /**
  * `week` or `ongoing`.
  */
@@ -1484,3 +1566,57 @@ spent_usd: number,
  * The newest skips, newest first.
  */
 skipped: Array<SkipView>, last_review?: string | null, };
+
+export type ExtensionView = { id: number, 
+/**
+ * `panel`, `automation` or `skill`.
+ */
+kind: string, name: string, enabled: boolean, created_at: string, updated_at: string, 
+/**
+ * The version in force.
+ */
+version: number, versions: number, 
+/**
+ * What it is, in a few Korean words.
+ */
+summary: string, 
+/**
+ * The version in force was drafted after reading outside content.
+ */
+outside: boolean, };
+
+export type RemovedExtensionView = { id: number, kind: string, name: string, removed_at: string, };
+
+export type ExtensionsView = { items: Array<ExtensionView>, 
+/**
+ * Deleted ones that can be brought back, newest first.
+ */
+removed: Array<RemovedExtensionView>, 
+/**
+ * How many can be kept.
+ */
+max: number, };
+
+export type PanelCard = { id: number, name: string, version: number, view: PanelView, };
+
+export type ExtensionVersionView = { n: number, at: string, 
+/**
+ * The draft it came from (`XD-3`) or the version it restores (`v2`).
+ */
+from: string, why: string, summary: string, current: boolean, };
+
+export type DraftAnswerBody = { 
+/**
+ * `add` or `dismiss`.
+ */
+answer: string, };
+
+export type ReviseBody = { 
+/**
+ * What he wants changed, in his words.
+ */
+text: string, };
+
+export type EnabledBody = { enabled: boolean, };
+
+export type RevertBody = { version: number, };

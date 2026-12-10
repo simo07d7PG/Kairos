@@ -36,6 +36,7 @@ pub fn watched(dirs: &DataDirs, config_file: Option<&Path>) -> Vec<(Kind, PathBu
         (Kind::Schedules, dirs.root.join(followups::FILE)),
         (Kind::Schedules, dirs.root.join(crate::proactive::goals::FILE)),
         (Kind::Schedules, dirs.root.join(crate::proactive::suggestions::FILE)),
+        (Kind::Extensions, dirs.root.join(crate::proactive::extensions::FILE)),
         (Kind::Skills, dirs.skills.clone()),
         (Kind::Memory, dirs.memories.clone()),
         (Kind::Memory, dirs.root.join(crate::memory::PROFILE_FILE)),
@@ -62,7 +63,7 @@ pub struct LogEntry {
     pub time: String,
     /// `tamper`, `kept`, `restored` or `edited` (a change made outside Kairos while it was idle).
     pub event: String,
-    /// The kind of file: `rules`, `schedules`, `config`, `skills` or `memory`.
+    /// The kind of file: `rules`, `schedules`, `config`, `skills`, `memory` or `extensions`.
     pub kind: String,
     #[serde(default)]
     pub files: Vec<String>,
@@ -156,6 +157,7 @@ mod tests {
                 Kind::Schedules,
                 Kind::Schedules,
                 Kind::Schedules,
+                Kind::Extensions,
                 Kind::Skills,
                 Kind::Memory,
                 Kind::Memory,
@@ -166,6 +168,7 @@ mod tests {
         assert!(list.iter().any(|(_, path)| path.ends_with(crate::memory::PROFILE_FILE)));
         assert!(list.iter().any(|(_, path)| path.ends_with(crate::proactive::goals::FILE)));
         assert!(list.iter().any(|(_, path)| path.ends_with(crate::proactive::suggestions::FILE)));
-        assert_eq!(watched(&dirs, None).len(), 7);
+        assert!(list.iter().any(|(_, path)| path.ends_with(crate::proactive::extensions::FILE)));
+        assert_eq!(watched(&dirs, None).len(), 8);
     }
 }

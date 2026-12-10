@@ -1,6 +1,7 @@
 //! Promises Kairos keeps on its own: the follow-ups, their time rules and their history. A
 //! follow-up that comes due, or whose probe sees a change, wakes the desk in the thread. Also
-//! the owner's goals and the next steps Kairos proposes toward them (initiative).
+//! the owner's goals and the next steps Kairos proposes toward them (initiative), and the
+//! extensions he added to the app.
 //!
 //! The stores are file-backed and keep nothing in memory, so every handle in a
 //! process sees the same data. A process-wide lock per file serializes
@@ -8,6 +9,7 @@
 //! file. Everything here is persistent state that later runs trust, so each
 //! change is also written to a history log with its origin.
 
+pub mod extensions;
 pub mod followups;
 pub mod goals;
 pub mod journal;

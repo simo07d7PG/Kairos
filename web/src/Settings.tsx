@@ -8,6 +8,7 @@ import { AppOptions } from "./AppOptions";
 import { Connections } from "./Connections";
 import { HistoryControls } from "./Erase";
 import { DATE_GROUPS, dateGroup, displayTitle, formatDateTime } from "./format";
+import { ExtensionsSettings } from "./Extensions";
 import { Held } from "./Held";
 import { Icon, type IconName } from "./icons";
 import { Initiative } from "./Initiative";
@@ -25,6 +26,7 @@ export type SettingsPage =
   | "connections"
   | "budget"
   | "initiative"
+  | "extensions"
   | "key"
   | "usage"
   | "records"
@@ -47,6 +49,7 @@ const GROUPS: { label: string; pages: Entry[] }[] = [
       { id: "connections", label: "연결", icon: "plug" },
       { id: "budget", label: "모델과 예산", icon: "cpu" },
       { id: "initiative", label: "먼저 제안", icon: "today" },
+      { id: "extensions", label: "확장", icon: "blocks" },
     ],
   },
   {
@@ -87,6 +90,8 @@ function subOf(page: SettingsPage, info: Info | null): string {
       return "대화와 맡긴 일 모두 이 모델 사용.";
     case "initiative":
       return "정해 둔 시간에 목표를 보고 다음 할 일 제안.";
+    case "extensions":
+      return "대화에서 요청해 추가한 화면 카드, 자동화, 배운 방법.";
     case "key":
       return info?.api_key ? "키 있음. 바꾸거나 지우기 가능." : "키 없음. 넣으면 바로 사용 가능.";
     case "usage":
@@ -225,6 +230,8 @@ export function Settings({ info, records, initial, focusLimit = null, phone, onC
     );
   } else if (page === "initiative") {
     body = <Initiative onChanged={onChanged} onAuthError={onAuthError} />;
+  } else if (page === "extensions") {
+    body = <ExtensionsSettings onAuthError={onAuthError} />;
   } else if (page && !info) {
     body = <PageSkeleton />;
   } else if (info && page === "security") {

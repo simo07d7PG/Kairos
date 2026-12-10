@@ -373,6 +373,17 @@ pub trait Host: Sync {
         Err("Not available here: only the desk proposes next steps to the owner.".to_owned())
     }
 
+    /// `build_extension`: keeps a draft (its spec already checked against the schema) and draws
+    /// it as a preview card. `outside` says the session read content he did not write. Returns
+    /// what the model is told. Only the desk's host can.
+    fn build_extension(
+        &self,
+        _draft: crate::proactive::extensions::NewDraft,
+        _outside: bool,
+    ) -> Result<String, String> {
+        Err("Not available here: only the desk drafts extensions with the owner.".to_owned())
+    }
+
     /// An outward act that grant `grant` covered has run; the host keeps a record of it.
     fn granted(&self, _request: &ApprovalRequest, _grant: &str, _ok: bool, _output: &str) {}
 

@@ -258,6 +258,7 @@ impl TaskManager {
         let _one_at_a_time = self.scheduler_lock().lock().await;
         self.expire_due();
         self.sweep_erased();
+        self.lapse_extension_drafts(now);
         if !self.followups_trusted() {
             self.review_tick(now);
             return;

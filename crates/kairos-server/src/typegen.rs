@@ -27,6 +27,11 @@ use crate::{
         Status, SuggestionView, TaskEvent, TaskKind, TaskSnapshot, TaskSummary, UndoItem, UndoRef,
         UndoView,
     },
+    extensions::{
+        AutomationView, ButtonView, ChartPoint, DraftAnswerBody, EnabledBody, ExtensionPreview,
+        ExtensionVersionView, ExtensionView, ExtensionsView, ListItem, PanelBlock, PanelCard,
+        PanelView, RemovedExtensionView, RevertBody, ReviseBody, SkillView, StatItem,
+    },
     followups::{FollowUpView, FollowUpsView, PatchBody as FollowUpPatch, SnoozeBody},
     hands_api::{
         GrantChange, GrantView, GrantsView, HeldItemView, HeldView, RestoredView, UndoEntries,
@@ -78,6 +83,15 @@ fn render() -> String {
         ReportView::decl(&cfg),
         ReviewLine::decl(&cfg),
         SuggestionView::decl(&cfg),
+        ListItem::decl(&cfg),
+        StatItem::decl(&cfg),
+        ChartPoint::decl(&cfg),
+        ButtonView::decl(&cfg),
+        PanelBlock::decl(&cfg),
+        PanelView::decl(&cfg),
+        AutomationView::decl(&cfg),
+        SkillView::decl(&cfg),
+        ExtensionPreview::decl(&cfg),
         TaskEvent::decl(&cfg),
         TaskSnapshot::decl(&cfg),
         Speaker::decl(&cfg),
@@ -195,6 +209,15 @@ fn render() -> String {
         GoalView::decl(&cfg),
         SkipView::decl(&cfg),
         InitiativeView::decl(&cfg),
+        ExtensionView::decl(&cfg),
+        RemovedExtensionView::decl(&cfg),
+        ExtensionsView::decl(&cfg),
+        PanelCard::decl(&cfg),
+        ExtensionVersionView::decl(&cfg),
+        DraftAnswerBody::decl(&cfg),
+        ReviseBody::decl(&cfg),
+        EnabledBody::decl(&cfg),
+        RevertBody::decl(&cfg),
     ];
     let mut out = String::from(HEADER);
     for decl in decls {

@@ -35,6 +35,8 @@ pub enum Kind {
     Config,
     Skills,
     Memory,
+    /// The extensions he added to the app.
+    Extensions,
 }
 
 impl Kind {
@@ -45,6 +47,7 @@ impl Kind {
             Self::Config => "config",
             Self::Skills => "skills",
             Self::Memory => "memory",
+            Self::Extensions => "extensions",
         }
     }
 }

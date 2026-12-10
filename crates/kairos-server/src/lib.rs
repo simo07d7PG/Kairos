@@ -27,6 +27,7 @@ mod decisions;
 mod desk;
 mod erase;
 mod events;
+mod extensions;
 mod followups;
 mod hands_api;
 mod host;
@@ -303,6 +304,17 @@ pub fn router(state: AppState) -> Router {
         .route("/suggestions/{id}", post(initiative::answer))
         .route("/initiative", get(initiative::view))
         .route("/goals/{id}/close", post(initiative::close_goal))
+        .route("/extensions", get(extensions::list))
+        .route("/extensions/panels", get(extensions::panels))
+        .route("/extensions/{id}", axum::routing::delete(extensions::remove))
+        .route("/extensions/{id}/enabled", post(extensions::set_enabled))
+        .route("/extensions/{id}/restore", post(extensions::restore))
+        .route("/extensions/{id}/history", get(extensions::history))
+        .route("/extensions/{id}/revert", post(extensions::revert))
+        .route("/extensions/{id}/revise", post(extensions::revise))
+        .route("/extensions/{id}/refresh", post(extensions::refresh))
+        .route("/extension-drafts/{id}", post(extensions::answer_draft))
+        .route("/extension-drafts/{id}/revise", post(extensions::revise_draft))
         .route("/journal", get(memory_api::journal_day))
         .route("/onboarding", get(onboarding::view))
         .route("/onboarding/start", post(onboarding::start))

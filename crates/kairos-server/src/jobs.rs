@@ -984,6 +984,7 @@ impl TaskManager {
             ));
         }
         lines.extend(self.goal_lines());
+        lines.extend(self.extension_lines());
         let now = self.toolbox().clock.now_utc();
         for item in self.followups().active() {
             let what = clip(&item.what, 160);

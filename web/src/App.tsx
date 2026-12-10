@@ -10,6 +10,7 @@ import { ApiError, AuthError, api, clearToken, initToken } from "./api";
 import { useBlockStrayDrops } from "./Attachments";
 import { Composer } from "./Composer";
 import { DayHead, DayTimeline, Presence, SpendMeter, Tray, presenceOf, type JobHandlers, type PromiseActions } from "./Day";
+import { ExtensionsPage } from "./Extensions";
 import { FirstRun, Hello } from "./Hello";
 import { Icon } from "./icons";
 import { Memory } from "./Memory";
@@ -38,13 +39,13 @@ import {
   type Appointment,
   type Need,
 } from "./threadView";
-import type { FollowUpsView, Info, OnboardingView, TaskSummary, Usage } from "./types";
+import type { ButtonView, FollowUpsView, Info, OnboardingView, TaskSummary, Usage } from "./types";
 import { useHashCommands, usePresence, useViewportFit, useWebNotifications } from "./useAppBridge";
 import { useThread } from "./useThread";
 import { approvalTitle } from "./words";
 
 type Layout = "wide" | "medium" | "phone";
-type View = "talk" | "today" | "memory";
+type View = "talk" | "today" | "memory" | "extensions";
 
 const WIDE = "(min-width: 1200px)";
 const PHONE = "(max-width: 767px)";
@@ -117,6 +118,8 @@ function Shell({ onAuthError }: { onAuthError: () => void }) {
   const [fill, setFill] = useState<{ text: string; nonce: number } | null>(null);
   const [queue, setQueue] = useState<(QueuedWords & { uploads: string[] })[]>([]);
   const [toast, setToast] = useState<Toast | null>(null);
+  // Bumped when something outside the 확장 tab may have changed its panels.
+  const [panelsTick, setPanelsTick] = useState(0);
 
   // The time line's "지금" moves with the clock.
   useEffect(() => {
@@ -168,6 +171,16 @@ function Shell({ onAuthError }: { onAuthError: () => void }) {
   useEffect(() => {
     if (promiseEntries > 0) void loadFollowups();
   }, [promiseEntries, loadFollowups]);
+
+  // An extension draft answered (here or on another screen) changes the panels and may make or
+  // end promises.
+  const draftsAnswered = thread.entries.filter((entry) => entry.event.type === "extension_draft_resolved").length;
+  useEffect(() => {
+    if (draftsAnswered > 0) {
+      setPanelsTick((value) => value + 1);
+      void loadFollowups();
+    }
+  }, [draftsAnswered, loadFollowups]);
 
   // A job that ends shows up in 기록 without waiting for the next refresh.
   const finished = thread.entries.filter((entry) => entry.from === "job" && entry.event.type === "finished").length;
@@ -306,7 +319,7 @@ function Shell({ onAuthError }: { onAuthError: () => void }) {
     const anchor =
       need.kind === "report"
         ? reportAnchor(need.id)
-        : need.kind === "proposal" || need.kind === "skill"
+        : need.kind === "proposal" || need.kind === "skill" || need.kind === "extension"
           ? wordAnchor(need.kind, need.id)
           : cardAnchor(need.id);
     setJump({ anchor, nonce: Date.now() });
@@ -422,6 +435,8 @@ function Shell({ onAuthError }: { onAuthError: () => void }) {
     answerProposal: (id, accept) => run(() => api.answerProposal(id, accept)),
     answerSkillDraft: (id, save) => run(() => api.answerSkillDraft(id, save)),
     answerSuggestion: (id, answer) => run(() => api.answerSuggestion(id, answer)),
+    answerExtensionDraft: (id, answer) => run(() => api.answerExtensionDraft(id, answer)),
+    reviseExtensionDraft: (id, text) => api.reviseExtensionDraft(id, text),
     cancelGoal: (id) => run(() => api.closeGoal(id, "cancelled")),
     openMemory: () => {
       setOpen(null);
@@ -431,6 +446,33 @@ function Shell({ onAuthError }: { onAuthError: () => void }) {
     openBudget: () => setSettings({ page: "budget", limit: "per_task" }),
     erase: (seq) => eraseFromView({ messages: [seq] }, "삭제됨."),
     setAddress: (address) => run(() => api.saveAddress(address).then(() => refresh())),
+  };
+
+  /** A panel's button: words sent as if he typed them, or a view of the app opened. */
+  const panelButton = (button: ButtonView) => {
+    if (button.send) {
+      void send(button.send, [], false);
+      return;
+    }
+    switch (button.open) {
+      case "today":
+        setView(layout === "phone" ? "today" : "talk");
+        break;
+      case "memory":
+      case "extensions":
+        setView(button.open);
+        break;
+      case "usage":
+      case "budget":
+      case "initiative":
+      case "held":
+      case "permissions":
+      case "connections":
+        openSettings(button.open);
+        break;
+      default:
+        break;
+    }
   };
 
   const promiseActions: PromiseActions = {
@@ -568,10 +610,12 @@ function Shell({ onAuthError }: { onAuthError: () => void }) {
         ["talk", "대화", "talk"],
         ["today", "오늘", "today"],
         ["memory", "기억", "bookmark"],
+        ["extensions", "확장", "blocks"],
       ] as const)
     : ([
         ["talk", "대화", "talk"],
         ["memory", "기억", "bookmark"],
+        ["extensions", "확장", "blocks"],
       ] as const);
 
   const settingsPanel = settings && (
@@ -581,7 +625,12 @@ function Shell({ onAuthError }: { onAuthError: () => void }) {
       initial={settings.page}
       focusLimit={settings.limit}
       phone={phone}
-      onClose={() => setSettings(null)}
+      onClose={() => {
+        setSettings(null);
+        // 설정 › 확장 may have turned one on or off.
+        setPanelsTick((value) => value + 1);
+        void loadFollowups();
+      }}
       onChanged={() => void refresh()}
       onAuthError={onAuthError}
       onOpenRecord={openTask}
@@ -669,6 +718,15 @@ function Shell({ onAuthError }: { onAuthError: () => void }) {
               </div>
             )}
             {shown === "memory" && <Memory info={info} onAuthError={onAuthError} />}
+            {shown === "extensions" && (
+              <ExtensionsPage
+                reload={panelsTick}
+                onButton={panelButton}
+                onRevised={() => setView("talk")}
+                onOpenSettings={() => openSettings("extensions")}
+                onAuthError={onAuthError}
+              />
+            )}
           </div>
           {toast && withComposer && <ToastView toast={toast} onDone={() => setToast(null)} onUndo={undoFromToast} />}
           {withComposer && <Tray needs={needs} short={phone} onJump={jumpTo} />}

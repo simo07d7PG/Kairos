@@ -69,6 +69,8 @@ pub const REMEMBER_TOOL: &str = "remember";
 pub const GOAL_TOOL: &str = "goal";
 /// Proposes next steps on a card (the desk).
 pub const PROPOSE_TOOL: &str = "propose";
+/// Drafts an in-app extension (a panel, an automation or a skill) for the owner's 추가.
+pub const BUILD_EXTENSION_TOOL: &str = "build_extension";
 /// Looks up what was said or done earlier.
 pub const RECALL_TOOL: &str = "recall";
 /// Opens a job from the desk.
@@ -116,6 +118,7 @@ pub fn builtin_tool_names() -> Vec<String> {
         FOLLOW_UP_TOOL,
         GOAL_TOOL,
         PROPOSE_TOOL,
+        BUILD_EXTENSION_TOOL,
         REMEMBER_TOOL,
         RECALL_TOOL,
         START_JOB_TOOL,
@@ -155,8 +158,8 @@ pub(super) struct Offered {
     pub wsl: bool,
     /// `follow_up` and `goal`: promises and goals kept for the server's scheduler.
     pub followups: bool,
-    /// `start_job`, `tell_job`, `set_address`, `erase_history` and `propose`: the run belongs to
-    /// the server's desk and job lanes.
+    /// `start_job`, `tell_job`, `set_address`, `erase_history`, `propose` and
+    /// `build_extension`: the run belongs to the server's desk and job lanes.
     pub jobs: bool,
     /// The `report` tool: the run says honestly how the work went.
     pub report: bool,
@@ -290,6 +293,7 @@ pub(super) fn definitions(
     }
     if offered.jobs {
         tools.push(propose_definition());
+        tools.push(build_extension_definition());
         tools.push(start_job_definition());
         tools.push(tell_job_definition());
         tools.push(set_address_definition());
@@ -532,8 +536,10 @@ fn propose_definition() -> Value {
             at the next review, once, with the same title), 그만 means that topic is never proposed again. Use it in \
             a plan review or the day's plan, or when he asks what to do next. Propose only steps that serve his goals \
             or what is open, that you can do or prepare, and that he would want now; when nothing clears that bar, \
-            do not call it. An item that repeats an unanswered one word for word, or a stopped topic, is dropped. \
-            Desk only; do not restate the card in your reply.", crate::proactive::suggestions::MAX_ITEMS),
+            do not call it. An item may be to build an extension (a view, an automation or a skill) for something he \
+            keeps doing by hand; its `action` then says to draft it with build_extension. An item that repeats an \
+            unanswered one word for word, or a stopped topic, is dropped. Desk only; do not restate the card in your \
+            reply.", crate::proactive::suggestions::MAX_ITEMS),
         "input_schema": {
             "type": "object",
             "properties": {
@@ -552,6 +558,62 @@ fn propose_definition() -> Value {
                 },
             },
             "required": ["items"],
+        },
+    })
+}
+
+fn build_extension_definition() -> Value {
+    use crate::proactive::extensions as x;
+    json!({
+        "name": BUILD_EXTENSION_TOOL,
+        "description": format!("Draft an extension of this app for the owner: a `panel` (a card on his 확장 tab, \
+            built only from the fixed blocks and read-only sources below), an `automation` (promises on a repeating \
+            time or a probe, each time doing one fixed instruction) or a `skill` (text-only instructions kept as a \
+            skill). Use it when he asks for a view or a feature (\"견적 마감 현황 보는 화면 있으면 좋겠어\"), a recurring \
+            task (\"매주 월요일 다운로드 정리해 줘\") or a way of working (\"보고서 쓸 때 이렇게 해\"), or when he keeps \
+            asking for the same thing; say in a sentence what you would build first if he did not ask for it. It \
+            only draws a preview card with 추가, 고치기 and 안 함: nothing is kept until he presses 추가. There is no \
+            code, HTML, CSS or script, only this schema; a spec that does not fit is refused with the reason, so fix \
+            it and call again. To change an extension he has, pass `replaces` (X-2) with the whole new spec.\n\
+            panel spec: {{\"sources\": {{id: source}} (at most {max_sources}), \"blocks\": [block] (1 to {max_blocks})}}. \
+            Source ids and field names are lowercase letters, digits and _. Sources (the app fills them without you): \
+            {{\"kind\":\"goals\"}} fields id,text,span,until; {{\"kind\":\"promises\"}} fields id,what,next,every,watch; \
+            {{\"kind\":\"suggestions\"}} fields id,title,why,state,at; {{\"kind\":\"spend\",\"days\":7}} fields \
+            date,won,usd (1 to 31 days); {{\"kind\":\"files\",\"folder\":\"C:\\\\Users\\\\me\\\\Downloads\",\"pattern\":\"*.pdf\",\
+            \"recursive\":false}} fields name,size,modified,age_days (names, sizes and dates only; only inside his \
+            Desktop, Documents or Downloads); {{\"kind\":\"notes\",\"topic\":\"견적\"}} fields text,date,topic; \
+            {{\"kind\":\"static\",\"rows\":[{{\"name\":\"A사\",\"due\":\"12-15\"}}]}} values you write (at most {max_rows} \
+            rows, strings or numbers); {{\"kind\":\"model\",\"ask\":\"...\",\"fields\":[\"name\",\"due\"]}} rows the \
+            model is asked for only when he presses 새로 고침 (it costs money; use it only when no other source has \
+            the data). Blocks: {{\"type\":\"heading\",\"text\"}}; {{\"type\":\"text\",\"text\"}}; \
+            {{\"type\":\"list\",\"source\",\"text\":field,\"meta\":field?,\"limit\"?,\"empty\"?}}; \
+            {{\"type\":\"table\",\"source\",\"columns\":[{{\"field\",\"label\"}}] (1 to {max_columns}),\"limit\"?,\"empty\"?}}; \
+            {{\"type\":\"stats\",\"items\":[{{\"label\",\"value\"}}] (1 to {max_stats})}}; \
+            {{\"type\":\"progress\",\"label\",\"value\",\"max\"}}; \
+            {{\"type\":\"chart\",\"kind\":\"bar\"|\"line\",\"source\",\"x\":field,\"y\":numeric field,\"limit\"?,\"unit\"?}}; \
+            {{\"type\":\"buttons\",\"items\":[{{\"label\",\"send\":\"his words\"}} or {{\"label\",\"open\":view}}] (1 to \
+            {max_buttons})}}. A `send` button puts fixed words in the thread as if he typed them (cards still ask); \
+            `open` is one of {views}. A value is a number, a short text, {{\"source\":id,\"agg\":\"count\"}} or \
+            {{\"source\":id,\"agg\":\"sum\"|\"min\"|\"max\"|\"first\",\"field\":field}}. Every source must be used. \
+            Text is plain (no Markdown), in his language, terse.\n\
+            automation spec: {{\"instruction\": what you do each time, standing on its own, \"triggers\": [{{\"every\": rule \
+            as in follow_up (daily, weekly or interval), \"until\"?, \"probe\"?: as in follow_up}}] (1 to {max_triggers})}}. \
+            For one time, use follow_up instead.\n\
+            skill spec: {{\"name\": lowercase-hyphen name, \"description\": when to use it (one line), \"content\": the steps}}.\n\
+            Desk only. After the card is drawn, do not restate it in your reply; at most one short sentence.",
+            max_sources = x::MAX_SOURCES, max_blocks = x::MAX_BLOCKS, max_rows = x::MAX_ROWS,
+            max_columns = x::MAX_COLUMNS, max_stats = x::MAX_STATS, max_buttons = x::MAX_BUTTONS,
+            views = x::VIEWS.join(", "), max_triggers = x::MAX_TRIGGERS),
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "kind": {"type": "string", "enum": ["panel", "automation", "skill"]},
+                "name": {"type": "string", "description": format!("What he sees it called, in his language (at most {} characters).", x::MAX_NAME_CHARS)},
+                "spec": {"type": "object", "description": "The spec for the kind, as described above."},
+                "why": {"type": "string", "description": "One sentence: what need of his it serves."},
+                "replaces": {"type": "string", "description": "Optional: the extension it changes, X-2."},
+            },
+            "required": ["kind", "name", "spec", "why"],
         },
     })
 }
@@ -879,6 +941,7 @@ pub(super) fn describe(tool: &ToolUse<'_>) -> (String, String) {
                 .unwrap_or_default();
             titles.join(" / ")
         }
+        BUILD_EXTENSION_TOOL => format!("{} {}", field("kind"), preview(&field("name"), 80)),
         REMEMBER_TOOL => format!("{} {}", field("where"), preview(&field("text"), 120)),
         RECALL_TOOL => preview(&field("query"), 120),
         START_JOB_TOOL => preview(&field("goal"), 160),
@@ -1022,6 +1085,7 @@ async fn dispatch<H: Host>(
             FOLLOW_UP_TOOL => follow_up(ctx, state, tool.input).await.into(),
             GOAL_TOOL => run_goal(ctx, state, tool.input).await.into(),
             PROPOSE_TOOL => run_propose(ctx, state, tool.input).into(),
+            BUILD_EXTENSION_TOOL => run_build_extension(ctx, state, tool.input).into(),
             START_JOB_TOOL => start_job(ctx, tool.input).into(),
             TELL_JOB_TOOL => ctx.host.tell_job().into(),
             SET_ADDRESS_TOOL => set_address(ctx, state, tool.input).await.into(),
@@ -1765,6 +1829,59 @@ fn run_propose<H: Host>(
         return Err("Each item needs a `title` and an `action`.".to_owned());
     }
     ctx.host.propose(&items, state.tainted())
+}
+
+/// `build_extension`: a draft of an extension, checked against the schema (and an automation's
+/// probes as `follow_up` checks them), drawn by the host as a preview card. Nothing is kept
+/// until the owner presses 추가 on it.
+fn run_build_extension<H: Host>(
+    ctx: &Context<'_, H>,
+    state: &mut TaskState,
+    input: &Value,
+) -> Result<String, String> {
+    use crate::proactive::extensions::{self, Kind, NewDraft};
+    let field =
+        |key: &str| input.get(key).and_then(Value::as_str).map(str::trim).filter(|v| !v.is_empty());
+    let kind = field("kind")
+        .and_then(Kind::parse)
+        .ok_or("`kind` must be `panel`, `automation` or `skill`.")?;
+    let name = extensions::check_name(field("name").unwrap_or(""))
+        .map_err(|error| format!("Not drafted: {error}."))?;
+    let replaces = field("replaces")
+        .map(|text| {
+            text.trim_start_matches("X-")
+                .parse::<u64>()
+                .map_err(|_| "`replaces` must look like X-2.".to_owned())
+        })
+        .transpose()?;
+    // A spec given as JSON text is read as the object it holds.
+    let mut spec = match input.get("spec") {
+        Some(Value::String(text)) => serde_json::from_str(text).unwrap_or(Value::Null),
+        Some(value) => value.clone(),
+        None => Value::Null,
+    };
+    if !spec.is_object() {
+        return Err("`spec` must be an object, as the tool's description gives it.".to_owned());
+    }
+    if kind == Kind::Skill && ctx.toolbox.skills.is_none() {
+        return Err("Skills are turned off in his settings, so a skill cannot be kept.".to_owned());
+    }
+    let now = ctx.toolbox.clock.now_utc();
+    let zone = ctx.toolbox.clock.zone();
+    extensions::check(kind, &spec, now, &zone)
+        .map_err(|error| format!("Not drafted: {error}. Fix the spec and call again."))?;
+    if let Some(triggers) = spec.get_mut("triggers").and_then(Value::as_array_mut) {
+        for (n, trigger) in triggers.iter_mut().enumerate() {
+            let Some(probe) = trigger.get("probe").filter(|v| !v.is_null()).cloned() else {
+                continue;
+            };
+            let checked = probe_of(ctx, &probe)
+                .map_err(|error| format!("Not drafted: triggers[{n}].probe: {error}"))?;
+            trigger["probe"] = serde_json::to_value(checked).map_err(|error| error.to_string())?;
+        }
+    }
+    let why = field("why").unwrap_or_default().to_owned();
+    ctx.host.build_extension(NewDraft { kind, name, why, spec, replaces }, state.tainted())
 }
 
 /// A probe as the model gave it, checked: an existing folder outside Kairos's own, or a

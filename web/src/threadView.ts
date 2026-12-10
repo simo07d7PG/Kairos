@@ -7,6 +7,7 @@ import { planProgress, type PlanProgress } from "./plan";
 import { apply, emptyTimeline, type Item } from "./timeline";
 import type {
   AttachmentInfo,
+  ExtensionPreview,
   FollowUpView,
   JobView,
   PendingView,
@@ -187,6 +188,25 @@ export type Message =
         closed: boolean;
       })
   | (Base & FromJob & { kind: "skill"; id: number; name: string; description: string; content: string; turns: number; replaces: boolean; answer: boolean | null })
+  | (Base & {
+      kind: "extension";
+      /** The draft's number (`XD-n`). */
+      id: number;
+      /** `panel`, `automation` or `skill`. */
+      what: string;
+      name: string;
+      why: string;
+      /** Drafted after reading outside content. */
+      outside: boolean;
+      /** The extension it would change, and its name. */
+      replaces: number | null;
+      replacesName: string | null;
+      preview: ExtensionPreview;
+      /** `added`, `dismissed` or `revised`; none while it waits. */
+      answer: string | null;
+      /** The extension it became. */
+      extension: number | null;
+    })
   | (Base & { kind: "review"; lines: ReviewLine[]; cannotSee: string[] })
   | (Base & { kind: "offer"; offer: string })
   | (Base & {
@@ -230,6 +250,7 @@ export function messagesOf(entries: readonly ThreadEntry[]): Message[] {
   const reviewed = new Set<string>();
   const proposals = new Map<number, { accepted: boolean; line: string | null }>();
   const drafts = new Map<number, boolean>();
+  const built = new Map<number, { answer: string; extension: number | null }>();
   // His answer to each proposed step, by the step.
   const suggested = new Map<number, string>();
   // The newest change he made to a goal, by its seq: Kairos's card for it then reads as past.
@@ -258,6 +279,7 @@ export function messagesOf(entries: readonly ThreadEntry[]): Message[] {
     else if (event.type === "reviewed") reviewed.add(event.job);
     else if (event.type === "proposal_resolved") proposals.set(event.id, { accepted: event.accepted, line: event.line ?? null });
     else if (event.type === "skill_draft_resolved") drafts.set(event.id, event.saved);
+    else if (event.type === "extension_draft_resolved") built.set(event.id, { answer: event.answer, extension: event.extension ?? null });
     else if (event.type === "suggestion_answered") suggested.set(event.id, event.answer);
     else if (event.type === "goal" && entry.from === "owner") goalClosedAfter.set(event.id, entry.seq);
     else if (event.type === "remembered" && entry.from === "owner" && event.action === "cancelled") cancelledAfter.set(event.id, entry.seq);
@@ -427,6 +449,24 @@ export function messagesOf(entries: readonly ThreadEntry[]): Message[] {
           answer: drafts.get(event.id) ?? null,
         });
         break;
+      case "extension_draft": {
+        const answered = built.get(event.id);
+        out.push({
+          ...base,
+          kind: "extension",
+          id: event.id,
+          what: event.kind,
+          name: event.name,
+          why: event.why,
+          outside: event.outside,
+          replaces: event.replaces ?? null,
+          replacesName: event.replaces_name ?? null,
+          preview: event.preview,
+          answer: answered?.answer ?? null,
+          extension: answered?.extension ?? null,
+        });
+        break;
+      }
       case "review":
         out.push({ ...base, kind: "review", lines: event.lines, cannotSee: event.cannot_see });
         break;
@@ -545,7 +585,7 @@ export interface Need {
   /** The card's number; for a report, its entry's number; for a proposal or a skill draft, its own. */
   id: number;
   label: string;
-  kind: "approval" | "question" | "checkpoint" | "report" | "proposal" | "skill";
+  kind: "approval" | "question" | "checkpoint" | "report" | "proposal" | "skill" | "extension";
   title: string;
   /** The job it is for; none for the desk's own. */
   job: string | null;
@@ -588,6 +628,9 @@ export function needsOf(state: ThreadState | null, messages: readonly Message[],
     if (message.kind === "skill" && message.answer === null) {
       return [{ id: message.id, label: "", kind: "skill", title: `배운 방법 저장 제안: ${headline(message.description, 36)}`, job: message.job, jobTitle: message.jobTitle, at: message.at }];
     }
+    if (message.kind === "extension" && message.answer === null && !draftLapsed(message.at, now)) {
+      return [{ id: message.id, label: "", kind: "extension", title: `확장 추가 확인: ${headline(message.name, 36)}`, job: null, jobTitle: null, at: message.at }];
+    }
     return [];
   });
   return [...cards, ...reports, ...words];
@@ -596,8 +639,15 @@ export function needsOf(state: ThreadState | null, messages: readonly Message[],
 /** A proposal unanswered this long lapses (the server's `LAPSE_DAYS`). */
 const PROPOSAL_DAYS = 3;
 
-/** Where a proposal or a skill draft is in the thread, for jumping to it. */
-export function wordAnchor(kind: "proposal" | "skill", id: number): string {
+/** An extension draft unanswered this long lapses (the server's `DRAFT_LAPSE_DAYS`). */
+const DRAFT_DAYS = 3;
+
+export function draftLapsed(at: number, now = Date.now()): boolean {
+  return now - at >= DRAFT_DAYS * 86_400_000;
+}
+
+/** Where a proposal, a skill draft or an extension draft is in the thread, for jumping to it. */
+export function wordAnchor(kind: "proposal" | "skill" | "extension", id: number): string {
   return `k-${kind}-${id}`;
 }
 
@@ -622,6 +672,7 @@ const DOING: Record<string, string> = {
   memory: "기억 정리 중",
   skill: "배운 방법 찾는 중",
   report: "한 일 정리 중",
+  build_extension: "확장 만드는 중",
   update_plan: "순서 정하는 중",
   start_job: "일 맡기는 중",
   tell_job: "하는 일에 보낸 말 전달 중",

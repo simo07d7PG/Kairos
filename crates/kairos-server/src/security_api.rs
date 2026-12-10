@@ -24,6 +24,7 @@ pub(crate) fn kind_label(kind: &str) -> &'static str {
         "config" => "설정 파일",
         "skills" => "스킬",
         "memory" => "기억",
+        "extensions" => "확장",
         _ => "보호된 파일",
     }
 }

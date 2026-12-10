@@ -571,6 +571,14 @@ impl Host for DeskHost {
         self.manager.propose_card(items, outside)
     }
 
+    fn build_extension(
+        &self,
+        draft: kairos_core::proactive::extensions::NewDraft,
+        outside: bool,
+    ) -> Result<String, String> {
+        self.manager.draft_extension(draft, outside)
+    }
+
     fn tell_job(&self) -> Result<String, String> {
         let latest = self.latest.lock().unwrap_or_else(PoisonError::into_inner).clone();
         let Some((text, attachments)) = latest else {

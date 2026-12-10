@@ -11,6 +11,7 @@ import { ChangeActions } from "./ChangeActions";
 import { CopyButton } from "./CodeBlock";
 import { DecisionCard } from "./Decision";
 import { EraseButton } from "./Erase";
+import { ExtensionDraftCard } from "./Extensions";
 import { MISMATCH_LABEL } from "./format";
 import { Icon } from "./icons";
 import { Markdown } from "./Markdown";
@@ -47,7 +48,7 @@ import { UndoBar } from "./Undo";
 export const THREAD = "thread";
 
 /** Tools that have their own message, so they are not listed as steps. */
-const CARD_TOOLS: ReadonlySet<string> = new Set(["ask_user", "update_plan", "report", "propose"]);
+const CARD_TOOLS: ReadonlySet<string> = new Set(["ask_user", "update_plan", "report", "propose", "build_extension"]);
 
 export interface ThreadActions {
   approve: (id: number, approved: boolean, choice?: { grant?: boolean; remember?: Remember }) => void;
@@ -76,6 +77,10 @@ export interface ThreadActions {
   answerSkillDraft: (id: number, save: boolean) => void;
   /** 하기, 나중에 or 그만 on one proposed step. */
   answerSuggestion: (id: number, answer: SuggestionAnswer) => void;
+  /** 추가 or 안 함 on an extension Kairos drafted. */
+  answerExtensionDraft: (id: number, answer: "add" | "dismiss") => void;
+  /** 고치기 on a draft: his words go to Kairos, which drafts it again. */
+  reviseExtensionDraft: (id: number, text: string) => Promise<unknown>;
   /** He takes back a goal Kairos kept (취소 on "목표로 둠"). */
   cancelGoal: (id: number) => void;
   /** Opens the 기억 tab, to correct a line. */
@@ -370,6 +375,17 @@ export function Thread({
         nodes.push(
           <Slot key={message.key}>
             <SkillDraftCard message={message} onAnswer={(save) => actions.answerSkillDraft(message.id, save)} />
+          </Slot>,
+        );
+        break;
+      case "extension":
+        nodes.push(
+          <Slot key={message.key}>
+            <ExtensionDraftCard
+              message={message}
+              onAnswer={(answer) => actions.answerExtensionDraft(message.id, answer)}
+              onRevise={(text) => actions.reviseExtensionDraft(message.id, text)}
+            />
           </Slot>,
         );
         break;

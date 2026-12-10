@@ -41,7 +41,7 @@ export type Item =
   | {
       kind: "tamper";
       id: number;
-      /** `rules`, `schedules`, `config`, `skills` or `memory`. */
+      /** `rules`, `schedules`, `config`, `skills`, `memory` or `extensions`. */
       fileKind: string;
       files: string[];
       canRestore: boolean;
@@ -230,7 +230,7 @@ export type Block =
   | Extract<Item, { kind: "approval" | "auto" | "question" | "notice" | "tamper" | "note" | "files" | "plan" | "result" }>;
 
 /** Tools that already have their own card, so they are not shown as steps. */
-const CARD_TOOLS: ReadonlySet<string> = new Set(["ask_user", "update_plan", "report", "propose"]);
+const CARD_TOOLS: ReadonlySet<string> = new Set(["ask_user", "update_plan", "report", "propose", "build_extension"]);
 
 /**
  * Folds consecutive steps into one group. Empty text and thinking are

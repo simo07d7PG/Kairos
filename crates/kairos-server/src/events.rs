@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     attachments::AttachmentInfo,
     changes::ChangedFile,
+    extensions::ExtensionPreview,
     rules_api::{Remember, RuleOfferView, RuleScopeView, RuleView},
 };
 
@@ -212,7 +213,7 @@ pub enum TaskEvent {
     Tamper {
         #[cfg_attr(test, ts(type = "number"))]
         id: u64,
-        /// `rules`, `schedules`, `config`, `skills` or `memory`.
+        /// `rules`, `schedules`, `config`, `skills`, `memory` or `extensions`.
         kind: String,
         files: Vec<String>,
         /// The earlier copy is kept, so the change can be undone.
@@ -401,6 +402,44 @@ pub enum TaskEvent {
         #[cfg_attr(test, ts(type = "number"))]
         card: u64,
         answer: String,
+    },
+    /// A draft of an extension of the app (a panel, an automation or a skill) the desk made with
+    /// `build_extension`; nothing is kept until he presses [추가].
+    ExtensionDraft {
+        /// The draft's number (`XD-3`).
+        #[cfg_attr(test, ts(type = "number"))]
+        id: u64,
+        /// `panel`, `automation` or `skill`.
+        kind: String,
+        name: String,
+        /// What need of his it serves.
+        #[serde(default)]
+        why: String,
+        /// Drafted in a session that had read outside content.
+        #[serde(default)]
+        outside: bool,
+        /// The extension it would change, and its name.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(test, ts(optional = nullable, type = "number"))]
+        replaces: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(test, ts(optional = nullable))]
+        replaces_name: Option<String>,
+        /// What it would add: a panel drawn with the data of the moment, or the rest in words.
+        #[serde(default)]
+        preview: ExtensionPreview,
+    },
+    /// A draft was answered: `added`, `dismissed` or `revised` (he asked for changes), or
+    /// `replaced` (Kairos drafted the same thing again).
+    ExtensionDraftResolved {
+        #[cfg_attr(test, ts(type = "number"))]
+        id: u64,
+        answer: String,
+        name: String,
+        /// The extension it became.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(test, ts(optional = nullable, type = "number"))]
+        extension: Option<u64>,
     },
     /// A goal of his: `added`, `updated`, `done` or `dropped` by Kairos (an added one is shown
     /// with a way to take it back), `cancelled` or `closed` by him, or `ended` (its week is over).

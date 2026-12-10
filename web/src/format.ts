@@ -114,6 +114,7 @@ export const TAMPER_KIND_LABEL: Record<string, string> = {
   config: "설정 파일",
   skills: "스킬",
   memory: "기억",
+  extensions: "확장",
 };
 
 const REASON_LABEL: Record<string, string> = {

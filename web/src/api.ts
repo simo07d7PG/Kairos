@@ -12,6 +12,8 @@ import type {
   DeletedSkills,
   EraseBody,
   ErasedView,
+  ExtensionsView,
+  ExtensionVersionView,
   FileText,
   FolderDialogResult,
   FollowUpPatch,
@@ -29,6 +31,7 @@ import type {
   Notable,
   OnboardingView,
   OpenBody,
+  PanelCard,
   PermissionsView,
   Posted,
   PresenceBody,
@@ -272,6 +275,23 @@ export const api = {
   answerSkillDraft: (id: number, save: boolean) => request<void>("POST", `/api/skill-drafts/${id}`, { save }),
   /** 하기, 나중에 or 그만 on one item of a card of proposed steps. */
   answerSuggestion: (id: number, answer: SuggestionAnswer) => request<void>("POST", `/api/suggestions/${id}`, { answer }),
+  /** 추가 or 안 함 on an extension Kairos drafted. */
+  answerExtensionDraft: (id: number, answer: "add" | "dismiss") => request<void>("POST", `/api/extension-drafts/${id}`, { answer }),
+  /** 고치기 on a draft: his words go to Kairos, which drafts it again. */
+  reviseExtensionDraft: (id: number, text: string) => request<{ seq: number }>("POST", `/api/extension-drafts/${id}/revise`, { text }),
+  /** The extensions he added, and the deleted ones that can come back. */
+  extensions: () => request<ExtensionsView>("GET", "/api/extensions"),
+  /** The panels to show, each with the data of the moment. */
+  panels: () => request<PanelCard[]>("GET", "/api/extensions/panels"),
+  /** 고치기 on an extension he added. */
+  reviseExtension: (id: number, text: string) => request<{ seq: number }>("POST", `/api/extensions/${id}/revise`, { text }),
+  setExtensionEnabled: (id: number, enabled: boolean) => request<void>("POST", `/api/extensions/${id}/enabled`, { enabled }),
+  removeExtension: (id: number) => request<void>("DELETE", `/api/extensions/${id}`),
+  restoreExtension: (id: number) => request<void>("POST", `/api/extensions/${id}/restore`),
+  extensionHistory: (id: number) => request<ExtensionVersionView[]>("GET", `/api/extensions/${id}/history`),
+  revertExtension: (id: number, version: number) => request<void>("POST", `/api/extensions/${id}/revert`, { version }),
+  /** 새로 고침 on a panel that asks the model (counts against the day's limit). */
+  refreshPanel: (id: number) => request<PanelCard>("POST", `/api/extensions/${id}/refresh`),
   /** His goals and what plan reviews did today. */
   initiative: () => request<InitiativeView>("GET", "/api/initiative"),
   /** Takes back a goal Kairos kept (`cancelled`), or ends one (`done`, `dropped`). */

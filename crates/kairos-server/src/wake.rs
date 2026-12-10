@@ -2,7 +2,7 @@
 //!
 //! An owner's message, a job's report, an answered card, a promise that came due, a change a
 //! promise's probe saw, his first presence of the day, a step of the first run, a note, a plan
-//! review at his set hours, a proposed step he accepted. Each is written before anything acts on
+//! review at his set hours, a proposed step he accepted, a change he asked for to an extension. Each is written before anything acts on
 //! it and marked done only after the desk has handled it, so a wake survives a restart and is
 //! handled once.
 
@@ -65,6 +65,9 @@ pub enum WakeKind {
         #[serde(default)]
         today: bool,
     },
+    /// He asked for a change to an extension or its draft (`target`, `X-2` or `XD-3`); his
+    /// words are thread entry `seq`.
+    Revise { seq: u64, target: String, words: String },
     /// He pressed 하기 on a proposed step: the desk does it, on his word.
     Accepted {
         /// `S-4`.

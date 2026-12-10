@@ -84,6 +84,8 @@ The stored system string and its frozen date (`agent.rs:752,796`) go. The desk p
 
 **Skills** stay text-only, drafted after a job of more than 15 tool turns when the harness asks once, and saved only on his [저장]. No model-written script is ever stored.
 
+**Extensions** (stage 2 of initiative). When he asks for a view or a feature, the desk drafts it with `build_extension`: a panel (fixed blocks over read-only sources the host fills: goals, promises, suggestions, spend, file names in his own folders, notes, static rows, and model rows only when he presses 새로 고침), an automation (follow-ups with one fixed instruction) or a skill (through the skill store). It is a JSON spec checked against a fixed schema, shown as a preview card and kept only on his [추가], with versions, restore and tamper watch (`extensions.json`). Model-written code, HTML or scripts are still never stored or run, and Kairos never changes its own source.
+
 ## 6. Autonomy, undo and safety
 
 Every tool declares one effect in a single registry, replacing three hand-kept lists (`agent/tools.rs:119,164,742`).
@@ -117,7 +119,7 @@ It speaks first for five causes, each a visible record:
 2. **A probe changed.** A follow-up may carry one read-only call (a file glob or a read-only connector tool). The harness runs it on a timer without the model and wakes it only when the result differs. A standing instruction ("영수증은 세무 폴더로") is a follow-up with a file probe.
 3. **Work finished, is blocked, or needs a yes.**
 4. **First presence of the day:** what was done since he left, what waits, what is due, and the names of new files in Downloads and Desktop, from which it may propose one action. With none of these, nothing.
-5. **A plan review.** While he has goals (`goal`, kept like a promise: said in a clean session it is saved at once with [취소], in a tainted one it asks) or a step he put off, the main model is woken at the hours he set (default 09:00 and 14:00; an empty list leaves only the day's plan) and once at his first presence of a day ("오늘 계획"). It sees his goals, promises, open cards, what he put off, left unanswered or stopped, and new file names, and may put at most three next steps on one card (`propose`), or say nothing. Each item takes [하기] (a normal turn on his word; outward acts still ask), [나중에] (offered once more at the next review) or [그만] (never again; a `quiet` profile line).
+5. **A plan review.** While he has goals (`goal`, kept like a promise: said in a clean session it is saved at once with [취소], in a tainted one it asks) or a step he put off, the main model is woken at the hours he set (default 09:00 and 14:00; an empty list leaves only the day's plan) and once at his first presence of a day ("오늘 계획"). It sees his goals, promises, open cards, what he put off, left unanswered or stopped, and new file names, and may put at most three next steps on one card (`propose`), or say nothing. Each item takes [하기] (a normal turn on his word; outward acts still ask), [나중에] (offered once more at the next review) or [그만] (never again; a `quiet` profile line). A step may be to draft an extension (§5), which is still kept only on his [추가].
 
 Only a scheduled plan review wakes the model to look for work, and only under these bounds: none in quiet hours, none while he is away (it waits for his return that day), at least three hours apart, each card one of the three unsolicited `now` messages, and none once the day's review spend reaches `initiative.daily_usd`; each skip is logged. The hourly heartbeat stays deleted.
 

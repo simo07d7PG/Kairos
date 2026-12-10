@@ -3225,7 +3225,8 @@ table {
 .k-tabbar {
   flex: none;
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
   padding: 0 max(4px, env(safe-area-inset-right, 0px)) env(safe-area-inset-bottom, 0px) max(4px, env(safe-area-inset-left, 0px));
   border-top: 1px solid var(--line);
   background: var(--sheet);
@@ -6575,4 +6576,496 @@ button.is-saved .icon {
 .k-goalrow-acts {
   display: inline-flex;
   gap: 8px;
+}
+
+/* 확장: a drafted extension in the thread, the panels on the 확장 tab, and their rows in 설정.
+   A panel is drawn from fixed parts only; each part keeps to the card's quiet type and lines. */
+.k-xdraft > .k-card-body {
+  margin-bottom: 12px;
+}
+
+.k-xoutside {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 0 0 12px;
+  padding: 8px 12px;
+  border-radius: var(--r-s);
+  background: var(--soft);
+  font: var(--text-footnote);
+  color: var(--ink-2);
+}
+
+.k-xoutside .icon {
+  flex: none;
+  margin-top: 1px;
+  color: var(--turn);
+}
+
+.k-xpreview {
+  padding: 12px 16px 16px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-s);
+}
+
+.k-xpreview-label {
+  margin: 0 0 12px;
+  font: var(--text-caption);
+  color: var(--ink-3);
+}
+
+.k-xfacts {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding: 12px 16px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-s);
+}
+
+.k-xfacts > div {
+  display: grid;
+  grid-template-columns: 64px minmax(0, 1fr);
+  gap: 12px;
+}
+
+.k-xfacts dt {
+  font: var(--text-subheadline);
+  line-height: var(--lh-body);
+  color: var(--ink-3);
+}
+
+.k-xfacts dd {
+  display: grid;
+  gap: 2px;
+  margin: 0;
+  font: var(--text-body);
+  color: var(--ink);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.k-xrevise {
+  margin-top: 12px;
+}
+
+.k-xrevise textarea {
+  width: 100%;
+  padding: 8px 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-s);
+  background: var(--raised);
+  color: var(--ink);
+  font: var(--text-body);
+  resize: vertical;
+}
+
+.k-xrevise .k-error {
+  margin-top: 4px;
+  font: var(--text-footnote);
+}
+
+.k-xrevise .k-acts {
+  margin-top: 8px;
+}
+
+.k-panel {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+}
+
+.k-panel-h {
+  margin: 4px 0 -4px;
+  font: var(--text-subheadline);
+  color: var(--ink-2);
+}
+
+.k-panel-h:first-child {
+  margin-top: 0;
+}
+
+.k-panel-text {
+  margin: 0;
+  font: var(--text-body);
+  color: var(--ink);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.k-panel-empty {
+  margin: 0;
+  font: var(--text-callout);
+  color: var(--ink-3);
+}
+
+.k-panel-note,
+.k-panel-more {
+  margin: 0;
+  font: var(--text-footnote);
+  color: var(--ink-3);
+}
+
+.k-panel-more {
+  margin-top: 4px;
+}
+
+.k-panel-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.k-panel-list li {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 4px 16px;
+  padding: 8px 0;
+  border-top: 1px solid var(--line);
+  font: var(--text-body);
+  color: var(--ink);
+}
+
+.k-panel-list li:first-child {
+  padding-top: 0;
+  border-top: 0;
+}
+
+.k-panel-list li:last-child {
+  padding-bottom: 0;
+}
+
+.k-panel-list li > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.k-panel-list small {
+  flex: none;
+  font: var(--text-footnote);
+  color: var(--ink-3);
+  white-space: nowrap;
+}
+
+.k-panel-scroll {
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
+
+.k-panel-table {
+  width: 100%;
+  border-collapse: collapse;
+  font: var(--text-callout);
+}
+
+.k-panel-table th {
+  padding: 0 16px 8px 0;
+  border-bottom: 1px solid var(--line-strong);
+  font: var(--text-subheadline);
+  color: var(--ink-3);
+  text-align: left;
+  white-space: nowrap;
+}
+
+.k-panel-table td {
+  padding: 8px 16px 8px 0;
+  border-bottom: 1px solid var(--line);
+  color: var(--ink);
+  vertical-align: top;
+  overflow-wrap: anywhere;
+}
+
+.k-panel-table tr:last-child td {
+  padding-bottom: 0;
+  border-bottom: 0;
+}
+
+.k-panel-table th:last-child,
+.k-panel-table td:last-child {
+  padding-right: 0;
+}
+
+.k-panel-table .is-num {
+  text-align: right;
+  white-space: nowrap;
+}
+
+.k-panel-stats {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(88px, 1fr));
+  gap: 8px;
+  margin: 0;
+}
+
+.k-panel-stats > div {
+  min-width: 0;
+  padding: 12px;
+  border-radius: var(--r-s);
+  background: var(--soft);
+}
+
+.k-panel-stats dt {
+  font: var(--text-footnote);
+  color: var(--ink-2);
+}
+
+.k-panel-stats dd {
+  margin: 2px 0 0;
+  font: var(--text-title);
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
+.k-panel-progress p {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 0 0 8px;
+  font: var(--text-callout);
+  color: var(--ink);
+}
+
+.k-panel-progress b {
+  flex: none;
+  font-weight: 500;
+  color: var(--ink-2);
+}
+
+.k-panel-progress .k-bar {
+  height: 6px;
+  border-radius: 3px;
+}
+
+.k-panel-progress .k-bar i {
+  border-radius: 3px;
+  background: var(--brand);
+}
+
+.k-panel-bars path {
+  fill: var(--brand);
+}
+
+.k-panel-bars path.is-active {
+  opacity: 0.72;
+}
+
+.k-panel-line path {
+  fill: none;
+  stroke: var(--brand);
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.k-panel-line circle {
+  fill: var(--brand);
+  stroke: var(--sheet);
+  stroke-width: 2;
+}
+
+.k-panel-line .k-panel-cross {
+  stroke: var(--ink-3);
+  stroke-width: 1;
+  shape-rendering: crispEdges;
+}
+
+.k-chart-tip.k-panel-tip {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+  padding: 8px 12px;
+  white-space: nowrap;
+}
+
+.k-panel-tip span {
+  color: var(--ink-3);
+}
+
+.k-panel-tip b {
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.k-panel-btns {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.k-xtiles {
+  display: grid;
+  gap: 16px;
+  margin-top: 20px;
+}
+
+.k-xtile {
+  min-width: 0;
+  padding: 16px 20px 20px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-m);
+  background: var(--sheet);
+}
+
+.k-xtile-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+
+.k-xtile-titles {
+  min-width: 0;
+}
+
+.k-xtile-titles h2 {
+  margin: 0;
+  font: var(--text-headline);
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
+.k-xtile-titles p {
+  margin: 2px 0 0;
+  font: var(--text-footnote);
+  color: var(--ink-3);
+}
+
+.k-xtile-tools {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin: -4px -8px 0 0;
+}
+
+.k-xtile-tools .k-btn {
+  gap: 4px;
+}
+
+.k-xtile-extra {
+  margin-top: 16px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+
+.k-xtile-sub {
+  margin: 0;
+  font: var(--text-subheadline);
+  color: var(--ink-2);
+}
+
+.k-xmenu .k-fly-panel {
+  width: 168px;
+}
+
+.k-xmenu > .k-icon-btn.is-open {
+  background: var(--soft-hover);
+  color: var(--ink);
+}
+
+.k-xpage-foot {
+  margin-top: 20px;
+  font: var(--text-footnote);
+  color: var(--ink-3);
+}
+
+.k-xpage-foot .k-link {
+  min-height: 0;
+  padding: 0;
+  font: inherit;
+  font-weight: 500;
+}
+
+.k-xversions {
+  list-style: none;
+  margin: 8px 0 0;
+  padding: 0;
+}
+
+.k-xversions li {
+  display: grid;
+  justify-items: start;
+  gap: 2px;
+  padding: 8px 0;
+  border-top: 1px solid var(--line);
+}
+
+.k-xversions li:first-child {
+  border-top: 0;
+}
+
+.k-xversion-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px;
+  font: var(--text-footnote);
+  color: var(--ink-3);
+}
+
+.k-xversion-head b {
+  font: var(--text-subheadline);
+  color: var(--ink);
+}
+
+.k-xcurrent {
+  font-weight: 500;
+  color: var(--ink-2);
+}
+
+.k-xversions p {
+  margin: 0;
+  font: var(--text-callout);
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
+.k-xversions small {
+  font: var(--text-footnote);
+  color: var(--ink-3);
+}
+
+.k-xversions .k-btn {
+  margin-top: 4px;
+}
+
+.k-xversions-wrap > .k-meta {
+  margin: 4px 0 0;
+}
+
+.k-xrow-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-left: -4px;
+}
+
+.k-xconfirm p {
+  margin: 0;
+  font: var(--text-callout);
+  color: var(--ink-2);
+}
+
+.k-xconfirm .k-acts {
+  margin-top: 8px;
+}
+
+.is-phone .k-xtile {
+  padding: 16px;
+}
+
+/* On a phone the preview's frame sits closer in, so three numbers still fit in a row */
+.is-phone .k-xpreview {
+  padding: 12px;
+}
+
+.is-phone .k-panel-stats > div {
+  padding: 8px 12px;
+}
+
+.is-phone .k-panel-stats dd {
+  font: var(--text-headline);
+  font-size: 1.125rem;
 }

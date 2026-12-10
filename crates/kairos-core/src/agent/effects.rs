@@ -22,8 +22,8 @@ use kairos_tools::{editor, files, mcp, mcp::McpSnapshot, memory, skills};
 use serde::{Deserialize, Serialize};
 
 use super::tools::{
-    COMPUTER_TOOLSET, ERASE_HISTORY_TOOL, FOLLOW_UP_TOOL, GOAL_TOOL, PROPOSE_TOOL, REMEMBER_TOOL,
-    SET_ADDRESS_TOOL, SHELL_TOOL, WSL_TOOL,
+    BUILD_EXTENSION_TOOL, COMPUTER_TOOLSET, ERASE_HISTORY_TOOL, FOLLOW_UP_TOOL, GOAL_TOOL,
+    PROPOSE_TOOL, REMEMBER_TOOL, SET_ADDRESS_TOOL, SHELL_TOOL, WSL_TOOL,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -95,7 +95,9 @@ pub fn of(mcp: Option<&McpSnapshot>, tool: &ToolUse<'_>) -> Effect {
                 Effect::Read
             }
         }
-        FOLLOW_UP_TOOL | REMEMBER_TOOL | SET_ADDRESS_TOOL | GOAL_TOOL | PROPOSE_TOOL => Effect::Own,
+        // A draft of an extension keeps nothing he trusts until he presses 추가.
+        FOLLOW_UP_TOOL | REMEMBER_TOOL | SET_ADDRESS_TOOL | GOAL_TOOL | PROPOSE_TOOL
+        | BUILD_EXTENSION_TOOL => Effect::Own,
         // Kept aside for a day, but the desk's session it resets does not come back.
         ERASE_HISTORY_TOOL => Effect::Irreversible,
         // Reading, asking, planning, notifying, reporting, handing work to a job, searching
@@ -134,6 +136,7 @@ mod tests {
         assert_eq!(of(None, &call(SET_ADDRESS_TOOL, &empty)), Effect::Own);
         assert_eq!(of(None, &call(GOAL_TOOL, &empty)), Effect::Own);
         assert_eq!(of(None, &call(PROPOSE_TOOL, &empty)), Effect::Own);
+        assert_eq!(of(None, &call(BUILD_EXTENSION_TOOL, &empty)), Effect::Own);
         assert_eq!(of(None, &call(ERASE_HISTORY_TOOL, &empty)), Effect::Irreversible);
         assert_eq!(of(None, &call("recall", &empty)), Effect::Read);
         assert!(!Effect::Own.needs_report() && Effect::Reversible.needs_report());

@@ -476,7 +476,9 @@ impl TaskManager {
              three items: `title` a short Korean label of the step, `why` one Korean sentence \
              naming the goal, promise or file it serves, and `action` what you will do on 하기, \
              written as an instruction to yourself with the file names and people. Propose only \
-             what you can do or prepare on this PC; nothing he has to do alone. Do not start any \
+             what you can do or prepare on this PC; nothing he has to do alone. An item may be to \
+             draft an extension (a view, an automation or a skill) for something he keeps doing \
+             by hand; its `action` then says to draft it with `build_extension`. Do not start any \
              work now, and do not call tools that change anything. When nothing is clearly worth \
              his time, propose nothing. Either way, end your turn without a word: the card speaks \
              for itself."

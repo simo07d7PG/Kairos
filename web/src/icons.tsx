@@ -198,6 +198,14 @@ const PATHS: Record<string, ReactNode> = {
       <path d="M3.5 12h17M10 8.2h4M10 15.7h4" />
     </>
   ),
+  blocks: (
+    <>
+      <rect x="4" y="4" width="7" height="7" rx="1.75" />
+      <rect x="13" y="4" width="7" height="7" rx="1.75" />
+      <rect x="4" y="13" width="7" height="7" rx="1.75" />
+      <rect x="13" y="13" width="7" height="7" rx="1.75" />
+    </>
+  ),
 };
 
 export type IconName = keyof typeof PATHS;
